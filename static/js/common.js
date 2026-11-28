@@ -328,8 +328,9 @@ function schedRowValue(r) {
   return `${esc(r.last_run)}（${esc(SCHED_ROW_WORD[r.status] || '要確認')}）`;
 }
 
-// b = /api/stats の batch（{level, rows, url}）。
+// b = /api/stats の batch（{level, rows, url}。閲覧専用の環境では url が null）。
 // opts.manualLink: 末尾に「収集画面から実行」のタイルを出す（ホームだけ。収集画面は自分自身なので出さない）。
+// opts.readOnly: 閲覧専用の環境（/api/stats の read_only_note がある＝Render の断面）。見出しを差し替える。
 function renderSchedule(b, opts) {
   const dot  = document.getElementById('sched-dot');
   const head = document.getElementById('sched-headline');
@@ -362,6 +363,12 @@ function renderSchedule(b, opts) {
         <div class="sched-item-label">財務の手動差分収集（株価は夜間バッチ）</div>
         <div class="sched-item-value"><a href="/collection" style="color:var(--status-info);text-decoration:none">収集画面から実行</a></div>
       </div>` : '');
+  }
+  if (opts && opts.readOnly) {
+    // 足跡は断面に残った当時のもので、正本側のバッチは動いている（ADR-0038）。「夜間バッチが
+    // 動いていません」と書くと壊れていると読ませるので、写しだから古いと言い換える。
+    // 復旧手順はサーバーが url を外すので下では出ない（ここから直せるものは無い・#733）。
+    head.textContent = `閲覧用の写しのため更新されません（写しに残る最終実行 ${(night && night.last_run) || '記録なし'}）`;
   }
 
   // 遅れ・未実行・判定不能のときだけ、復旧手順（docs/DEPLOYMENT.md）への入口を見出しの隣に出す（#1212）。

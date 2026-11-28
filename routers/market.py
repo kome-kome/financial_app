@@ -271,6 +271,12 @@ async def get_stats(db: Session = Depends(api.get_db)):
     # 03:00 は更に前の世代の残骸）。最初に目に入る場所が嘘をついていたので、静的な文言を
     # 書き直すのではなく**足跡そのものを出す**（#563）。判定と語彙は `/api/morning` と共有。
     batch = _batch_status(db)
+    # 閲覧専用の環境（Render の断面）では、遅れは決めたとおりの状態で直す手段が無い。
+    # 復旧手順を外し、ホームのバナーと「自動収集」に「写しだから古い」と出させる（`/api/morning` と共有）。
+    from routers.morning import drop_recovery, read_only_note
+    note = read_only_note()
+    if note:
+        batch = drop_recovery(batch)
 
     return {
         "companies":            n_companies,
@@ -291,6 +297,7 @@ async def get_stats(db: Session = Depends(api.get_db)):
         "expected_latest_year": expected_year,
         "freshness":            freshness,
         "batch":                batch,
+        "read_only_note":       note,
     }
 
 

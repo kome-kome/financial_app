@@ -39,6 +39,31 @@ log = logging.getLogger(__name__)
 # `/api/stats` の `batch`（ホームと収集画面の「自動収集」・#1212）もここを読む。**書き写さない**。
 RUNBOOK_URL = "https://github.com/kome-kome/financial_app/blob/main/docs/DEPLOYMENT.md"
 
+# 閲覧専用の環境（Render＝凍結した Supabase の断面・ADR-0038）で、復旧手順の代わりに出す文。
+# そこでは古いのが決めたとおりの状態で、収集も夜間バッチも届かない（#733）。復旧手順と手で回す
+# コマンドを出すと「壊れているので自分で直せ」と読まれるので、応答から外してこの文を出す。
+# **日付は書かない**——断面の日付は接続先バッジ（static/js/common.js）が出しており、写しを増やさない。
+READ_ONLY_NOTE = ("この環境は閲覧用の写し（Supabase）を表示していて、更新を止めています。"
+                  "最新のデータとスコアはローカル PC（正本）の画面で確認してください。")
+
+# 復旧の導線（手順書の URL と手で回すコマンド）。閲覧専用の環境では応答から外す。
+_RECOVERY_KEYS = ("url", "command")
+
+
+def read_only_note() -> Optional[str]:
+    """閲覧専用の環境なら `READ_ONLY_NOTE`、そうでなければ None。
+
+    判定は収集・分析の書き込みガードと同じ `api.writes_blocked()`（#733）。旗を増やすと、
+    片方だけ立った環境で「押せないのに直し方を案内する」画面が戻る。
+    `/api/stats`（ホーム・収集画面）と `/api/morning` が共有する。
+    """
+    return READ_ONLY_NOTE if api.writes_blocked() else None
+
+
+def drop_recovery(block: dict) -> dict:
+    """ブロックから復旧の導線を外す（キーは残して None にする＝画面の分岐を増やさない）。"""
+    return {**block, **{k: None for k in _RECOVERY_KEYS if k in block}}
+
 # 各ブロックを前進させる駆動主体。表記は `nightly_scores.HEAVY_AUTOMATION` の
 # `local:<スクリプト>` 語彙と揃える（画面と登録簿で別の名前を使わない）。
 # μ̂ だけは producer ごとに主体が違うので、ここに書かず登録簿から引く（`_mu_driver`）。
@@ -314,6 +339,15 @@ async def morning(
     # 混ぜると次の月次まで毎日 warn が出続けて狼少年になり、**本当に止まった回に効かなくなる**
     # （`common.js` が接続先バッジの向きで避けたのと同じ失敗）。
     verdict = _overall_verdict(price, gap, mu, macro, batch)
+    reasons = _reasons(price, gap, mu, macro, batch)
+    runbook_url: Optional[str] = RUNBOOK_URL
+    note = read_only_note()
+    if note:
+        # 閲覧専用の環境では直しようがない。判定（verdict・tradable）は変えずに、
+        # 復旧の導線だけを外して理由の先頭で「写しだから古い」と言う。
+        gap, mu, macro, batch = (drop_recovery(b) for b in (gap, mu, macro, batch))
+        reasons = [note, *reasons]
+        runbook_url = None
     return {
         "generated_at": api._utc_to_jst_str(datetime.now(timezone.utc)),
         "preset": preset,
@@ -327,9 +361,11 @@ async def morning(
             # 赤でもランキングは返す（隠すと別経路で古い値を見に行くだけ）。
             # 「発注してよいか」だけを明示する。
             "tradable": verdict == "fresh",
-            "reasons": _reasons(price, gap, mu, macro, batch),
+            "reasons": reasons,
             # #503 以降、次に見るべきはワークフローの実行履歴ではなくローカル運用の手順書。
-            "runbook_url": RUNBOOK_URL,
+            # 閲覧専用の環境では None（そこから直せるものは無い）。
+            "runbook_url": runbook_url,
+            "read_only_note": note,
         },
         "recommend": rec,
     }

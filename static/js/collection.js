@@ -20,7 +20,7 @@ async function checkApi(){
     document.getElementById('s-records').textContent=d.records.toLocaleString();
     document.getElementById('s-year').textContent=d.latest_year||'-';
     renderPriceStaleGuide(d);
-    renderSchedule(d.batch);       // 「自動収集」の表（common.js・ホームと共有・#1212）
+    renderSchedule(d.batch, { readOnly: !!d.read_only_note });  // 「自動収集」の表（common.js・ホームと共有・#1212）
     applyCollectState(d.records);
     log('API接続成功: '+d.companies+'社 / '+d.records+'レコード','success');
     loadIndustries();
