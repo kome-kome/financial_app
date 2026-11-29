@@ -348,15 +348,16 @@ M-4 の**基底構成**（M-1+M-2 vs M-1+M-2+M-6）の OOF 横並び実測（#39
 
 ## `scripts/measure_stale_macro_impact.py`
 
-**FRED が止まっていた入力と今の入力で、各月末の M-6 の上位10社がどれだけ入れ替わっていたかを測る**（#1334・親 #1333・発端 #1331）: `python -m scripts.measure_stale_macro_impact [--before <控えの CSV>] [--months 2026-08,...] [--top-k 10] [--inputs-only]`。各月末について、株価を月末までで切った入力で M-6（`params_schema()` の既定＝夜間の本番）を 2 回回す。now は今の DB、stale はマクロの読み込み結果のうち FRED の系列（`collector_prices.FRED_SERIES`）だけを控えの CSV（#1331 の取り直しの前の `macro_data`）の値に置き換えたもの。出すのは上位の入れ替わり数・上位の和集合と全社の順位相関（Spearman）・全社に共通の期待リターンのずれ（中央値）・入れ替わった社の順位と μ̂。
+**FRED が止まっていた入力と今の入力で、各月末の M-6 / M-2 の上位10社がどれだけ入れ替わっていたかを測る**（#1334・#1338・親 #1333・発端 #1331）: `python -m scripts.measure_stale_macro_impact [--model macro_enet|macro_gbdt] [--before <控えの CSV>] [--months 2026-08,...] [--top-k 10] [--inputs-only]`。各月末について、株価を月末までで切った入力でモデルを 2 回回す。now は今の DB、stale はマクロの読み込み結果のうち FRED の系列（`collector_prices.FRED_SERIES`）だけを控えの CSV（#1331 の取り直しの前の `macro_data`）の値に置き換えたもの。出すのは上位の入れ替わり数・上位の和集合と全社の順位相関（Spearman）・全社に共通の期待リターンのずれ（中央値）・入れ替わった社の順位と μ̂。
 
-- **M-6 では順位がほぼ動かない見込み**: 線形で、マクロは同じ日付なら全社に同じ定数として足される。動くのは過去の値の改定による係数と、最終週の日付が違う社だけ。M-2（木のモデル）は順位が動きうるが、本番の設定（探索で選んだ値）の読み出しが要るので対象外
-- 守ること: **差し替えは `load_data` / `preload_macro` だけ**（M-6 の本体に手を入れない・回すたびに元へ戻す）／**各回を `tuning_dry_run()` の内側で回し、`shared_snapshot_cache()` は使わない**（その内側では条件を変えても前の読み込み結果が返りうる）／**最初の月だけ now を 2 回回す対照**を置き、動けば終了コード 2（結論を読めない）／控えの CSV が無い・FRED の行が無い・月の指定が違うときは DB を読む前に終了コード 3（控えは作り直せない 1 本だけ）
+- **設定は本番と同じ**: M-6（`macro_enet`・既定）は `params_schema()` の既定（本番も既定）。M-2（`macro_gbdt`）は探索の 1 位（`plugin_tuned_params`）を `model_comparison._production_config` で読む（射影込み・書き写さない）。**M-2 の本番の設定が無ければ既定へ倒れずに終了コード 3**（既定の M-2 は本番の M-2 ではない）。表は最新の 1 行だけなので、過去の月末にも今の本番の設定を使い、`tuned_at`・`panel_changed` を結果に残す。どちらを本番の設定で回すかは `model_comparison.PRODUCTION_VARIANTS` に従う
+- **M-6 では順位がほぼ動かない見込み**: 線形で、マクロは同じ日付なら全社に同じ定数として足される。動くのは過去の値の改定による係数と、最終週の日付が違う社だけ。M-2（木のモデル・本番で実際に買っている側）はマクロと財務の組み合わせで枝が分かれるので、順位が動きうる
+- 守ること: **差し替えは `load_data` / `preload_macro` だけ**（モデルの本体に手を入れない・回すたびに元へ戻す）／**各回を `tuning_dry_run()` の内側で回し、`shared_snapshot_cache()` は使わない**（その内側では条件を変えても前の読み込み結果が返りうる）／**最初の月だけ now を 2 回回す対照**を置き、動けば終了コード 2（結論を読めない）／控えの CSV が無い・FRED の行が無い・月の指定が違うときは DB を読む前に終了コード 3（控えは作り直せない 1 本だけ）
 - 財務・時価総額（規模の中立化）・「今買えるか」は今の DB を両条件で共有する（月末へ戻せないが、条件の差にはほぼ効かない）。マクロの公表の遅れは収集の時点で `trade_date` を公表日へずらしてある
-- `--inputs-only` は M-6 を回さず、FRED の各系列の控えと今の DB の最終日、各月末までで値が食い違う点の数を出す（読み取りだけ・1〜2 分）。重い計算の前に入力を確かめる
-- 日中枠 `measure:stale-macro-impact`（並走に敏感・見積り 45 分＝4 か月 × 2 条件＋対照・積むのは親 #1333）。結果は `scripts/.cache/stale_macro_impact_<YYYYMMDD>.json`（控えの sha256 を含む）
+- `--inputs-only` はモデルを回さず、本番の設定が読めるか（`tuned_at`）と、FRED の各系列の控えと今の DB の最終日、各月末までで値が食い違う点の数を出す（読み取りだけ・1〜2 分）。重い計算の前に入力を確かめる
+- 日中枠 `measure:stale-macro-impact`（M-6・見積り 45 分）と `measure:stale-macro-impact-m2`（M-2・見積り 60 分）。どちらも並走に敏感・4 か月 × 2 条件＋対照・積むのは親 #1333。結果は `scripts/.cache/stale_macro_impact_<モデル>_<YYYYMMDD>.json`（控えの sha256・モデルの設定を含む）
 
-種別: 検証（計測） ／ 依存先: plugins/macro_enet.py、plugins/macro_snapshots.py（`load_data`・`preload_macro`・`_macro_from_cache`）、plugins/__init__.py（`execute_plugin`）、collector_prices.py（`FRED_SERIES`）、database.py（`tuning_dry_run`） ／ テスト: tests/test_measure_stale_macro_impact.py
+種別: 検証（計測） ／ 依存先: plugins/macro_enet.py、plugins/macro_gbdt.py、model_comparison.py（`_production_config`・`PRODUCTION_VARIANTS`）、plugins/macro_snapshots.py（`load_data`・`preload_macro`・`_macro_from_cache`）、plugins/__init__.py（`execute_plugin`）、collector_prices.py（`FRED_SERIES`）、database.py（`tuning_dry_run`） ／ テスト: tests/test_measure_stale_macro_impact.py
 
 ## `scripts/refresh_producer.py`
 
