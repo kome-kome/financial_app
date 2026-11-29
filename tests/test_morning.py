@@ -151,23 +151,24 @@ class TestFreshnessBlock:
 
 
 class TestReadOnlyEnvironment:
-    """閲覧専用の環境（Render＝凍結した Supabase の断面・ADR-0038）では直し方を案内しない。
+    """閲覧専用の環境（Render＝毎晩ローカル正本を写す Supabase・ADR-0081）では直し方を案内しない。
 
-    そこでは古いのが決めたとおりの状態で、収集も夜間バッチも届かない（#733）。復旧手順の
-    リンクと手で回すコマンドを出すと「壊れているので自分で直せ」と読まれる。判定（verdict・
-    tradable）とランキングは変えず、導線だけを外して理由の先頭で「写しだから古い」と言う。
+    そこからは収集も夜間バッチも走らない（#733）。復旧手順のリンクと手で回すコマンドを出すと
+    「ここで直せ」と読まれる。判定（verdict・tradable）とランキングは変えず、導線だけを外して
+    理由の先頭で「写しであること」と最終同期の時刻を言う。
     """
 
     def test_drops_every_recovery_path_and_explains_first(self, db, monkeypatch):
         monkeypatch.setattr(api, "writes_blocked", lambda: True)
         _seed_gap(db, age_days=30)
         f = client.get("/api/morning").json()["freshness"]
-        assert f["read_only_note"] == _mor.READ_ONLY_NOTE
+        expected = _mor.READ_ONLY_NOTE.format(synced=_mor.NO_SYNC_RECORD)
+        assert f["read_only_note"] == expected
         assert f["runbook_url"] is None
         for block in ("gap_ratio", "mu", "macro", "batch"):
             assert f[block]["url"] is None, block
             assert f[block]["command"] is None, block
-        assert f["reasons"][0] == _mor.READ_ONLY_NOTE
+        assert f["reasons"][0] == expected
         # 元の理由は消さない（何が古いかは事実として出す）
         assert any("gap_ratio" in s for s in f["reasons"][1:])
 
@@ -180,9 +181,28 @@ class TestReadOnlyEnvironment:
         assert f["tradable"] is False
 
     def test_note_says_no_date(self):
-        """断面の日付は接続先バッジ（common.js）が出す。文に書くと写しが増えて黙って古くなる。"""
+        """文に日付を書き写さない。最終同期の時刻は写しの側の記録から埋める（ADR-0081）。"""
         import re
         assert not re.search(r"\d{4}-\d{2}-\d{2}", _mor.READ_ONLY_NOTE)
+        assert "{synced}" in _mor.READ_ONLY_NOTE
+
+    def test_note_carries_the_last_sync_time(self, db, monkeypatch):
+        """`render_sync` が写しへ書いた時刻を JST で出す（同期が止まれば古いまま残る＝気づける）。"""
+        from database import REPLICA_SYNCED_AT_KEY, upsert_setting
+        monkeypatch.setattr(api, "writes_blocked", lambda: True)
+        upsert_setting(db, REPLICA_SYNCED_AT_KEY, "2026-11-29T12:35:00+00:00")
+        note = _mor.read_only_note(db)
+        assert "最終同期: 2026-11-29 21:35:00 JST" in note
+        assert _mor.NO_SYNC_RECORD not in note
+
+    def test_unreadable_sync_time_falls_back(self, db):
+        from database import REPLICA_SYNCED_AT_KEY, upsert_setting
+        upsert_setting(db, REPLICA_SYNCED_AT_KEY, "not-a-time")
+        assert _mor.replica_synced_at(db) is None
+
+    def test_writable_env_has_no_note(self, db, monkeypatch):
+        monkeypatch.setattr(api, "writes_blocked", lambda: False)
+        assert _mor.read_only_note(db) is None
 
 
 def _mu_sources() -> set[str]:

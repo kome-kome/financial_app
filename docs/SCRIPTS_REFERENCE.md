@@ -94,6 +94,9 @@
 | [`scripts/install_monthly_m1_task.ps1`](#scriptsinstall_monthly_m1_taskps1) | ユーティリティ |
 | [`scripts/run_backup.py`](#scriptsrun_backuppy) | バッチ |
 | [`run_backup.ps1` / `scripts/install_backup_task.ps1`](#run_backupps1--scriptsinstall_backup_taskps1) | ユーティリティ |
+| [`scripts/render_sync.py`](#scriptsrender_syncpy) | ユーティリティ |
+| [`scripts/run_render_sync.py`](#scriptsrun_render_syncpy) | バッチ |
+| [`run_render_sync.ps1` / `scripts/install_render_sync_task.ps1`](#run_render_syncps1--scriptsinstall_render_sync_taskps1) | ユーティリティ |
 | [`scripts/run_daytime.py`](#scriptsrun_daytimepy) | バッチ |
 | [`run_daytime.ps1` / `scripts/install_daytime_task.ps1`](#run_daytimeps1--scriptsinstall_daytime_taskps1) | ユーティリティ |
 | [`scripts/backup_push.py`](#scriptsbackup_pushpy) | ユーティリティ |
@@ -625,6 +628,28 @@ M-1 探索専用タスクの登録（既定 毎月3日 JST 01:00・16時間）�
 薄い起動口と、タスクスケジューラへの登録（毎週日曜 21:00・上限2時間）。**登録ロジックを `install_monthly_task.ps1` へ委譲できない**——あちらは月次専用のタスク XML を組み立て `-Day` を 1..28 に制限しているため。週次は cmdlet で表現できる（`-Weekly -DaysOfWeek`）ので `install_nightly_task.ps1` の形を写した。nightly 側をパラメータ化して共有しないのは、あちらがトリガ種別も実行時間上限も引数に持たず、共有化が毎晩動いている本番経路の書き換えになるため。代わりに**登録後の検証4項目が nightly と同じであること**を `tests/test_run_backup.py` が照合する
 
 種別: ユーティリティ ／ 依存先: scripts/run_backup.py
+
+## `scripts/render_sync.py`
+
+**Render 用の写し（Supabase の Postgres）を、ローカル正本から丸ごと入れ替える**（#1329・[ADR-0081](adr/0081-render-replica-is-replaced-nightly-from-local.md)）。**本番の Postgres へ書くのはこの1本だけ**。`python -m scripts.render_sync` はドライラン（計画と容量の見込み。Supabase はカタログだけ読む）、`--apply` で入れ替える。範囲は `REPLICA_PLAN`（ORM の全表を1行ずつ・送らない表にも理由・`tests/test_render_sync.py` が照合）で、mode は `family`（`companies` と FK で参照する4表を1文の TRUNCATE で空にしてから親→子の順に COPY）／`swap`（表ごとに TRUNCATE＋COPY を1トランザクション）／`settings`（`app_settings` の足跡のキーだけ upsert・`APP_PASSWORD` などの Render 側の行には触らない）／`skip`。
+
+- 守ること: 書き先は `.env` の `RENDER_SYNC_DATABASE_URL` だけで、本番の `DATABASE_URL` と同じホスト・ポート・DB かつ `finapp_sync`（URL と接続後の `current_user`）でなければ止める／入れ替え後の見込みが 500MB の 90% を超える・Supabase に無い列がある・他のバッチが実行中なら1行も書かない／TRUNCATE のロック待ちは 30 秒（既定 `lock_timeout=0` のままだと Render の読み取りの後ろに無限に並ぶ）／書き出しはローカルの REPEATABLE READ の1スナップショットで全部終えてから Supabase に触る／**全表の行数とチェックサムが合ったときだけ** Supabase の `app_settings.replica_synced_at` を書く（画面の「最終同期」）
+- 終了コード: 0 成功 / 1 入れ替えか照合の失敗 / 2 事前の確認で止めた / 3 他のバッチが実行中
+- 実測（2026-11-29・使い捨てクラスタ・RLS 有効・`finapp_sync`）: 書き出し 96.5 秒（COPY の text 145.7 MiB）・流し込み 58.6 秒・照合 4.8 秒。入れ替え後 348.5 MiB、2 回目 348.8 MiB（繰り返しても膨らまない）
+
+種別: ユーティリティ ／ 依存先: scripts/mirror_common.py, scripts/check_egress_health.py, database.py
+
+## `scripts/run_render_sync.py`
+
+**Render 用の写しの同期の実体**（毎日 JST 21:30・窓1h・#1329。骨格は `scripts/batch_common.py` と共有）。`scripts/render_sync.py --apply` を1本回す。夜間バッチの最後のステップにしないのは、Supabase 側の失敗でローカルの `nightly_last_success` が進まなくなるから（`run_backup` を独立タスクにしたのと同じ理由）。`--apply` が無いとドライランで exit 0＝写しが更新されないことが失敗として現れないので、`tests/test_run_render_sync.py` が argv を固定する。`WINDOW_MIN`(60分) と `BUDGET_MIN`（sync 30）は窓から導出（ADR-0040）。**`render_sync` を import しない**（`batch_freshness` が API からこのモジュールを読むので、同期の本体まで本番の画面に読み込ませない・`LOG_PREFIX` はこちらが持つ）
+
+種別: バッチ ／ 依存先: scripts/batch_common.py, scripts/render_sync.py
+
+## `run_render_sync.ps1` / `scripts/install_render_sync_task.ps1`
+
+薄い起動口と、タスクスケジューラへの登録（毎日 21:30・上限1時間・`-Daily`）。形は `install_backup_task.ps1` を写してトリガだけ差し替えた。登録後の検証4項目が nightly と同じであることは `tests/test_run_render_sync.py` が照合する。**登録は初回の手動同期で Supabase の Usage の Egress が増えないと確かめてから**（#1329）。止めるときは `-Unregister`（Supabase には最後に同期した中身が残る）
+
+種別: ユーティリティ ／ 依存先: scripts/run_render_sync.py
 
 ## `scripts/run_daytime.py`
 

@@ -80,8 +80,9 @@ def _is_production_like() -> bool:
 def writes_blocked() -> bool:
     """収集・書き込み系 API を止める環境か（#733・ADR-0038 追補）。
 
-    Render は Supabase の断面を読むだけの窓で、そこへ書くと断面だけが前進して正本とも
-    凍結断面とも違う状態になる。**どちらの DB でも書き込みは成功するので黙って進む**。
+    Render は Supabase の写し（毎晩ローカル正本から丸ごと入れ替える・ADR-0081）を読むだけの窓で、
+    そこへ書くと写しだけが前進して正本と違う状態になり、しかも翌晩の同期で黙って消える。
+    **どちらの DB でも書き込みは成功するので黙って進む**。写しへ書くのは `scripts/render_sync.py` だけ。
     条件を2つ持つのは、どちらか1つでは穴が残るから:
 
     - ``RENDER_LIGHT_MODE``: render.yaml が設定する旗。Blueprint 管理外のサービスでは
@@ -594,12 +595,25 @@ async def system_info():
 
     **どちらの DB を見ているかが分からないと古いスコアを最新と誤読する**（#438 と同型の
     静かな劣化）。#503 で正本がローカルへ移ったので、警告を出す向きも反転した——
-    Supabase は 2026-08-07 の断面で更新を止めてあり、そちらを見ているときが警告対象。
+    Supabase はローカル正本を毎晩写す閲覧用の写しで（ADR-0081）、そちらを見ているときに
+    **最終同期の時刻**（`replica_synced_at`・JST の表示用文字列）を添えてバッジを出す。
+    同期が止まれば時刻が古いまま残るので、「写しが古い」と「ローカルが古い」を切り分けられる。
     `db_label` はサーバ側で組み立てた表示用文字列で、接続文字列そのものは返さない。
     """
+    info = db_target_info()
+    synced = None
+    if not info["db_is_local"]:
+        from routers.morning import replica_synced_at   # routers は api を import するので遅延
+        db = SessionLocal()
+        try:
+            synced = replica_synced_at(db)
+        except Exception as e:      # noqa: BLE001 — バッジのために全画面の初期化を落とさない
+            log.warning("最終同期の時刻を読めない: %s", e)
+        finally:
+            db.close()
     # 旗は writes_blocked の1本だけ出す。RENDER_LIGHT_MODE を並べると、画面が旗の抜けた
     # Render で古い方を見て押せるボタンを出しうる（#733）。
-    return {"writes_blocked": writes_blocked(), **db_target_info()}
+    return {"writes_blocked": writes_blocked(), **info, "replica_synced_at": synced}
 
 
 @app.post("/heartbeat")

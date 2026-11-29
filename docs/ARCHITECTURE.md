@@ -30,7 +30,7 @@
 
 > ブラウザ・サーバー・DB・外部APIの全体像と接続関係を示します。
 > **正本はローカル PostgreSQL**（#503・[ADR-0038](adr/0038-local-postgres-is-the-primary.md)）。収集・重い計算・バックアップはローカルのバッチが回します。
-> Render は Supabase に残した断面（2026-08-07 時点）を読む閲覧専用の窓で、正本の更新は届きません。Supabase はその断面と Storage のバックアップ置き場を兼ね、ローカルから Supabase の Postgres へ書き戻す経路は持ちません。
+> Render は Supabase の写しを読む閲覧専用の窓です。写しは毎晩 21:30 に `scripts/render_sync.py` がローカルから丸ごと入れ替え（#1329・[ADR-0081](adr/0081-render-replica-is-replaced-nightly-from-local.md)）、Render からは書きません（#733）。Supabase はその写しと Storage のバックアップ置き場を兼ね、Supabase の Postgres へ書くのは `render_sync` の1本だけです。
 > バッチの暦（起動日・時刻・窓・所要）は [DEPLOYMENT.md](DEPLOYMENT.md) が正本です。
 
 ```mermaid
@@ -57,12 +57,12 @@ graph LR
 
     subgraph RENDER["☁️ Render（閲覧専用の窓・RENDER_LIGHT_MODE=true）"]
         direction TB
-        API_R["⚡ api.py\n・Supabase の断面を読むだけ（正本の更新は届かない）\n・収集・書き込み系（/api/collect/*・/api/scheduler/* の GET 以外）は一律ブロック（403・#733）\n・重いプラグイン(heavy)はブロック（403）\n・VIEW読取・乖離/推薦/スクリーニングは通常通り"]
+        API_R["⚡ api.py\n・Supabase の写しを読むだけ（毎晩ローカルから入れ替え）\n・収集・書き込み系（/api/collect/*・/api/scheduler/* の GET 以外）は一律ブロック（403・#733）\n・重いプラグイン(heavy)はブロック（403）\n・VIEW読取・乖離/推薦/スクリーニングは通常通り"]
     end
 
-    subgraph SUPA["☁️ Supabase（閲覧用の断面＋バックアップ置き場）"]
+    subgraph SUPA["☁️ Supabase（Render 用の写し＋バックアップ置き場）"]
         direction TB
-        SNAP[("PostgreSQL の断面\n2026-08-07 時点のデータ\nRender が読むだけ")]
+        SNAP[("PostgreSQL の写し\n毎晩 21:30 に render_sync が入れ替え\nRender が読むだけ")]
         STG[("Storage\n正本の週次バックアップ\nscripts/run_backup.py")]
     end
 
@@ -102,6 +102,7 @@ graph LR
     LOCAL <-->|"SQL"| PG
     RENDER -->|"SQL（読取）"| SNAP
     BATCH -->|"週次バックアップ"| STG
+    BATCH -->|"毎晩の写し（TRUNCATE→COPY・finapp_sync）"| SNAP
     COL_L -->|"HTTPリクエスト"| EXT
 ```
 
@@ -726,7 +727,7 @@ sequenceDiagram
     UI   ->> API : POST /api/screen { max_per:20, min_roe:10, min_equity_ratio:40, ..., include_delisted:false }
 
     Note over API,DB: 各企業の「最新年度」レコードのみを対象にサブクエリで絞り込む<br/>派生指標フィルタ（ROE・営業利益率等）は financial_metrics VIEW を対象にする
-    Note over API,DB: 既定は廃止社を外す（is_active IS NOT FALSE・#801）。tradable_filters は使わない<br/>＝価格停止の判定は今日基準なので、Render の凍結断面では株価を持つ全社が「停止」になり結果が空になる<br/>画面の「廃止社も含める」で include_delisted:true、結果の廃止社には「廃止」タグ
+    Note over API,DB: 既定は廃止社を外す（is_active IS NOT FALSE・#801）。tradable_filters は使わない<br/>＝価格停止の判定は今日基準なので、Render の写しの同期が止まって古くなると株価を持つ全社が「停止」になり結果が空になる<br/>画面の「廃止社も含める」で include_delisted:true、結果の廃止社には「廃止」タグ
     API  ->> DB  : SELECT m.* FROM financial_metrics m<br/>JOIN (SELECT edinet_code, MAX(year) FROM financial_records WHERE period_type='annual') subq<br/>WHERE m.is_active IS NOT FALSE AND [各条件フィルタ]<br/>ORDER BY m.market_cap DESC NULLS LAST, m.edinet_code<br/>LIMIT 200（並べてから切る＝残る社が返却順で決まらない・#801）
     DB  -->> API : 条件に合致したレコード一覧
 
@@ -1198,7 +1199,7 @@ graph LR
 
 ## 9. デプロイ構成図
 
-> **Render 側の構成**: Render（Web Service）+ Supabase（PostgreSQL の断面）。Render は `FINAPP_DB_TARGET=prod` で Supabase の断面（2026-08-07 時点）を読む**閲覧専用の窓**で、正本（ローカル PostgreSQL）とそれを更新するバッチは §1 の図にある（#503・[ADR-0038](adr/0038-local-postgres-is-the-primary.md)）。
+> **Render 側の構成**: Render（Web Service）+ Supabase（PostgreSQL の写し）。Render は `FINAPP_DB_TARGET=prod` で Supabase の写し（毎晩ローカルから入れ替え・[ADR-0081](adr/0081-render-replica-is-replaced-nightly-from-local.md)）を読む**閲覧専用の窓**で、正本（ローカル PostgreSQL）とそれを更新するバッチは §1 の図にある（#503・[ADR-0038](adr/0038-local-postgres-is-the-primary.md)）。
 > 詳細な運用ガイドは [docs/DEPLOYMENT.md](DEPLOYMENT.md) を参照。
 
 ```mermaid
@@ -1221,7 +1222,7 @@ graph TB
     end
 
     subgraph SUPABASE["☁️ Supabase"]
-        PG[("PostgreSQL の断面\n2026-08-07 時点・閲覧専用\nSSL 必須")]
+        PG[("PostgreSQL の写し\n毎晩ローカルから入れ替え・閲覧専用\nSSL 必須")]
     end
 
     subgraph EXT["🌍 外部サービス"]
@@ -1411,6 +1412,9 @@ graph TB
 | [`scripts/install_monthly_m1_task.ps1`](SCRIPTS_REFERENCE.md#scriptsinstall_monthly_m1_taskps1) | ユーティリティ | M-1 探索専用タスクの登録（既定 毎月3日 JST 01:00・16時間）。 | scripts/install_monthly_task.ps1 |
 | [`scripts/run_backup.py`](SCRIPTS_REFERENCE.md#scriptsrun_backuppy) | バッチ | **週次バックアップの実体**（毎週日曜 JST 21:00・窓2h・#606。骨格は `scripts/batch_common.py` と共有）。 | scripts/batch_common.py, scripts/backup_push.py |
 | [`run_backup.ps1` / `scripts/install_backup_task.ps1`](SCRIPTS_REFERENCE.md#run_backupps1--scriptsinstall_backup_taskps1) | ユーティリティ | 薄い起動口と、タスクスケジューラへの登録（毎週日曜 21:00・上限2時間）。 | scripts/run_backup.py |
+| [`scripts/render_sync.py`](SCRIPTS_REFERENCE.md#scriptsrender_syncpy) | ユーティリティ | **Render 用の写し（Supabase の Postgres）をローカル正本から丸ごと入れ替える**（#1329・ADR-0081）。本番の Postgres へ書くのはこの1本だけで、書き先は本番の Supabase かつ `finapp_sync` に限る。 | scripts/mirror_common.py, scripts/check_egress_health.py |
+| [`scripts/run_render_sync.py`](SCRIPTS_REFERENCE.md#scriptsrun_render_syncpy) | バッチ | **Render 用の写しの同期の実体**（毎日 JST 21:30・窓1h・#1329。骨格は `scripts/batch_common.py` と共有）。 | scripts/batch_common.py, scripts/render_sync.py |
+| [`run_render_sync.ps1` / `scripts/install_render_sync_task.ps1`](SCRIPTS_REFERENCE.md#run_render_syncps1--scriptsinstall_render_sync_taskps1) | ユーティリティ | 薄い起動口と、タスクスケジューラへの登録（毎日 21:30・上限1時間）。 | scripts/run_render_sync.py |
 | [`scripts/run_daytime.py`](SCRIPTS_REFERENCE.md#scriptsrun_daytimepy) | バッチ | **平日日中の枠で重い計算をキューから窓に収まるだけ進める**（平日 JST 08:00・窓8h・#618・#707・[ADR-0060](adr/0060-the-daytime-window-takes-as-many-jobs-as-it-fits.md)）。キューの後ろの窓の残りで M-2 の探索の周回を回す（#1114）。jax を使う M-7 の仕事は WSL2 の venv で起動する（#1316・[ADR-0080](adr/0080-jax-jobs-run-in-wsl2-while-smart-app-control-stays-on.md)）。 | scripts/batch_common.py, macro_beta_inference.py, hyperparameter_search.py, tuning_cycle.py |
 | [`run_daytime.ps1` / `scripts/install_daytime_task.ps1`](SCRIPTS_REFERENCE.md#run_daytimeps1--scriptsinstall_daytime_taskps1) | ユーティリティ | 薄い起動口と、タスクスケジューラへの登録（平日 08:00・上限8時間・`-Weekly -DaysOfWeek Monday..Friday`）。 | scripts/run_daytime.py |
 | [`scripts/backup_push.py`](SCRIPTS_REFERENCE.md#scriptsbackup_pushpy) | ユーティリティ | 正本を表ごとに `pg_dump --compress=9` して Supabase Storage へ置く（#503 Phase 3）。 | scripts/mirror_common.py, httpx |

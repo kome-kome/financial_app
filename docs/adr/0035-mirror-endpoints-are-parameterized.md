@@ -7,6 +7,10 @@ B-0（器の作成・PR #491）と B-1（接続先スイッチ・PR #492）の�
 [ADR-0034](0034-client-side-egress-ledger-and-circuit-breaker.md)（Egress 台帳とブレーカ）と
 [ADR-0032](0032-statement-timeout-raised-per-statement.md)（上書きは局所・既定は変えない）を前提とする。
 
+**ミラーの書き込み先がローカルに限ること（`guard_dest_local`）は今も変わらない。** ただし「ローカルから本番 DB へ書く経路を
+コードとして持たない」は [ADR-0081](0081-render-replica-is-replaced-nightly-from-local.md)（2026-11-29・#1329）で改めた:
+本番の Postgres へ書くのは `scripts/render_sync.py` の1本だけで、書き先は本番の Supabase かつ同期専用ロール `finapp_sync` に限る。
+
 ## Context
 
 Supabase が Egress 超過で restricted になるとアプリも分析も一切動かせない。2026-07 と 2026-08 に

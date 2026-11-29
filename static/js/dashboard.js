@@ -70,8 +70,8 @@ async function loadStats() {
     const bmsg   = document.getElementById('update-banner-msg');
     const yearBehind = (d.latest_year != null && d.expected_latest_year != null)
       ? (d.expected_latest_year - d.latest_year) : 0;
-    // 閲覧専用の環境（Render＝凍結した Supabase の断面・ADR-0038）だけ文字列が入る。そこでは古いのが
-    // 決めたとおりの状態で、収集も届かない（収集ルーターは 403・#733）。古さの事実は出したまま、
+    // 閲覧専用の環境（Render＝毎晩ローカル正本を写す Supabase・ADR-0081）だけ文字列が入る（最終同期の
+    // 時刻入り）。そこからは収集できない（収集ルーターは 403・#733）。古さの事実は出したまま、
     // 「差分収集を実行して」の代わりにこの文を出し、押しても直らない「収集ページへ」は隠す。
     const note = d.read_only_note;
     const daysFact = `最新の財務レコードから${d.days_since_update ?? '?'}日経過しています。`;

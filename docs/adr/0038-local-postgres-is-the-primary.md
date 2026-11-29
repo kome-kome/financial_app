@@ -5,6 +5,10 @@
 accepted（2026-08-20）。Issue #503。[ADR-0035](0035-mirror-endpoints-are-parameterized.md) が
 用意したローカルレプリカの**役割を反転**させる決定で、#500（NANO のメモリ）を構造的に解く。
 
+**決定4（Supabase の Postgres は凍結し、書き戻す経路は作らない）は [ADR-0081](0081-render-replica-is-replaced-nightly-from-local.md)
+（2026-11-29・#1329）で改めた**: Render 用の写しを、毎晩 `scripts/render_sync.py` がローカル正本から丸ごと入れ替える。
+正本がローカルであること（決定1）は変わらない。
+
 ## Context
 
 Supabase 無料枠の障害でサービスが止まったのは 2026-07 と 2026-08 の2回、通算2週間を超える。

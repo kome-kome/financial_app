@@ -3,7 +3,7 @@ name: batch-ops
 description: >-
   financial_app のローカル起動・収集・バッチ実行コマンド集。uvicorn / launch.py の起動、
   夜間バッチ（run_nightly）、月次・macro_beta・M-1 の各バッチ、平日日中キュー（run_daytime）、
-  バッチ鮮度 watchdog、バックアップ（run_backup）、collector の各種オプション、
+  バッチ鮮度 watchdog、バックアップ（run_backup）、Render 用の写しの同期（run_render_sync）、collector の各種オプション、
   株価修復スクリプト（repair_splits_from_jquants / repair_scale_mixture / repair_consolidation_prices /
   resolve_price_suffix）を
   叩くときに参照する。CLAUDE.md から移設した正本。
@@ -97,6 +97,13 @@ python -m scripts.backup_push --apply                 # ローカルに世代を
 python -m scripts.backup_push --apply --dest storage  # Storage へ push
 python -m scripts.backup_restore --apply --create-schema --dest-url <local-url>
 python -m scripts.backup_restore --source storage --apply --create-schema --dest-url <local-url>  # Storage から
+
+# Render 用の写しの同期（毎日 JST 21:30・#1329・ADR-0081）。本番の Supabase の Postgres へ書くのはこれだけ
+# 書き先は .env の RENDER_SYNC_DATABASE_URL（同期専用ロール finapp_sync）。全置換なので何度流しても同じ結果
+python -m scripts.render_sync                         # ドライラン（送る行・容量の見込み。Supabase はカタログだけ読む）
+./run_render_sync.ps1                                 # 手動で1回（足跡も入る）。初回は Usage のスクショを前後で撮って Egress を比べる
+./run_render_sync.ps1 -DryRun                         # 実行計画だけ
+./scripts/install_render_sync_task.ps1                # 登録（毎日 JST 21:30・上限1h）。**初回の手動同期で Egress が増えないと確かめてから**
 
 python _pipeline_incremental.py         # 差分収集（XBRL＋マクロ＋株価）＝鮮度の担い手
 python collector.py --years 5           # 全件収集（5年分）

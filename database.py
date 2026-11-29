@@ -175,7 +175,8 @@ def db_target_info() -> dict:
 
 
 def guard_local_target() -> None:
-    """ローカル正本以外へは繋がない・書かない（ADR-0038: Supabase の Postgres へ書き戻す経路は作らない）。
+    """ローカル正本以外へは繋がない・書かない（ADR-0038・ADR-0081: Supabase の Postgres へ書くのは
+    `scripts/render_sync.py` だけで、それ以外のスクリプトは書かない）。
 
     ローカル専用の修復スクリプト（`scripts/refetch_financials.py` 等）が実行の最初に呼ぶ。
     **唯一の定義はここ**（#872）——スクリプトごとに写すと、接続先の判定を変えたときに1本だけ
@@ -1867,6 +1868,13 @@ class AppSetting(Base):
     key        = Column(String(64), primary_key=True)
     value      = Column(Text, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+# Render 用の写し（Supabase）を最後にローカル正本から入れ替え終えた時刻（ISO・UTC・#1329・ADR-0081）。
+# 書き手は `scripts/render_sync.py`（**Supabase 側の** app_settings へ、全表の照合が合ったときだけ書く）、
+# 読み手は `routers/morning.read_only_note` と `/api/system/info`（画面の「最終同期」）。**キーをここに置く**のは、
+# 本番のコード（routers・api）から `scripts/` を import しない規則のため。ローカル正本にはこの行は無い。
+REPLICA_SYNCED_AT_KEY = "replica_synced_at"
 
 
 # JPX 業種マスタを最後に取得できた時刻（ISO・UTC）。書き手は `update_industry_from_jpx`、

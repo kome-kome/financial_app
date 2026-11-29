@@ -57,7 +57,7 @@ import tuning_cycle  # noqa: E402 — 純関数（database も plugins も impor
 # `scripts/run_*.py` と `scripts/batch_common.py` はトップレベルが定数定義に限られている
 # （`SPEC` は純 dataclass）。この前提が崩れると API プロセスが巻き込まれる。
 from scripts import (run_backup, run_daytime, run_monthly,  # noqa: E402
-                     run_monthly_beta, run_monthly_m1, run_nightly)
+                     run_monthly_beta, run_monthly_m1, run_nightly, run_render_sync)
 
 # watchdog 自身の足跡。監視対象と同じ表に置く（見る場所を分けない）。
 KEY_LAST_RUN = "watchdog_last_run"
@@ -167,6 +167,18 @@ WATCHED: tuple[Watched, ...] = (
         issue_title="[ops] ローカル日中バッチが走っていない",
         task_name="financial_app-daytime",
         log_prefix="daytime",
+    ),
+    Watched(
+        label="Render 用の写しの同期",
+        key_run=run_render_sync.KEY_LAST_RUN,
+        key_success=run_render_sync.KEY_LAST_SUCCESS,
+        cadence_h=24.0,
+        window_min=run_render_sync.WINDOW_MIN,
+        # 走らないと Render の画面が黙って古くなる（#1329 は 112 日前のままだった）。Render 側の
+        # 「最終同期」の表示は見に行った人にしか見えないので、止まったことはここで現す。
+        issue_title="[ops] ローカルの Render 用の写しの同期バッチが走っていない",
+        task_name="financial_app-render-sync",
+        log_prefix=run_render_sync.LOG_PREFIX,
     ),
     Watched(
         label="watchdog 自身",

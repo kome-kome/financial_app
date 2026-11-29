@@ -22,8 +22,8 @@ from sqlalchemy.orm import Session
 import api
 import plugins as plugin_registry
 from database import (
-    RegressionResult, business_days_between, get_producer_asof,
-    PRICE_STALE_WARN_BDAYS,
+    RegressionResult, business_days_between, get_producer_asof, get_setting,
+    PRICE_STALE_WARN_BDAYS, REPLICA_SYNCED_AT_KEY,
 )
 
 router = APIRouter()
@@ -39,25 +39,47 @@ log = logging.getLogger(__name__)
 # `/api/stats` の `batch`（ホームと収集画面の「自動収集」・#1212）もここを読む。**書き写さない**。
 RUNBOOK_URL = "https://github.com/kome-kome/financial_app/blob/main/docs/DEPLOYMENT.md"
 
-# 閲覧専用の環境（Render＝凍結した Supabase の断面・ADR-0038）で、復旧手順の代わりに出す文。
-# そこでは古いのが決めたとおりの状態で、収集も夜間バッチも届かない（#733）。復旧手順と手で回す
-# コマンドを出すと「壊れているので自分で直せ」と読まれるので、応答から外してこの文を出す。
-# **日付は書かない**——断面の日付は接続先バッジ（static/js/common.js）が出しており、写しを増やさない。
-READ_ONLY_NOTE = ("この環境は閲覧用の写し（Supabase）を表示していて、更新を止めています。"
-                  "最新のデータとスコアはローカル PC（正本）の画面で確認してください。")
+# 閲覧専用の環境（Render＝ローカル正本を毎晩写す Supabase・ADR-0081）で、復旧手順の代わりに出す文。
+# そこでは収集も夜間バッチも走らない（#733）——データは毎晩 `scripts/render_sync.py` がローカルから
+# 入れ替える。復旧手順と手で回すコマンドを出すと「ここで直せ」と読まれるので、応答から外してこの文を出す。
+# **時刻は書き写さない**——最終同期の時刻は写しの側（`app_settings` の `REPLICA_SYNCED_AT_KEY`）から読む。
+# 古いと出たら「写しが古い（同期が止まった）」か「ローカルが古い」かを、この時刻で切り分けられる。
+READ_ONLY_NOTE = ("この環境は Render 用の写し（Supabase）です。収集と分析はローカル PC（正本）で行い、"
+                  "毎晩ここへ写しています（最終同期: {synced}）。")
+NO_SYNC_RECORD = "記録なし"
 
 # 復旧の導線（手順書の URL と手で回すコマンド）。閲覧専用の環境では応答から外す。
 _RECOVERY_KEYS = ("url", "command")
 
 
-def read_only_note() -> Optional[str]:
-    """閲覧専用の環境なら `READ_ONLY_NOTE`、そうでなければ None。
+def replica_synced_at(db) -> Optional[str]:
+    """写しを最後に入れ替え終えた時刻（JST の表示用文字列）。記録が無い・読めなければ None。
+
+    書き手は `scripts/render_sync.py` だけで、全表の照合が合ったときにしか書かない。
+    `/api/system/info`（接続先バッジ）もこれを使う＝読み方を1つにする。
+    """
+    raw = get_setting(db, REPLICA_SYNCED_AT_KEY)
+    if not raw:
+        return None
+    try:
+        when = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return api._utc_to_jst_str(when)
+
+
+def read_only_note(db) -> Optional[str]:
+    """閲覧専用の環境なら `READ_ONLY_NOTE`（最終同期の時刻入り）、そうでなければ None。
 
     判定は収集・分析の書き込みガードと同じ `api.writes_blocked()`（#733）。旗を増やすと、
     片方だけ立った環境で「押せないのに直し方を案内する」画面が戻る。
     `/api/stats`（ホーム・収集画面）と `/api/morning` が共有する。
     """
-    return READ_ONLY_NOTE if api.writes_blocked() else None
+    if not api.writes_blocked():
+        return None
+    return READ_ONLY_NOTE.format(synced=replica_synced_at(db) or NO_SYNC_RECORD)
 
 
 def drop_recovery(block: dict) -> dict:
@@ -341,10 +363,10 @@ async def morning(
     verdict = _overall_verdict(price, gap, mu, macro, batch)
     reasons = _reasons(price, gap, mu, macro, batch)
     runbook_url: Optional[str] = RUNBOOK_URL
-    note = read_only_note()
+    note = read_only_note(db)
     if note:
         # 閲覧専用の環境では直しようがない。判定（verdict・tradable）は変えずに、
-        # 復旧の導線だけを外して理由の先頭で「写しだから古い」と言う。
+        # 復旧の導線だけを外して、理由の先頭で「写しであること」と最終同期の時刻を言う。
         gap, mu, macro, batch = (drop_recovery(b) for b in (gap, mu, macro, batch))
         reasons = [note, *reasons]
         runbook_url = None
