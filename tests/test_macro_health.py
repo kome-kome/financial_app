@@ -345,6 +345,96 @@ class TestFreshnessCheck:
         report.encode("cp932")   # 例外が出ないこと自体が検証対象
 
 
+class TestUnkeyedGroups:
+    """キー未設定で点検から外れた系列を黙って消さない。正本の夜間ゲートでは不良に数える（#1331）。
+
+    #1331 では FRED_API_KEY がローカル（正本）に無く、既定モデルの FRED 9 系列が 2026-07 末から
+    4 か月止まっていた。`expected_series()` がキー未設定のグループを外すので、毎晩
+    「43系列を判定・stale=0」「すべて健全」と出て exit 0 だった。
+    """
+
+    @staticmethod
+    def _fred_critical():
+        import collector_prices as cp
+        fred = {s["code"] for s in cp.FRED_SERIES}
+        return fred & mh.critical_series_codes()
+
+    @pytest.fixture
+    def no_fred_key(self, monkeypatch):
+        import collector_prices as cp
+        monkeypatch.setattr(cp, "FRED_API_KEY", "")
+
+    def test_key_table_names_real_groups_and_keys(self):
+        """対応表のグループとキーの名前が実在する（打ち間違いは点検を黙って外す）。"""
+        import collector_prices as cp
+        for group, key in mh.KEY_GATED_GROUPS.items():
+            assert group in mh._GROUP_DEFAULT_FREQ, group
+            assert hasattr(cp, group) and hasattr(cp, key), (group, key)
+        # 常に収集するグループとキーで開閉するグループは重ならず、合わせて頻度表の全グループ
+        assert set(mh._ALWAYS_GROUPS).isdisjoint(mh.KEY_GATED_GROUPS)
+        assert set(mh._ALWAYS_GROUPS) | set(mh.KEY_GATED_GROUPS) == set(mh._GROUP_DEFAULT_FREQ)
+
+    def test_unkeyed_series_are_exactly_what_expected_series_drops(self, no_fred_key):
+        import collector_prices as cp
+        expected = {s["code"] for s in mh.expected_series()}
+        unkeyed = mh.unkeyed_series()
+        assert {s["code"] for s in unkeyed} == {s["code"] for s in cp.FRED_SERIES}
+        assert expected.isdisjoint({s["code"] for s in unkeyed})
+        assert {s["key"] for s in unkeyed} == {"FRED_API_KEY"}
+
+    def test_reported_but_not_failed_without_require_keys(self, db, no_fred_key):
+        """キーの無い環境（CI・手で調べる）では今までどおり失敗にしない。ただしレポートに出す。"""
+        _seed_all_fresh(db)
+        r = mh.check_macro_freshness(db, as_of=AS_OF)
+        assert r["require_keys"] is False
+        assert {e["code"] for e in r["unkeyed"]} >= self._fred_critical()
+        assert r["n_critical_bad"] == 0
+        report = "\n".join(mh.format_report(r))
+        assert "[未点検] FRED_API_KEY 未設定" in report
+        assert "unkeyed=" in report
+        assert "[CRITICAL]" not in report
+
+    def test_critical_unkeyed_series_fail_when_keys_are_required(self, db, no_fred_key):
+        crit = self._fred_critical()
+        assert "BAA_SPREAD" in crit          # 既定モデルが使う FRED 系列がある（空集合で空振りしない）
+        _seed_all_fresh(db)
+        r = mh.check_macro_freshness(db, as_of=AS_OF, require_keys=True)
+        assert r["n_critical_bad"] == len(crit)
+        report = "\n".join(mh.format_report(r))
+        assert "[CRITICAL] FRED_API_KEY 未設定" in report
+        assert "BAA_SPREAD" in report
+        report.encode("cp932")
+
+    def test_reproduces_1331_stale_rows_hidden_behind_missing_key(self, db, no_fred_key):
+        """#1331 の形: FRED の行は 7 月で止まっているが、キーが無いので古さを判定されない。"""
+        as_of = date(2026, 11, 29)
+        _seed_all_fresh(db, as_of)                  # キーのある系列は当日まで入っている
+        for code in self._fred_critical():
+            _seed(db, code, date(2026, 7, 28))
+        lax = mh.check_macro_freshness(db, as_of=as_of)
+        assert lax["n_critical_bad"] == 0            # 直す前の夜間はこれで「すべて健全」だった
+        strict = mh.check_macro_freshness(db, as_of=as_of, require_keys=True)
+        assert strict["n_critical_bad"] == len(self._fred_critical())
+        hidden = {e["code"]: e for e in strict["unkeyed"] if e["critical"]}
+        assert set(hidden) == self._fred_critical()
+        assert str(hidden["BAA_SPREAD"]["last"])[:10] == "2026-07-28"   # 最後の値も読める
+
+    def test_require_keys_changes_nothing_when_keys_are_present(self, db):
+        _seed_all_fresh(db)
+        lax = mh.check_macro_freshness(db, as_of=AS_OF)
+        strict = mh.check_macro_freshness(db, as_of=AS_OF, require_keys=True)
+        assert lax["unkeyed"] == strict["unkeyed"] == []
+        assert lax["n_critical_bad"] == strict["n_critical_bad"] == 0
+
+    def test_excluded_series_are_not_counted_as_unkeyed(self, db, monkeypatch):
+        """e-Stat のキーが無くても、除外済みの JP_IIP は unkeyed に数えない（判定しない系列）。"""
+        import collector_prices as cp
+        monkeypatch.setattr(cp, "ESTAT_API_KEY", "")
+        r = mh.check_macro_freshness(db, as_of=AS_OF)
+        codes = {e["code"] for e in r["unkeyed"]}
+        assert "JP_IIP" not in codes and "JP_CPI_CORE" in codes
+
+
 # ── ゲート（CLI） ─────────────────────────────────────────────────────────
 
 class TestGateCli:
@@ -374,6 +464,18 @@ class TestGateCli:
         """誤検知の調査用。夜間バッチの argv には付けない（付けると起票されなくなる）。"""
         self._stale_usdjpy(db)
         assert gate.main(["--warn-only"]) == 0
+
+    def test_require_keys_fails_on_missing_key(self, db, gate, monkeypatch):
+        """正本の夜間（`--require-keys`）はキーの抜けで exit 2。引数なしは今までどおり 0（#1331）。"""
+        import collector_prices as cp
+        monkeypatch.setattr(cp, "FRED_API_KEY", "")
+        _seed_all_fresh(db, date.today())
+        assert gate.main([]) == 0
+        assert gate.main(["--require-keys"]) == gate.EXIT_UNHEALTHY
+
+    def test_require_keys_passes_when_keys_present_and_fresh(self, db, gate):
+        _seed_all_fresh(db, date.today())
+        assert gate.main(["--require-keys"]) == 0
 
 
 class TestGateIsSeparateFromCollection:

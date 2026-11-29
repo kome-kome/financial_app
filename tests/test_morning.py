@@ -490,3 +490,42 @@ class TestNoHeavyRecompute:
         assert client.get("/api/morning").status_code == 200
         assert called == ["recommend"]
         assert plugin_registry.get_plugin("recommend").heavy is False
+
+
+class TestMacroKeyMissing:
+    """正本では API キーの抜けをマクロ欄の不良に数え、Render（閲覧専用）では数えない（#1331）。
+
+    #1331 ではローカルに FRED_API_KEY が無く、FRED の系列が点検から外れて、4 か月止まっていても
+    ローカルの朝の画面のマクロ欄は「正常」だった。
+    """
+
+    @pytest.fixture
+    def fresh_but_no_fred_key(self, db, monkeypatch):
+        import collector_prices as cp
+        import macro_health as mh
+        from database import MacroData
+        monkeypatch.setattr(cp, "FRED_API_KEY", "")
+        monkeypatch.setattr(cp, "ESTAT_API_KEY", cp.ESTAT_API_KEY or "dummy")
+        today = date.today().isoformat()
+        for s in mh.expected_series():                 # キーのある系列はすべて当日まで入っている
+            if s["code"] not in mh.EXCLUDED_SERIES:
+                db.add(MacroData(series_code=s["code"], series_name=s["code"],
+                                 category="test", trade_date=today, close=1.0))
+        db.commit()
+        fred = {s["code"] for s in cp.FRED_SERIES}
+        return fred & mh.critical_series_codes()
+
+    def test_primary_counts_the_missing_key(self, monkeypatch, db, fresh_but_no_fred_key):
+        monkeypatch.setattr(api, "writes_blocked", lambda: False)
+        m = _mor._macro_block(db)
+        assert m["level"] == "alert"
+        assert m["n_critical_bad"] == len(fresh_but_no_fred_key) > 0
+        assert m["missing_keys"] == ["FRED_API_KEY"]
+        reasons = _mor._reasons({}, {"level": "fresh"}, {"level": "fresh"}, m, {})
+        assert any("FRED_API_KEY が未設定" in s for s in reasons), reasons
+
+    def test_read_only_replica_does_not_count_it(self, monkeypatch, db, fresh_but_no_fred_key):
+        monkeypatch.setattr(api, "writes_blocked", lambda: True)
+        m = _mor._macro_block(db)
+        assert m["level"] == "fresh"
+        assert m["missing_keys"] == []

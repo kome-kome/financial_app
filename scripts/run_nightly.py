@@ -112,8 +112,11 @@ def steps_for(python: str) -> tuple[Step, ...]:
     steps = (
         Step("pipeline", (python, "_pipeline_incremental.py"),
              why="XBRL 差分 ＋ マクロ ＋ 市場データ（株価鮮度の担い手・GHA と同じ入口）"),
-        Step("macro_health", (python, "-m", "scripts.check_macro_health"),
-             why="マクロ系列の鮮度ゲート（既定モデルが使う系列が古ければ exit 2・#420/#876）"),
+        # 夜間は正本でしか走らないので、API キーの抜けも不良に数える（#1331）。付けないと
+        # キーの無いグループが点検から黙って外れ、FRED が 4 か月止まっても exit 0 だった。
+        Step("macro_health", (python, "-m", "scripts.check_macro_health", "--require-keys"),
+             why="マクロ系列の鮮度ゲート（既定モデルが使う系列が古い・キーが無ければ exit 2"
+                 "・#420/#876/#1331）"),
         Step("scores", (python, "nightly_scores.py"),
              why="sector_ols / macro_enet のスコア更新（producer の永続化）"),
     )

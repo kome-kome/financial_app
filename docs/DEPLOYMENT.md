@@ -625,7 +625,7 @@ ADR-0002 §4 が求めるクレジット・インフレ・JP金利・期間構�
 | レート制限 | **120 req/分** | `FRED_RATE_SLEEP = 0.6` 秒。11系列なら総所要 < 10秒 |
 | 頻度混在 | 日次（HY/IG/BAA/BEI/T10Y2Y/EPU 2種）+ 月次（JP10Y_FRED）+ 四半期（JP_REAL_GDP/JP_TRADE_BAL） | 月次・四半期系列は期首日1レコードのみ保存。**低頻度系列は定義に `freq` を必ず明示する**——省くと `_GROUP_DEFAULT_FREQ["FRED_SERIES"]="daily"`（許容14日）で鮮度判定され、平常運転の公表ラグで毎晩 CRITICAL になる（#444 の実害）。`lag_days` を付けた系列は `trade_date` が後ろへシフトする＝保存日付は「期首+lag_days」 |
 | 欠損値 | `"."` で返却 | `fetch_fred_series()` でスキップ |
-| 認証未設定時 | `FRED_API_KEY=""` | `collect_macro_data()` が「FRED_API_KEY 未設定のためスキップ」でパスする（安全弁） |
+| 認証未設定時 | `FRED_API_KEY=""` | `collect_macro_data()` が「FRED_API_KEY 未設定のためスキップ」でパスする（安全弁）。**ただし正本（ローカル）では欠落として扱う**: 夜間の `macro_health`（`--require-keys`）が既定モデルの FRED 系列を不良に数えて exit 2 で起票し、ローカルの朝の画面のマクロ欄も不良になる（#1331。キーが無いまま 2026-07 末から 4 か月止まり、点検から黙って外れていた）。直し方は `.env` にキーを足すだけ（次の収集が 5 年分を取り直す） |
 
 **収集系列（`FRED_SERIES`）**:
 
@@ -709,7 +709,7 @@ ADR-0006 §Decision-1 が定める CPI チャネル。
 | エンドポイント | `https://api.e-stat.go.jp/rest/3.0/app/json/getStatsData` |
 | APIキー | [e-stat.go.jp/api/](https://www.e-stat.go.jp/api/) で無料登録 → `ESTAT_API_KEY` 環境変数に設定 |
 | 収集系列 | `JP_CPI_TOTAL`・`JP_CPI_CORE`（全国コア・非季調）・`JP_CPI_TOKYO`（statsDataId=0003427113） |
-| 認証未設定時 | `collect_macro_data()` が「ESTAT_API_KEY 未設定のためスキップ」でパスする（安全弁） |
+| 認証未設定時 | `collect_macro_data()` が「ESTAT_API_KEY 未設定のためスキップ」でパスする（安全弁）。正本では FRED と同じく夜間の `macro_health`（`--require-keys`）が既定モデルの系列を不良に数えて exit 2（#1331） |
 
 **鉱工業指数チャネル（`ESTAT_INDEX_SERIES`・#253/#281）**: `JP_IP`（FRED系列 `JPNPROINDMISMEI`）が
 2024-04-30で凍結した代替として、経済産業省「鉱工業指数」を e-Stat から直接取得する。
@@ -784,8 +784,8 @@ ADR-0006 §Decision-1 が定める CPI チャネル。
 | `DATABASE_MIGRATION_URL` | 起動時の書き込み（`init_db()` の DDL・パスワード移行・スタックジョブの回収）だけに使う**所有者ロール**の URL（#1100・[ADR-0038](adr/0038-local-postgres-is-the-primary.md) 追補）。**Render は `postgres`**（#1094） | 未設定＝`DATABASE_URL` で全部行う（従来どおり）。`FINAPP_DB_TARGET=prod` のときだけ使い、ホスト・ポート・DB 名が `DATABASE_URL` と違えば起動時に止まる。**起動ログの `password authentication failed for user "postgres"` はまずこの値を疑う**（起動時に最初に繋ぐのはこちら・プーラーは `postgres.<ref>` を `postgres` と表示する。2026-11-02 の切り替えの 1 回目はこれで起動失敗し、Render は前の版を動かし続けた） |
 | `EDINET_API_KEY` | 金融庁 EDINET API キー | 手動設定 |
 | `JQUANTS_API_KEY` | J-Quants API キー（任意） | 手動設定 |
-| `FRED_API_KEY` | FRED（米セントルイス連銀）API キー（任意） | 手動設定。未設定時はマクロ収集の FRED チャネルをスキップ |
-| `ESTAT_API_KEY` | 政府統計 e-Stat API キー（任意・CPI 収集用） | [e-stat.go.jp/api/](https://www.e-stat.go.jp/api/) で無料登録。未設定時は e-Stat チャネルをスキップ |
+| `FRED_API_KEY` | FRED（米セントルイス連銀）API キー（任意） | 手動設定。未設定時はマクロ収集の FRED チャネルをスキップ。**収集するのはローカル正本なので、ローカルの `.env` にも要る**（正本へ移したときに入れ忘れ、4 か月止まった・#1331。いまは無いと夜間の `macro_health` が exit 2） |
+| `ESTAT_API_KEY` | 政府統計 e-Stat API キー（任意・CPI 収集用） | [e-stat.go.jp/api/](https://www.e-stat.go.jp/api/) で無料登録。未設定時は e-Stat チャネルをスキップ。`FRED_API_KEY` と同じくローカルの `.env` にも要る（#1331） |
 | `APP_PASSWORD` | ログインパスワード（初期値） | 手動設定（必須）。リセット後は `app_settings` テーブルの値が優先（Render 再起動後も永続） |
 | `APP_SECRET_KEY` | トークン署名キー（HMAC） | Render 自動生成 |
 | `APP_RECOVERY_KEY` | パスワードリセット用 | 手動設定 |

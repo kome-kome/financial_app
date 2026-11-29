@@ -1,12 +1,19 @@
 """マクロ系列の鮮度を判定し、既定モデルが使う系列が古ければ非ゼロ終了する（Issue #420）。
 
     python -m scripts.check_macro_health          # 判定（不健全なら exit 2）
+    python -m scripts.check_macro_health --require-keys   # 正本の夜間: キーの抜けも不良に数える
     python -m scripts.check_macro_health --warn-only   # 常に exit 0（調査用）
 
 **起動元はローカル夜間バッチの `macro_health` ステップ**（`scripts/run_nightly.py`・#876）。
 `pipeline`（収集）の直後に走り、exit 2 なら夜間バッチの失敗通知（`batch_common.notify`）が
 Issue を起票する。GHA の `daily-incremental` に連動していた独立ワークフローは #503 で親ごと
 発火しなくなったので、#876 で削除してこちらへ移した。
+
+**夜間は `--require-keys` を付けて呼ぶ**（#1331）。付けないと、API キー（FRED / e-Stat）が
+無いグループは「収集が走らないので点検しない」扱いになる。キーの無い環境（CI・手で調べる
+とき）ではそれが正しいが、正本でキーが抜けると欠測ごと点検から消えて「すべて健全」と出る
+——#1331 では FRED の 9 系列が 4 か月止まっていたのに毎晩 exit 0 だった。夜間バッチは正本で
+しか走らないので、その argv で明示する（接続先では正本と CI を見分けられない）。
 
 **なぜ収集パイプライン本体から分離しているか**
 `collect_macro_data` は 1 系列が取れなくても `continue` するので、収集は exit 0 で通る。
@@ -42,11 +49,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="マクロ系列の鮮度ゲート（#420）")
     ap.add_argument("--warn-only", action="store_true",
                     help="不健全でも exit 0（誤検知の調査・閾値チューニング用）")
+    ap.add_argument("--require-keys", action="store_true",
+                    help="API キー未設定のグループの既定モデル用系列も不良に数える"
+                         "（正本の夜間バッチ用・#1331）")
     args = ap.parse_args(argv)
 
     db = SessionLocal()
     try:
-        result = check_macro_freshness(db)
+        result = check_macro_freshness(db, require_keys=args.require_keys)
     finally:
         db.close()
 
