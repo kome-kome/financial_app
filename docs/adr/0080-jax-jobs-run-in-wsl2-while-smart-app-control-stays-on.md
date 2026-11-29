@@ -50,3 +50,23 @@ pip で入れた未署名の部品（jaxlib・lightgbm・psycopg2 の `.pyd`）�
 - heartbeat のメモリ表示は WSL の仕事では出さない（Windows 側のツリーには中継しか見えない）。Linux 側の上限は
   `%USERPROFILE%\.wslconfig` の `memory=5GB`（PC は 7.9GB）
 - WSL・Ubuntu・venv のどれかが壊れると `deps_smoke_wsl` が先頭で落ち、日中枠の失敗の起票に乗る
+
+## 追記（2026-11-30・#1323）: macro_beta も 2026-12 から WSL2 で回す（Windows との差は未測定）
+
+上の Consequences は「macro_beta は差を測ってから移す。それまで 12/2 の月次は Windows のまま」としていた。
+**ユーザー判断で、差を測らずに 12/2 の月次から移した。**
+
+- 理由: 2026-11-29 夜の時点でも Windows の jax は SAC に止められていた（`check_heavy_imports` が jax を名指し）。
+  比較の計測（同じ入力・同じ seed で Windows と WSL を 1 回ずつ）は 12/2 より前に回せない（11/30 の日中枠は M-7 の計測、
+  12/1〜3 は月次系の起動日で並走に敏感な仕事を出さない）。Windows のままだと 12/2 は `deps_smoke` で落ち、
+  `macro_beta_loadings` が 1 か月固着する
+- 移した範囲: 月次 `run_monthly_beta.py` の `deps_smoke`・`macro_beta`、日中枠の `beta`・`bench:rhat-scale`
+  （`runner=RUNNER_WSL`。確認は日中枠の WSL の仕事と同じ `check_heavy_imports --pins`。照合の固定値の唯一の源は
+  `batch_common.WSL_PINS`）。jax を使う仕事は全部 WSL になった（`tests/test_run_daytime.py` が縛る）
+- **月をまたぐ比較の土台が 12 月から変わる**: Windows と Linux では MCMC の数値（発散の数・r_hat・事後平均）が
+  わずかに変わりうる。11 月以前（Windows）と 12 月以降（WSL）の `macro_beta_loadings` を比べるときはこの境目を考える。
+  差は Windows で jax が読める日に測る（#1323 で続ける）
+- メモリ: Windows でのピークは 570MB（2026-11-02 の月次・プロセスのツリー）で、WSL の上限 `memory=5GB` に収まる。
+  WSL 側には g++ があり pytensor はそれを使う（2026-11-30 確認）
+- 戻し方: `run_monthly_beta.steps_for` と `run_daytime.JOBS` の `runner` を `RUNNER_NATIVE` へ戻す（argv は `bc.python_args` が
+  起動の仕方によらず同じ形で取り出せる）

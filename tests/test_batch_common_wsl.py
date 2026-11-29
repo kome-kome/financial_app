@@ -193,6 +193,19 @@ def test_steps_default_to_native():
     assert bc.Step("x", ("py",), why="t").runner == bc.RUNNER_NATIVE
 
 
+def test_python_args_are_the_same_for_both_runners():
+    """「どのスクリプトを回すか」は起動の仕方によらず同じ形で取り出せる（#1323）。
+
+    WSL の argv は `wsl.exe ... sh -c '...' finapp <args>`。`argv[1]` で決め打ちすると `-d` を拾う。
+    引数に `finapp` と同じ文字列があっても、最初の `$0` の後ろから取る。
+    """
+    args = ("macro_beta_inference.py", "--draws", "800", "finapp")
+    native = bc.Step("x", ("py.exe", *args), why="t")
+    wsl = bc.Step("x", bc.wsl_argv(args), why="t", runner=bc.RUNNER_WSL)
+    assert bc.python_args(native) == bc.python_args(wsl) == args
+    assert wsl.argv[1] == "-d"
+
+
 def test_root_resolves_to_a_wsl_path_on_windows():
     if os.name != "nt":
         return

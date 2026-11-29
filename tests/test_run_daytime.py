@@ -59,6 +59,20 @@ def _quiet_calendar(monkeypatch):
     monkeypatch.setattr(rd, "cycle_planned", lambda *a, **k: (False, None))
 
 
+# Windows で依存の確認（`deps_smoke`）を要る仕事は、macro_beta を WSL へ移した（#1323）後は JOBS に無い。
+# 経路そのものは残っている（jax を使う仕事を Windows に足せば通る）ので、テスト専用の仕事で縛る。
+NATIVE_SMOKE_KEY = "test:native-smoke"
+
+
+@pytest.fixture
+def native_smoke_job(monkeypatch):
+    job = rd.Job(name="native_smoke_job", argv=("{python}", "-m", "scripts.noop"),
+                 why="テスト専用（Windows で deps_smoke を要る仕事）", measured_min=10.0,
+                 parallel_sensitive=True, needs_deps_smoke=True)
+    monkeypatch.setitem(rd.JOBS, NATIVE_SMOKE_KEY, job)
+    return job
+
+
 class _FakeDB:
     """`get_setting` / `upsert_setting` だけを持つ最小の器（実 DB を触らない）。"""
 
@@ -136,13 +150,16 @@ class TestSteps:
         assert rd.steps_for("py", None) == ()
 
     def test_beta_gets_the_dependency_smoke_first(self):
+        """macro_beta は WSL で回す（#1323）＝確認も WSL 側の `deps_smoke_wsl`。"""
         names = [s.name for s in rd.steps_for("py", "beta")]
-        assert names == ["deps_smoke", "macro_beta"]
+        assert names == [rd.DEPS_SMOKE_WSL, "macro_beta"]
 
-    def test_the_smoke_checks_the_inference_stack(self):
+    def test_the_smoke_checks_the_inference_stack(self, native_smoke_job):
         """deps_smoke を積むのは jax / numpyro を使う仕事だけ＝base に絞らない（#789）。"""
-        smoke = rd.steps_for("py", "beta")[0]
+        smoke = rd.steps_for("py", NATIVE_SMOKE_KEY)[0]
         assert smoke.name == "deps_smoke" and "base" not in smoke.argv
+        wsl_smoke = rd.steps_for("py", "beta")[0]
+        assert wsl_smoke.name == rd.DEPS_SMOKE_WSL and "base" not in wsl_smoke.argv
 
     def test_search_jobs_skip_the_smoke_step(self):
         """探索は pymc を使わないので、20秒の import 確認を毎回払わない。"""
@@ -167,15 +184,24 @@ class TestWslJobs:
     """
 
     M7 = ("measure:m7-transformer", "model:macro_transformer")
+    # macro_beta（ユーザー判断 2026-11-30・#1323）。Windows との数値の差は未測定のまま移した。
+    BETA = ("beta", "bench:rhat-scale")
 
-    @pytest.mark.parametrize("key", M7)
-    def test_m7_jobs_run_in_wsl(self, key):
+    @pytest.mark.parametrize("key", M7 + BETA)
+    def test_jax_jobs_run_in_wsl(self, key):
         assert rd.JOBS[key].runner == bc.RUNNER_WSL
 
-    def test_jobs_compared_against_past_windows_results_stay_native(self):
-        """macro_beta 等は過去の結果と比べる計算。Linux へ移すのは差を測ってから。"""
-        for key in ("beta", "bench:rhat-scale"):
-            assert rd.JOBS[key].runner == bc.RUNNER_NATIVE
+    def test_every_jax_job_is_in_wsl(self):
+        """jax（numpyro）を使う仕事は全部 WSL。Windows に 1 本残ると、その日だけ SAC の遮断で落ちる（#1323）。"""
+        needs = {k for k, j in rd.JOBS.items() if j.needs_deps_smoke}
+        assert needs == set(self.M7 + self.BETA)
+        assert all(rd.JOBS[k].runner == bc.RUNNER_WSL for k in needs)
+
+    def test_daytime_and_monthly_beta_run_in_the_same_place(self):
+        """日中枠の `beta` と月次の macro_beta が別の環境だと、同じ名前の別物を比べることになる。"""
+        here = next(s for s in rd.steps_for("py", "beta") if s.name == "macro_beta")
+        there = next(s for s in rmb.steps_for("py") if s.name == "macro_beta")
+        assert here.runner == there.runner == bc.RUNNER_WSL
 
     def test_every_wsl_job_starts_with_the_python_placeholder_only_once(self):
         """`steps_for_many` は先頭の `{python}` だけを Linux 側の python へ差し替える（`Job.runner` の約束）。"""
@@ -186,7 +212,7 @@ class TestWslJobs:
     def test_runner_values_are_known(self):
         assert {j.runner for j in rd.JOBS.values()} <= {bc.RUNNER_NATIVE, bc.RUNNER_WSL}
 
-    @pytest.mark.parametrize("key", M7)
+    @pytest.mark.parametrize("key", M7 + BETA)
     def test_wsl_job_gets_the_wsl_smoke_then_runs_through_wsl(self, key):
         job = rd.JOBS[key]
         smoke, step = rd.steps_for("py.exe", key)
@@ -210,25 +236,26 @@ class TestWslJobs:
         for step in (smoke, check):
             assert step.argv[step.argv.index("--pins") + 1] == rd.WSL_PINS
 
-    def test_the_windows_smoke_does_not_compare_versions(self):
+    def test_the_windows_smoke_does_not_compare_versions(self, native_smoke_job):
         """Windows の venv の運用は変えない（#1324 の範囲外）。"""
-        smoke = rd.steps_for("py.exe", "beta")[0]
+        smoke = rd.steps_for("py.exe", NATIVE_SMOKE_KEY)[0]
         assert smoke.name == "deps_smoke" and "--pins" not in smoke.argv
 
-    def test_a_mixed_day_splits_the_smoke_budget_and_fits_the_window(self):
+    def test_a_mixed_day_splits_the_smoke_budget_and_fits_the_window(self, native_smoke_job):
         """Windows の仕事と WSL の仕事が並ぶ日は確認が 2 本。窓から引いた枠（`DEPS_SMOKE_MIN`）は増やさない。"""
-        steps, owner = rd.steps_for_many("py", ["gate:macro", "measure:m7-transformer", "beta"])
+        keys = ["gate:macro", "measure:m7-transformer", NATIVE_SMOKE_KEY]
+        steps, owner = rd.steps_for_many("py", keys)
         smokes = {s.name: s for s in steps if s.name in ("deps_smoke", rd.DEPS_SMOKE_WSL)}
         assert set(smokes) == {"deps_smoke", rd.DEPS_SMOKE_WSL}
         assert sum(s.budget_min for s in smokes.values()) == pytest.approx(rd.DEPS_SMOKE_MIN)
         assert smokes["deps_smoke"].runner == bc.RUNNER_NATIVE
         assert bc.window_problem(steps, rd.WINDOW_MIN) is None
         # 仕事のステップは従来どおり owner に載る（確認のステップは載らない）
-        assert set(owner.values()) == {"gate:macro", "measure:m7-transformer", "beta"}
+        assert set(owner.values()) == set(keys)
 
-    def test_native_jobs_are_unchanged(self):
-        steps = rd.steps_for("py.exe", "beta")
-        assert [s.name for s in steps] == ["deps_smoke", "macro_beta"]
+    def test_native_jobs_are_unchanged(self, native_smoke_job):
+        steps = rd.steps_for("py.exe", NATIVE_SMOKE_KEY)
+        assert [s.name for s in steps] == ["deps_smoke", native_smoke_job.name]
         assert all(s.runner == bc.RUNNER_NATIVE and s.argv[0] == "py.exe" for s in steps)
 
     def test_the_session_zero_check_runs_alone_in_wsl(self):
@@ -322,7 +349,7 @@ class TestRhatScaleSamplesLikeProduction:
 
     def test_scale_job_gets_the_dependency_smoke_first(self):
         names = [s.name for s in rd.steps_for("py", "bench:rhat-scale")]
-        assert names == ["deps_smoke", "bench_rhat_scale"]
+        assert names == [rd.DEPS_SMOKE_WSL, "bench_rhat_scale"]      # WSL で回す（#1323）
 
 
 class TestJobsBuildTheirOwnInputs:
@@ -2150,13 +2177,15 @@ class TestHowManyJobsFitTheWindow:
         steps, _ = rd.steps_for_many("py", ["gone"])
         assert [s.name for s in steps] == ["unknown:gone"]
 
-    def test_the_dependency_smoke_is_added_once_for_the_whole_run(self):
-        steps, _ = rd.steps_for_many("py", ["beta", "gate:macro"])
+    def test_the_dependency_smoke_is_added_once_for_the_whole_run(self, native_smoke_job):
+        steps, _ = rd.steps_for_many("py", ["beta", "bench:rhat-scale", "gate:macro"])
+        assert [s.name for s in steps].count(rd.DEPS_SMOKE_WSL) == 1
+        steps, _ = rd.steps_for_many("py", [NATIVE_SMOKE_KEY, "gate:macro", NATIVE_SMOKE_KEY])
         assert [s.name for s in steps].count("deps_smoke") == 1
 
     def test_the_smoke_is_absent_when_nothing_needs_it(self):
         steps, _ = rd.steps_for_many("py", ["gate:macro", "gate:ttm"])
-        assert "deps_smoke" not in [s.name for s in steps]
+        assert not {"deps_smoke", rd.DEPS_SMOKE_WSL} & {s.name for s in steps}
 
     def test_an_empty_queue_picks_nothing(self):
         assert self._pick([]) == []

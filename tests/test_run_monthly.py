@@ -68,10 +68,12 @@ class TestMigrationIsComplete:
         `macro_beta` は #579 で `run_monthly_beta.py` へ出た。ここを本体だけで見ていると、
         別タスクへ切り出した瞬間に「GHA を止めたぶんの穴」と区別が付かなくなる。
         """
+        from scripts import batch_common as bc
         from scripts import run_monthly_beta as rmb
         from scripts import run_monthly_m1 as rm1
 
-        entrypoints = {Path(s.argv[1]).name
+        # WSL のステップ（macro_beta・#1323）は argv の先頭が wsl.exe なので、python へ渡す引数で見る
+        entrypoints = {Path(bc.python_args(s)[0]).name
                        for mod in (rm, rmb, rm1)
                        for s in mod.steps_for("py")}
         assert script in entrypoints, (

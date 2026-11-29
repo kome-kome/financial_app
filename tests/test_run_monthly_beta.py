@@ -91,9 +91,23 @@ class TestStepOrder:
         for s in rmb.steps_for(sys.executable):
             assert s.why, f"{s.name} に why が無い（ログだけ見て意図が分からなくなる）"
 
-    def test_steps_use_the_running_interpreter(self):
+    def test_steps_run_in_wsl(self):
+        """2026-12 から両ステップとも WSL2 の venv で回す（ユーザー判断 2026-11-30・#1323・ADR-0080）。
+
+        Windows では jaxlib が Smart App Control に止められ続けた（2026-11-23〜）。片方だけ Windows に残すと、
+        確認（deps_smoke）と本体が別の環境を見ることになり、確認が通っても本体が落ちる（またはその逆）。
+        """
         for s in rmb.steps_for(sys.executable):
-            assert s.argv[0] == sys.executable
+            assert s.runner == bc.RUNNER_WSL, s.name
+            assert s.argv == bc.wsl_argv(bc.python_args(s)), s.name
+            assert sys.executable not in s.argv, f"{s.name} が Windows の python を呼んでいる"
+
+    def test_deps_smoke_compares_the_wsl_versions_with_the_pins(self):
+        """WSL の venv は Windows とは別に入れてある。版を上げても import は通るので照合する（#1324）。
+        日中枠の WSL の仕事と同じ固定値（`bc.WSL_PINS`）を見る。"""
+        args = bc.python_args(next(s for s in rmb.steps_for("py") if s.name == "deps_smoke"))
+        assert args == ("-m", "scripts.check_heavy_imports", "--pins", bc.WSL_PINS)
+        assert (ROOT / bc.WSL_PINS).is_file()
 
 
 class TestInferenceArgs:
