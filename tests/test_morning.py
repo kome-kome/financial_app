@@ -49,7 +49,8 @@ class TestFreshnessBlock:
         assert r.status_code == 200
         f = r.json()["freshness"]
         assert set(f) >= {"price", "gap_ratio", "mu", "macro", "batch",
-                          "overall_verdict", "tradable", "reasons", "runbook_url"}
+                          "overall_verdict", "tradable", "reasons", "runbook_url",
+                          "read_only_note"}
 
     def test_empty_db_is_not_tradable(self):
         """空DBでも 500 にせず「発注不可」を明示する。"""
@@ -146,6 +147,42 @@ class TestFreshnessBlock:
         # 手で回すコマンドが画面から読める（DEPLOYMENT.md を開かずとも打てる）
         assert f["gap_ratio"]["command"] == "./run_nightly.ps1"
         assert f["gap_ratio"]["driver"] == "local:scripts/run_nightly.py"
+        assert f["read_only_note"] is None
+
+
+class TestReadOnlyEnvironment:
+    """閲覧専用の環境（Render＝凍結した Supabase の断面・ADR-0038）では直し方を案内しない。
+
+    そこでは古いのが決めたとおりの状態で、収集も夜間バッチも届かない（#733）。復旧手順の
+    リンクと手で回すコマンドを出すと「壊れているので自分で直せ」と読まれる。判定（verdict・
+    tradable）とランキングは変えず、導線だけを外して理由の先頭で「写しだから古い」と言う。
+    """
+
+    def test_drops_every_recovery_path_and_explains_first(self, db, monkeypatch):
+        monkeypatch.setattr(api, "writes_blocked", lambda: True)
+        _seed_gap(db, age_days=30)
+        f = client.get("/api/morning").json()["freshness"]
+        assert f["read_only_note"] == _mor.READ_ONLY_NOTE
+        assert f["runbook_url"] is None
+        for block in ("gap_ratio", "mu", "macro", "batch"):
+            assert f[block]["url"] is None, block
+            assert f[block]["command"] is None, block
+        assert f["reasons"][0] == _mor.READ_ONLY_NOTE
+        # 元の理由は消さない（何が古いかは事実として出す）
+        assert any("gap_ratio" in s for s in f["reasons"][1:])
+
+    def test_keeps_the_verdict(self, db, monkeypatch):
+        """閲覧専用でも「発注してよいか」は変えない（古いデータで発注させない）。"""
+        monkeypatch.setattr(api, "writes_blocked", lambda: True)
+        _seed_gap(db, age_days=30)
+        f = client.get("/api/morning").json()["freshness"]
+        assert f["overall_verdict"] == "alert"
+        assert f["tradable"] is False
+
+    def test_note_says_no_date(self):
+        """断面の日付は接続先バッジ（common.js）が出す。文に書くと写しが増えて黙って古くなる。"""
+        import re
+        assert not re.search(r"\d{4}-\d{2}-\d{2}", _mor.READ_ONLY_NOTE)
 
 
 def _mu_sources() -> set[str]:

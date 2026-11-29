@@ -1104,7 +1104,8 @@ graph LR
 
     subgraph STATS["📊 統計 /api/stats"]
         S1["GET /api/stats\n企業数・レコード数・最新年度\n+ データ鮮度（最終更新日時・経過日数・期待最新年度・freshness判定）\n+ 株価 as-of 分位（p50/p05/max・stale_bdays・n_stale_over_5d・price_freshness）#416
-+ batch（夜間/月次/watchdog の足跡・batch_freshness.summarize と共有）#563"]
++ batch（夜間/月次/watchdog の足跡・batch_freshness.summarize と共有）#563
++ read_only_note（閲覧専用の環境＝Render の断面だけ文字列。そのとき batch.url は null）"]
         S2["GET /api/companies\n企業一覧（検索・業種・市場フィルタ・active_only）。limit は 1〜500（#254）"]
         S7["GET /api/industries\n業種一覧（companies.industry の重複なし・空欄除外・廃止社も含む）。\n業種プルダウン用（#803。全社を取って集めると limit 上限で 400 になっていた）"]
         S6["GET /api/peers?industry&code&top\n同業比較（#801）。業種内の上場中で通期の財務を持つ社を\n時価総額順に全件で並べ、上位 top 社＋code の社と total・rank を返す\n（廃止社の code は rank=null）"]
@@ -1169,7 +1170,7 @@ graph LR
         AN8["GET /api/backtest\n過去スコアリングの実績リターン検証\n?preset&months_ago&top_n&source&cost_bps / summary+percentiles（*_net併記）\n財務は決算日が開始日 − FINANCIAL_LAG_DAYS 以前の行だけ（未公表の決算を読まない・financial_cutoff を返す）\n時価総額・配当利回り・gap_ratio は開始日の株価で作り直す（#1248・asof_valuation / asof_gap を返す）\nmu を含む重みは400（as-of再現不能・ADR-0030）"]
         AN9["GET /api/backtest/multi\n複数保有期間（3/6/12/18/24ヶ月）一括比較\n?preset&top_n&source&cost_bps"]
         AN17["POST /api/backtest/model-comparison\n将来リターン予測 M-1/M-2/M-3/M-4/M-5/M-6 の OOF 横並び比較\n（各モデルの oof_backtest を集約・as-of上位Nとは別手法）\n6モデルとも heavy＝ローカル専用（Renderは各モデルskip）"]
-        AN13["GET /api/morning\n朝の推奨（読むだけ・学習も再計算もしない）\n?preset&top_n&mu_source / recommend + 鮮度ブロック\n（price/gap_ratio/mu/macro/batch/overall_verdict/tradable/reasons）\n赤でもランキングは返し発注非推奨だけ明示する"]
+        AN13["GET /api/morning\n朝の推奨（読むだけ・学習も再計算もしない）\n?preset&top_n&mu_source / recommend + 鮮度ブロック\n（price/gap_ratio/mu/macro/batch/overall_verdict/tradable/reasons/read_only_note）\n赤でもランキングは返し発注非推奨だけ明示する\n閲覧専用の環境（Render の断面）では復旧手順の url・command を外し理由の先頭に note"]
     end
 
     subgraph PF["💼 売買の記録 /api/portfolio/"]

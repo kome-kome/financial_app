@@ -230,6 +230,28 @@ class TestStatsBatchFootprint:
         assert b["url"] == RUNBOOK_URL
         assert b["url"].endswith("docs/DEPLOYMENT.md")
 
+    def test_read_only_env_drops_the_runbook_and_says_why(self, db, monkeypatch):
+        """閲覧専用の環境（Render＝凍結した Supabase の断面）では直し方を案内しない（#733・ADR-0038）。
+
+        そこでは古いのが決めたとおりの状態で、収集も夜間バッチも届かない。復旧手順を出すと
+        「壊れているので自分で直せ」と読まれるので、URL を外して理由の文を返す。
+        判定（level）は変えない——古いものは古いと出す。
+        """
+        from routers.morning import READ_ONLY_NOTE
+        monkeypatch.setattr(api, "writes_blocked", lambda: True)
+        body = self._stats(db, monkeypatch, self._healthy(nightly_last_run=31.0))
+        assert body["read_only_note"] == READ_ONLY_NOTE
+        assert body["batch"]["url"] is None
+        assert body["batch"]["level"] == "alert"
+
+    def test_writable_env_keeps_the_runbook(self, db, monkeypatch):
+        """ローカル（正本）では今までどおり復旧手順を返し、理由の文は返さない。"""
+        from routers.morning import RUNBOOK_URL
+        monkeypatch.setattr(api, "writes_blocked", lambda: False)
+        body = self._stats(db, monkeypatch, self._healthy(nightly_last_run=31.0))
+        assert body["read_only_note"] is None
+        assert body["batch"]["url"] == RUNBOOK_URL
+
 
 class TestStatsEndpoint:
     def test_counts_and_freshness(self, db, make_company, make_fin):

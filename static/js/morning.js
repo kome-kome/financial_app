@@ -45,8 +45,10 @@ function renderVerdict(f) {
   const link = document.getElementById('verdict-link');
   // #503 以降、次に見るのはワークフローの実行履歴ではなくローカル運用の手順書（#561）
   link.href = f.runbook_url || '#';
-  // 復旧手順は直すものがあるときだけ出す（緑の朝に並ぶと、読むべき導線が埋もれる）
-  link.hidden = f.overall_verdict === 'fresh';
+  // 復旧手順は直すものがあるときだけ出す（緑の朝に並ぶと、読むべき導線が埋もれる）。
+  // 閲覧専用の環境（Render の断面）はサーバーが runbook_url を外す——そこから直せるものは無く、
+  // 理由の先頭に「写しだから古い」が入る（#733）。URL が無いのに '#' のリンクを出さない。
+  link.hidden = f.overall_verdict === 'fresh' || !f.runbook_url;
 }
 
 function freshCard(label, level, value, sub, url) {
