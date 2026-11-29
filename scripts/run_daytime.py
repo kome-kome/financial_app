@@ -789,12 +789,27 @@ JOBS: dict[str, Job] = {
         why="FRED が 2026-07 末で止まっていた入力（控えの CSV）と今の入力で、各月末の M-6 の上位10社がどれだけ"
             "入れ替わっていたかを測る（#1334・親 #1333・発端 #1331）。M-6 は線形でマクロが全社共通の定数として"
             "入るので順位はほぼ動かない見込み（動くのは過去の値の改定による係数と、最終週の日付が違う社）。"
-            "本番の表へは書かない。結果は scripts/.cache/stale_macro_impact_<日付>.json。",
+            "本番の表へは書かない。結果は scripts/.cache/stale_macro_impact_macro_enet_<日付>.json。",
         # 見積り（未実測）: 4 か月 × 2 条件＋対照 1 回＝ 9 回。M-6 の CV は 1 回 157 秒（`gate:macro-m6` の注記）で、
         # 最終の学習・S2・読み込みを足して 1 回 4〜5 分。実走ログの END 行で差し替える。
         measured_min=45.0,
         # 他の計測と同じ理由: 読み込みの途中に夜間の書き込みが入ると、2 つの条件が同じ入力にならない
         parallel_sensitive=True,
+    ),
+    # M-2 の版（#1338・積むのは親 #1333）。本番の設定（探索の 1 位・plugin_tuned_params）で回し、無ければ既定へ
+    # 倒れずに exit 3。M-6 と別の仕事にする＝所要を別々に差し替えられ、片方の失敗がもう片方を巻き込まない。
+    "measure:stale-macro-impact-m2": Job(
+        name="measure_stale_macro_impact_m2",
+        argv=("{python}", "-m", "scripts.measure_stale_macro_impact", "--model", "macro_gbdt",
+              "--before", "scripts/.cache/macro_fred_before_1331_20261129.csv",
+              "--months", "2026-08,2026-09,2026-10,2026-11"),
+        why="`measure:stale-macro-impact` の M-2 版（#1338・親 #1333）。本番で実際に買っているのは M-2 で、木のモデル"
+            "なのでマクロと財務の組み合わせで枝が分かれ、古いマクロで順位が動きうる。本番の設定（探索の 1 位）で回し、"
+            "無ければ止める。本番の表へは書かない。結果は scripts/.cache/stale_macro_impact_macro_gbdt_<日付>.json。",
+        # 見積り（未実測）: 9 回 × 1 回 5〜6 分。M-2 の CV は 1 回約 2 分（#1155 の objective_only の実測）で、
+        # 最終の学習と寄与の計算を足した。実走ログの END 行で差し替える。
+        measured_min=60.0,
+        parallel_sensitive=True,   # `measure:stale-macro-impact` と同じ理由
     ),
     # 9/18 の列数上限の本測定で「上限が財務の列を締め出している」は否定された（上限 40 でも財務は
     # 2列）。残った見立ては「M-1 の目的変数は素の52週先リターンなので、BIC（二乗誤差）は相場全体の

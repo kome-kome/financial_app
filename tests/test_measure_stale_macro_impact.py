@@ -1,11 +1,12 @@
-"""scripts/measure_stale_macro_impact.py（#1334・親 #1333）— FRED が止まっていた入力と今の入力で M-6 の上位10社を比べる。
+"""scripts/measure_stale_macro_impact.py（#1334・#1338・親 #1333）— FRED が止まっていた入力と今の入力で M-6 / M-2 の上位10社を比べる。
 
 守る境界:
 
 1. **差し替えは FRED の系列だけ**: 他の系列に触れない／基準日より後の行を使わない／控えに無い系列は今の値のまま／
    元の読み込み結果を書き換えない（now の条件と同じ結果を使い回しても汚れない）
 2. **比べ方**: 同じ上位なら入れ替わり 0 社・相関 1.0、総入れ替えなら k 社。対照が動いたら読めないと判定する
-3. **本番の表へ書かない**: M-6 は必ず `tuning_dry_run()` の内側で回り、差し替えた読み込み関数は元へ戻る
+3. **本番の表へ書かない**: モデルは必ず `tuning_dry_run()` の内側で回り、差し替えた読み込み関数は元へ戻る
+4. **本番と同じ設定で回す**（#1338）: M-6 は既定、M-2 は探索の 1 位。M-2 の本番の設定が無ければ既定へ倒れずに止まる
 
 DB も本物のプラグインも使わない（重い学習は親 #1333 が日中キューで回す）。
 """
@@ -242,6 +243,103 @@ class TestRunCondition:
         assert "tuning_dry_run" in called
 
 
+# ── モデルの設定（#1338） ──────────────────────────────────────────────
+
+class _Named:
+    def __init__(self, name):
+        self.name = name
+
+
+class TestResolveParams:
+    def test_m6_runs_with_the_default_and_never_reads_the_tuned_table(self, monkeypatch):
+        import model_comparison
+        monkeypatch.setattr(model_comparison, "_production_config",
+                            lambda *a, **k: (_ for _ in ()).throw(AssertionError("M-6 は本番も既定")))
+        raw, config = X.resolve_params(_Named("macro_enet"), object())
+        assert raw == {} and config["config"] == "default"
+
+    def test_m2_uses_the_production_config(self, monkeypatch):
+        import model_comparison
+        from datetime import datetime as _dt
+        seen = {}
+
+        def fake(db, plugin, name, cache):
+            seen["name"] = name
+            return {"max_depth": 4}, {"tuned_at": _dt(2026, 11, 20, 13, 0), "panel_changed": True, "stale_params": []}
+
+        monkeypatch.setattr(model_comparison, "_production_config", fake)
+        raw, config = X.resolve_params(_Named("macro_gbdt"), object())
+        assert seen["name"] == "macro_gbdt"
+        assert raw == {"max_depth": 4}
+        assert config["config"] == "production" and config["panel_changed"] is True
+        assert config["tuned_at"] == "2026-11-20 13:00:00"
+
+    def test_m2_without_a_production_config_stops_instead_of_falling_back(self, monkeypatch):
+        """既定の M-2 は本番の M-2 ではない＝黙って既定で回すと、測ったつもりで別物を測る。"""
+        import model_comparison
+        monkeypatch.setattr(model_comparison, "_production_config",
+                            lambda *a, **k: (None, {"reason": "no_production_config"}))
+        with pytest.raises(X.ConfigMissing):
+            X.resolve_params(_Named("macro_gbdt"), object())
+
+    def test_which_models_use_the_production_config_follows_model_comparison(self):
+        """どれを本番の設定で回すかは `model_comparison.PRODUCTION_VARIANTS` が正本（ここで書き写さない）。"""
+        import model_comparison
+        assert set(X.MODELS) == {"macro_enet", "macro_gbdt"}
+        assert "macro_gbdt" in model_comparison.PRODUCTION_VARIANTS
+        assert "macro_enet" not in model_comparison.PRODUCTION_VARIANTS
+
+    def test_out_path_carries_the_model(self):
+        from datetime import datetime as _dt
+        assert X.out_path("macro_gbdt", _dt(2026, 12, 4)).name == "stale_macro_impact_macro_gbdt_20261204.json"
+        assert X.out_path("macro_enet", _dt(2026, 12, 4)).name == "stale_macro_impact_macro_enet_20261204.json"
+
+
+class TestRunConditionPassesParams:
+    def test_the_same_params_reach_execute(self, monkeypatch):
+        seen = {}
+        mod, plugin = _fake_module(monkeypatch, seen)
+        schema = {"max_depth": {"type": "slider", "dtype": "int", "label": "d",
+                                "default": 3, "min": 1, "max": 10}}
+        plugin.params_schema = lambda: schema
+        real_execute = plugin.execute
+
+        def execute(params, db):
+            seen["params"] = dict(params)
+            return real_execute(params, db)
+
+        plugin.execute = execute
+        X.run_condition(plugin, object(), TestRunCondition.DATA, params={"max_depth": 4})
+        assert seen["params"] == {"max_depth": 4}
+        assert seen["dry_run"] is True
+        X.run_condition(plugin, object(), TestRunCondition.DATA)          # 渡さなければ既定（M-6 と同じ）
+        assert seen["params"] == {"max_depth": 3}
+
+
+class TestMainStopsWithoutTheProductionConfig:
+    def test_exit_3_before_loading_prices(self, monkeypatch, tmp_path, capsys):
+        import model_comparison
+        import plugins.macro_snapshots as ms
+
+        class _DB:
+            closed = False
+
+            def close(self):
+                _DB.closed = True
+
+        p = tmp_path / "before.csv"
+        p.write_text("id,series_code,trade_date,close\n1,BAA_SPREAD,2026-07-24,2.65\n", encoding="utf-8")
+        monkeypatch.setattr(database, "SessionLocal", _DB)
+        monkeypatch.setattr(model_comparison, "_production_config",
+                            lambda *a, **k: (None, {"reason": "no_production_config"}))
+        monkeypatch.setattr(ms, "load_data",
+                            lambda *a, **k: (_ for _ in ()).throw(AssertionError("設定が無いのに株価を読んだ")))
+        assert X.main(["--model", "macro_gbdt", "--before", str(p)]) == X.EXIT_INPUT
+        out = capsys.readouterr().out
+        assert "production config of macro_gbdt not found" in out
+        assert _DB.closed
+
+
 # ── CLI の入力の不備 ────────────────────────────────────────────────────
 
 class TestMainRejectsBadInputsBeforeTheDb:
@@ -277,6 +375,27 @@ class TestDaytimeJob:
         assert argv[argv.index("--before") + 1] == X.DEFAULT_BEFORE
         assert argv[argv.index("--months") + 1] == X.DEFAULT_MONTHS
         assert "--inputs-only" not in argv
+
+    def test_job_is_parallel_sensitive_and_fits_the_window(self):
+        job = rd.JOBS[self.KEY]
+        assert job.parallel_sensitive is True
+        assert job.measured_min * rd.JOB_HEADROOM <= rd.JOB_BUDGET_MIN
+
+    def test_m6_job_uses_the_default_model(self):
+        argv = rd.JOBS[self.KEY].argv
+        assert "--model" not in argv and X.DEFAULT_MODEL == "macro_enet"
+
+
+class TestDaytimeJobM2:
+    KEY = "measure:stale-macro-impact-m2"
+
+    def test_job_runs_m2_on_the_same_control_and_months_as_m6(self):
+        m2, m6 = list(rd.JOBS[self.KEY].argv), list(rd.JOBS[TestDaytimeJob.KEY].argv)
+        assert m2[1:3] == ["-m", "scripts.measure_stale_macro_impact"]
+        assert m2[m2.index("--model") + 1] == "macro_gbdt"
+        for flag in ("--before", "--months"):
+            assert m2[m2.index(flag) + 1] == m6[m6.index(flag) + 1]
+        assert "--inputs-only" not in m2
 
     def test_job_is_parallel_sensitive_and_fits_the_window(self):
         job = rd.JOBS[self.KEY]
