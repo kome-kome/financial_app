@@ -50,10 +50,15 @@ class TestStepOrder:
         assert names.index("pipeline") < names.index("macro_health") < names.index("scores")
 
     def test_macro_health_step_runs_the_gate_cli(self):
-        """起動元が無いと鮮度切れは誰にも知らされない（#503 以降そうなっていた・#876）。"""
+        """起動元が無いと鮮度切れは誰にも知らされない（#503 以降そうなっていた・#876）。
+
+        `--require-keys` も外さない（#1331）。外すと正本で API キーが抜けたとき、その系列が
+        点検から黙って消え、FRED が 4 か月止まっても exit 0 になる。
+        """
         argv = next(s.argv for s in rn.steps_for("py") if s.name == "macro_health")
-        assert argv[1:] == ("-m", "scripts.check_macro_health"), (
+        assert argv[1:] == ("-m", "scripts.check_macro_health", "--require-keys"), (
             "鮮度ゲートの CLI を呼んでいない＝鮮度切れが失敗にならない"
+            "（または --require-keys が外れてキーの抜けが健全に見える）"
         )
 
     def test_collection_uses_the_pipeline_not_collector_cli(self):

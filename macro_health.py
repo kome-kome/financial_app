@@ -105,46 +105,80 @@ EXCLUDED_SERIES: dict[str, str] = {
 }
 
 
+# 認証なしで常に収集するグループ（`collector_prices` の同名の系列定義）。
+_ALWAYS_GROUPS: tuple[str, ...] = (
+    "MACRO_SERIES", "BOJ_SERIES", "OECD_SERIES", "ESRI_SERIES",
+    "IMF_SERIES", "GDELT_SERIES", "WIKIMEDIA_SERIES", "MOF_SERIES",
+)
+
+# API キーで開閉する収集グループ → `collector_prices` のキー属性名（#1331）。
+# **唯一の対応表**。`expected_series()`（点検する系列）と `unkeyed_series()`（キーが無くて
+# 点検できない系列）がここを共有する——別々に持つと片方だけ直す事故が起きる。
+#
+# キーが無ければ収集が走らないので、そのグループは鮮度の点検からも外す（キーの無い CI・テストで
+# 毎回 stale にしない）。ただし**正本でキーが抜けると、欠測ごと点検から消えて「すべて健全」と
+# 出る**——#1331 では FRED_API_KEY がローカルに無く、既定モデルの FRED 9 系列が 2026-07 末から
+# 4 か月止まっていたのに、夜間の判定は毎晩 stale 0 だった（キーのある Render でだけ不良と出た）。
+# そこで外した系列は `unkeyed` として必ずレポートに出し、正本の夜間ゲート（`require_keys=True`・
+# `scripts/check_macro_health.py --require-keys`）では既定モデルが使う系列を不良に数える。
+KEY_GATED_GROUPS: dict[str, str] = {
+    "FRED_SERIES":        "FRED_API_KEY",
+    "ESTAT_SERIES":       "ESTAT_API_KEY",
+    "ESTAT_INDEX_SERIES": "ESTAT_API_KEY",
+}
+
+
+def _key_is_set(cp, group_name: str) -> bool:
+    """そのグループの API キーがあるか（呼んだ時点の値を読む＝テストの差し替えが効く）。"""
+    return bool(getattr(cp, KEY_GATED_GROUPS[group_name], ""))
+
+
+def _series_entries(cp, group_name: str) -> list[dict]:
+    default_freq = _GROUP_DEFAULT_FREQ[group_name]
+    out: list[dict] = []
+    for s in getattr(cp, group_name):
+        out.append({
+            "code":  s["code"],
+            "name":  s.get("name", s["code"]),
+            "freq":  s.get("freq", default_freq),
+            # None なら freq 既定を使う（判定側で解決する）。
+            "stale_days": s.get("stale_days"),
+            # 観測基準日（期首/期末/収集日）。`lag_days` はここへ加算されるので、
+            # anchor が違う群の lag_days を横並びで比べてはいけない（#447）。
+            "anchor": cp.SERIES_ANCHOR[group_name],
+            "group": group_name,
+        })
+    return out
+
+
 def expected_series() -> list[dict]:
-    """収集対象の全系列を {code, name, freq, stale_days, group} の一覧で返す。
+    """収集対象の全系列を {code, name, freq, stale_days, anchor, group} の一覧で返す。
 
     系列定義（collector_prices.py）が唯一の情報源。ここに列挙を二重管理しない。
-    API キー未設定でスキップされるグループ（FRED / e-Stat）は収集自体が走らないため
-    対象から外す（未設定環境で毎回 stale 扱いになるのを防ぐ）。
+    API キー未設定でスキップされるグループ（`KEY_GATED_GROUPS`）は収集自体が走らないため
+    対象から外す（未設定環境で毎回 stale 扱いになるのを防ぐ）。外した系列は
+    `unkeyed_series()` が返す（黙って消さない・#1331）。
     """
     import collector_prices as cp
 
-    groups: list[tuple[str, list[dict]]] = [
-        ("MACRO_SERIES",       cp.MACRO_SERIES),
-        ("BOJ_SERIES",         cp.BOJ_SERIES),
-        ("OECD_SERIES",        cp.OECD_SERIES),
-        ("ESRI_SERIES",        cp.ESRI_SERIES),
-        ("IMF_SERIES",         cp.IMF_SERIES),
-        ("GDELT_SERIES",       cp.GDELT_SERIES),
-        ("WIKIMEDIA_SERIES",   cp.WIKIMEDIA_SERIES),
-        ("MOF_SERIES",         cp.MOF_SERIES),
-    ]
-    if cp.FRED_API_KEY:
-        groups.append(("FRED_SERIES", cp.FRED_SERIES))
-    if cp.ESTAT_API_KEY:
-        groups.append(("ESTAT_SERIES",       cp.ESTAT_SERIES))
-        groups.append(("ESTAT_INDEX_SERIES", cp.ESTAT_INDEX_SERIES))
+    groups = list(_ALWAYS_GROUPS) + [g for g in KEY_GATED_GROUPS if _key_is_set(cp, g)]
+    out: list[dict] = []
+    for group_name in groups:
+        out += _series_entries(cp, group_name)
+    return out
+
+
+def unkeyed_series() -> list[dict]:
+    """API キー未設定で収集も点検もしていない系列（`expected_series()` から外れた分）。
+
+    要素は `expected_series()` と同じ形に、足りないキーの名前 `key` を足したもの（#1331）。
+    """
+    import collector_prices as cp
 
     out: list[dict] = []
-    for group_name, series_list in groups:
-        default_freq = _GROUP_DEFAULT_FREQ[group_name]
-        for s in series_list:
-            out.append({
-                "code":  s["code"],
-                "name":  s.get("name", s["code"]),
-                "freq":  s.get("freq", default_freq),
-                # None なら freq 既定を使う（判定側で解決する）。
-                "stale_days": s.get("stale_days"),
-                # 観測基準日（期首/期末/収集日）。`lag_days` はここへ加算されるので、
-                # anchor が違う群の lag_days を横並びで比べてはいけない（#447）。
-                "anchor": cp.SERIES_ANCHOR[group_name],
-                "group": group_name,
-            })
+    for group_name, key in KEY_GATED_GROUPS.items():
+        if not _key_is_set(cp, group_name):
+            out += [{**e, "key": key} for e in _series_entries(cp, group_name)]
     return out
 
 
@@ -167,7 +201,8 @@ def critical_series_codes() -> set[str]:
     return codes
 
 
-def check_macro_freshness(db, as_of: Optional[date] = None) -> dict:
+def check_macro_freshness(db, as_of: Optional[date] = None, *,
+                          require_keys: bool = False) -> dict:
     """系列ごとの max(trade_date) を許容遅延と突き合わせる。
 
     DB 側で GROUP BY 集約するため転送は系列数行のみ（Egress を食わない・#355）。
@@ -178,8 +213,18 @@ def check_macro_freshness(db, as_of: Optional[date] = None) -> dict:
           "missing":  [同上（last=None・lag_days=None）],
           "future":   [同上 + {ahead_days, period}（last が未来日＝lag_days 過大）],
           "excluded": [{code, reason, last}, ...],
+          "unkeyed":  [{code, name, group, key, last, critical, ...}, ...],  # キー未設定で点検外
+          "require_keys": bool,
           "n_critical_bad": int,   # critical かつ stale/missing/周期超過の future の本数
+                                   # （require_keys なら unkeyed の critical も足す）
         }
+
+    **`require_keys`（#1331）**: キー未設定のグループは既定では点検から外す（キーの無い CI・
+    テスト・手で調べるときに毎回落ちないように）。外した系列は `unkeyed` に必ず出す。正本の
+    夜間ゲートは `require_keys=True` で呼び、その中の既定モデルが使う系列を不良に数える——
+    正本でキーが抜けたら、それは「点検しなくてよい」ではなく「収集が止まっている」だから。
+    判定を環境変数から推測せず呼び手が明示するのは、CI も正本と同じ `FINAPP_DB_TARGET=local`
+    で走るため（接続先では正本と CI を見分けられない）。
 
     **未来日（future）を独立に見る理由**: `lag_days` が実配信ラグを超えると `trade_date` が
     収集日より先になり、その観測はスナップショット（`trade_date <= ref_date`）に現れないまま
@@ -221,8 +266,14 @@ def check_macro_freshness(db, as_of: Optional[date] = None) -> dict:
         if lag > limit:
             stale.append({**entry, "lag_days": lag})
 
+    # キー未設定で点検していない系列。除外系列は収集していても判定しないので、ここにも数えない。
+    unkeyed = [{**s, "last": latest.get(s["code"]), "critical": s["code"] in critical}
+               for s in unkeyed_series() if s["code"] not in EXCLUDED_SERIES]
+
     bad = [e for e in stale + missing if e["critical"]]
     bad += [e for e in future if e["critical"] and e["ahead_days"] > e["period"]]
+    if require_keys:
+        bad += [e for e in unkeyed if e["critical"]]
     return {
         "as_of": as_of,
         "checked": len(expected_series()) - len(excluded),
@@ -230,6 +281,8 @@ def check_macro_freshness(db, as_of: Optional[date] = None) -> dict:
         "missing": missing,
         "future": sorted(future, key=lambda e: -e["ahead_days"]),
         "excluded": excluded,
+        "unkeyed": unkeyed,
+        "require_keys": require_keys,
         "n_critical_bad": len(bad),
     }
 
@@ -240,8 +293,25 @@ def format_report(result: dict) -> list[str]:
         f"[マクロ健全性] {result['checked']}系列を判定"
         f"（stale={len(result['stale'])} / missing={len(result['missing'])}"
         f" / future={len(result.get('future', []))}"
-        f" / excluded={len(result['excluded'])}・基準日 {result['as_of']}）"
+        f" / excluded={len(result['excluded'])}"
+        f" / unkeyed={len(result.get('unkeyed', []))}・基準日 {result['as_of']}）"
     ]
+    # キー未設定で点検していない系列はキーごとに 1 行（黙って消さない・#1331）。
+    # 正本の夜間ゲート（require_keys）で既定モデルが使う系列を含むときだけ CRITICAL。
+    by_key: dict[str, list[dict]] = {}
+    for e in result.get("unkeyed", []):
+        by_key.setdefault(e["key"], []).append(e)
+    for key, entries in by_key.items():
+        groups = "・".join(dict.fromkeys(e["group"] for e in entries))
+        crit = [e["code"] for e in entries if e["critical"]]
+        fails = bool(result.get("require_keys") and crit)
+        line = (f"  [{'CRITICAL' if fails else '未点検'}] {key} 未設定: {groups} の"
+                f" {len(entries)}系列を収集も点検もしていない")
+        if crit:
+            line += f"（既定モデルが使う系列: {'・'.join(crit)}）"
+        if fails:
+            line += "。.env に足せば次の収集で埋まる（#1331）"
+        lines.append(line)
     for e in result["missing"]:
         mark = "CRITICAL" if e["critical"] else "warn"
         lines.append(f"  [{mark}] {e['code']}: macro_data に1行も無い"

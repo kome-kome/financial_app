@@ -226,21 +226,30 @@ def _macro_block(db: Session) -> dict:
 
     macro_health は collector 側の系列定義と plugins の既定特徴量を読むため、
     import は関数内に閉じる（API 起動時のコストを増やさない）。
+
+    **正本（書き込みを止めていない環境）では API キーの抜けも不良に数える**（#1331）。
+    キーの無いグループは既定では点検から外れるので、正本でキーが抜けると古い系列ごと消えて
+    ここが「正常」と出ていた。閲覧専用の環境（Render）は収集しないので、キーの有無で判定を
+    変えない（`api.writes_blocked()` が見分ける）。
     """
     try:
         from macro_health import check_macro_freshness
-        r = check_macro_freshness(db)
+        r = check_macro_freshness(db, require_keys=not api.writes_blocked())
     except Exception as e:                     # 判定不能でも朝の表示は止めない
         log.info("マクロ鮮度の判定に失敗（表示は継続）: %s", e)
         return {"level": "unknown", "n_critical_bad": None, "worst": [],
                 "driver": _DRIVER_NIGHTLY, "command": _CMD_MACRO, "url": RUNBOOK_URL}
     bad = [e for e in r["stale"] + r["missing"] if e["critical"]]
+    unkeyed_bad = [e for e in r["unkeyed"] if e["critical"]] if r["require_keys"] else []
+    bad += unkeyed_bad
     return {
         "level": "alert" if bad else "fresh",
         "n_critical_bad": len(bad),
         "n_stale_total": len(r["stale"]) + len(r["missing"]),
-        "worst": [{"code": e["code"], "last": e["last"], "lag_days": e["lag_days"]}
+        "worst": [{"code": e["code"], "last": e["last"], "lag_days": e.get("lag_days")}
                   for e in bad[:5]],
+        # 収集していない理由がキーの抜けなら、その名前（直し方が「収集を回す」ではなく「キーを足す」）
+        "missing_keys": sorted({e["key"] for e in unkeyed_bad}),
         "driver": _DRIVER_NIGHTLY,
         "command": _CMD_MACRO,
         "url": RUNBOOK_URL,
@@ -323,7 +332,9 @@ def _reasons(price: dict, gap: dict, mu: dict, macro: dict, batch: dict) -> list
                    f"（スコアはあるが日付の記録が無いか読めない）{not_ranked}")
     if macro["level"] == "alert":
         codes = "・".join(e["code"] for e in macro["worst"]) or "不明"
-        out.append(f"既定モデルが使うマクロ系列が古い/欠測: {codes}{not_ranked}")
+        keys = macro.get("missing_keys") or []
+        why = f"（{'・'.join(keys)} が未設定で収集していない）" if keys else ""
+        out.append(f"既定モデルが使うマクロ系列が古い/欠測: {codes}{why}{not_ranked}")
     return out
 
 
