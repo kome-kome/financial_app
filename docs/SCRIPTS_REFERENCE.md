@@ -633,7 +633,7 @@ M-1 探索専用タスクの登録（既定 毎月3日 JST 01:00・16時間）�
 
 **Render 用の写し（Supabase の Postgres）を、ローカル正本から丸ごと入れ替える**（#1329・[ADR-0081](adr/0081-render-replica-is-replaced-nightly-from-local.md)）。**本番の Postgres へ書くのはこの1本だけ**。`python -m scripts.render_sync` はドライラン（計画と容量の見込み。Supabase はカタログだけ読む）、`--apply` で入れ替える。範囲は `REPLICA_PLAN`（ORM の全表を1行ずつ・送らない表にも理由・`tests/test_render_sync.py` が照合）で、mode は `family`（`companies` と FK で参照する4表を1文の TRUNCATE で空にしてから親→子の順に COPY）／`swap`（表ごとに TRUNCATE＋COPY を1トランザクション）／`settings`（`app_settings` の足跡のキーだけ upsert・`APP_PASSWORD` などの Render 側の行には触らない）／`skip`。
 
-- 守ること: 書き先は `.env` の `RENDER_SYNC_DATABASE_URL` だけで、本番の `DATABASE_URL` と同じホスト・ポート・DB かつ `finapp_sync`（URL と接続後の `current_user`）でなければ止める／入れ替え後の見込みが 500MB の 90% を超える・Supabase に無い列がある・他のバッチが実行中なら1行も書かない／TRUNCATE のロック待ちは 30 秒（既定 `lock_timeout=0` のままだと Render の読み取りの後ろに無限に並ぶ）／書き出しはローカルの REPEATABLE READ の1スナップショットで全部終えてから Supabase に触る／**全表の行数とチェックサムが合ったときだけ** Supabase の `app_settings.replica_synced_at` を書く（画面の「最終同期」）
+- 守ること: 書き先は `.env` の `RENDER_SYNC_DATABASE_URL` だけで、本番の `DATABASE_URL` と同じホスト・ポート・DB かつ `finapp_sync`（URL と接続後の `current_user`）でなければ止める／入れ替え後の見込みが 500MB の 90% を超える・Supabase に無い列がある・他のバッチが実行中なら1行も書かない／TRUNCATE のロック待ちは 30 秒（既定 `lock_timeout=0` のままだと Render の読み取りの後ろに無限に並ぶ）／書き出しはローカルの REPEATABLE READ の1スナップショットで全部終えてから Supabase に触る／**全表の行数とチェックサムが合ったときだけ** Supabase の `app_settings.replica_synced_at` を書く（画面の「最終同期」）／**同期自身の足跡（`render_sync_last_*`）はローカルから写さず、`replica_synced_at` と同じ時刻で直接書く**（batch_common がローカルへ書くのは同期の後なので、写すと Render には常に1回前の時刻が載り、朝の推奨に「未実行／古い」と出続ける・2026-11-29 の初回で発覚）
 - 終了コード: 0 成功 / 1 入れ替えか照合の失敗 / 2 事前の確認で止めた / 3 他のバッチが実行中
 - 実測（2026-11-29・使い捨てクラスタ・RLS 有効・`finapp_sync`）: 書き出し 96.5 秒（COPY の text 145.7 MiB）・流し込み 58.6 秒・照合 4.8 秒。入れ替え後 348.5 MiB、2 回目 348.8 MiB（繰り返しても膨らまない）
 
