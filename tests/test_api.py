@@ -110,6 +110,26 @@ class TestEndpoints:
         d = client.get("/api/system/info").json()
         assert d["writes_blocked"] is expected
 
+    def test_system_info_has_no_sync_time_on_local(self):
+        """ローカル（正本）は写しではないので最終同期の時刻を持たない（DB も読まない）。"""
+        d = client.get("/api/system/info").json()
+        assert d["db_is_local"] is True
+        assert d["replica_synced_at"] is None
+
+    def test_system_info_exposes_the_last_sync_time_on_the_replica(self, monkeypatch, db):
+        """Supabase（Render 用の写し）へ繋いでいるときは、写しの側に記録した最終同期を返す（ADR-0081）。
+
+        common.js のバッジはこの値を出す（日付を直書きしていた #1328 の表示の置き換え）。
+        """
+        import database
+        from database import REPLICA_SYNCED_AT_KEY, upsert_setting
+        upsert_setting(db, REPLICA_SYNCED_AT_KEY, "2026-11-29T12:35:00+00:00")
+        monkeypatch.setattr(database, "_is_local", False)
+        monkeypatch.setattr(api, "SessionLocal", lambda: db)
+        d = client.get("/api/system/info").json()
+        assert d["db_is_local"] is False
+        assert d["replica_synced_at"] == "2026-11-29 21:35:00 JST"
+
     def test_system_info_does_not_leak_the_connection_string(self):
         """ブラウザへ渡る値なので資格情報・ホストを含めない（表示用ラベルだけ返す）。"""
         d = client.get("/api/system/info").json()
@@ -231,16 +251,15 @@ class TestStatsBatchFootprint:
         assert b["url"].endswith("docs/DEPLOYMENT.md")
 
     def test_read_only_env_drops_the_runbook_and_says_why(self, db, monkeypatch):
-        """閲覧専用の環境（Render＝凍結した Supabase の断面）では直し方を案内しない（#733・ADR-0038）。
+        """閲覧専用の環境（Render 用の写し）では直し方を案内しない（#733・ADR-0081）。
 
-        そこでは古いのが決めたとおりの状態で、収集も夜間バッチも届かない。復旧手順を出すと
-        「壊れているので自分で直せ」と読まれるので、URL を外して理由の文を返す。
-        判定（level）は変えない——古いものは古いと出す。
+        そこからは収集も夜間バッチも走らない。復旧手順を出すと「ここで直せ」と読まれるので、
+        URL を外して理由の文（最終同期の時刻入り）を返す。判定（level）は変えない——古いものは古いと出す。
         """
-        from routers.morning import READ_ONLY_NOTE
+        from routers.morning import NO_SYNC_RECORD, READ_ONLY_NOTE
         monkeypatch.setattr(api, "writes_blocked", lambda: True)
         body = self._stats(db, monkeypatch, self._healthy(nightly_last_run=31.0))
-        assert body["read_only_note"] == READ_ONLY_NOTE
+        assert body["read_only_note"] == READ_ONLY_NOTE.format(synced=NO_SYNC_RECORD)
         assert body["batch"]["url"] is None
         assert body["batch"]["level"] == "alert"
 

@@ -1,4 +1,4 @@
-"""閲覧専用の環境（Render＝凍結した Supabase の断面・ADR-0038）で、画面が直し方を案内しない。
+"""閲覧専用の環境（Render＝毎晩ローカル正本を写す Supabase・ADR-0081）で、画面が直し方を案内しない。
 
 サーバーは `/api/stats` と `/api/morning` で `read_only_note` を返し、復旧手順の URL と手で回す
 コマンドを外す（`routers.morning.read_only_note` / `drop_recovery`・API 側は test_api.py と
@@ -57,10 +57,23 @@ class TestScheduleHeadline:
         assert re.search(r"manualLink:\s*!note", _read(STATIC_JS / "dashboard.js")), (
             "閲覧専用の環境で「収集画面から実行」を出している")
 
-    def test_render_schedule_rewrites_the_headline(self):
+    def test_render_schedule_annotates_the_headline(self):
+        """足跡は毎晩の同期で写したもの（ADR-0081）。同期が止まると「夜間バッチが止まった」と読めるので注記する。
+
+        以前（凍結断面の頃）の「閲覧用の写しのため更新されません」は、毎晩写すようになった今は嘘になる。
+        """
         body = _function_body(_read(STATIC_JS / "common.js"), "renderSchedule")
         assert "opts.readOnly" in body
-        assert "閲覧用の写しのため更新されません" in body
+        assert "毎晩の同期で写したもの" in body
+        assert "更新されません" not in body
+
+
+class TestReplicaBadge:
+    def test_badge_shows_the_last_sync_not_a_fixed_date(self):
+        """接続先バッジは `/api/system/info` の `replica_synced_at` を出す。日付を直書きしない（#1328 の置き換え）。"""
+        js = _read(STATIC_JS / "common.js")
+        assert "info.replica_synced_at" in js
+        assert "2026-08-07" not in js
 
 
 class TestMorningVerdictLink:

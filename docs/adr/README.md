@@ -41,11 +41,11 @@
 | [0032](0032-statement-timeout-raised-per-statement.md) | **Supabase の statement_timeout は「重い1文の実行中だけ」引き上げる（lock_timeout とセットで）** | #470, #471 | accepted（2026-08-09） |
 | [0033](0033-h1-interim-financials-into-analysis.md) | 半期(H1)決算を分析へ反映する方式の比較設計（案A〜D・比較軸と実測プロトコル）。案A（TTM 合成）を ADR-0051 が採った | #424 | proposed（2026-08-11）→ **0051 で superseded**（2026-11-03 追記） |
 | [0034](0034-client-side-egress-ledger-and-circuit-breaker.md) | **Egress はクライアント側で常時計測し、プロセス単位のサーキットブレーカで止める** | #478, #477 | accepted（2026-08-13） |
-| [0035](0035-mirror-endpoints-are-parameterized.md) | **ミラーはエンドポイントを引数で受け、書き込み先はローカルに限る** | #481 | accepted（2026-08-16） |
+| [0035](0035-mirror-endpoints-are-parameterized.md) | **ミラーはエンドポイントを引数で受け、書き込み先はローカルに限る** | #481 | accepted（2026-08-16）・**0081 で一部 superseded**（本番へ書く経路を持たない、の範囲） |
 | [0036](0036-weekly-prices-incremental-load.md) | **週次株価は指紋＋27週オーバーラップの差分ロードにし、無効化は DB 側の世代印で行う** | #480, #478 | accepted（2026-08-17） |
 
 | [0037](0037-egress-cycle-budget-is-a-second-axis.md) | **Egress の歯止めは2軸。プロセス予算は暴走を止め、月枠を守るのは請求サイクル累計だけ** | #478, #483 | accepted（2026-08-19） |
-| [0038](0038-local-postgres-is-the-primary.md) | **正本はローカル PostgreSQL。Supabase は閲覧用の断面とバックアップの置き場へ降格する** | #503, #500, #501 | accepted（2026-08-20） |
+| [0038](0038-local-postgres-is-the-primary.md) | **正本はローカル PostgreSQL。Supabase は閲覧用の断面とバックアップの置き場へ降格する** | #503, #500, #501 | accepted（2026-08-20）・**0081 で一部 superseded**（決定4: 断面の凍結） |
 | [0039](0039-persisted-weights-carry-their-preprocess-generation.md) | **永続化した重みは、推定に使った前処理の世代を自分で持つ** | #517, #509 | accepted（2026-08-23） |
 | [0040](0040-batch-window-is-split-into-step-budgets.md) | **バッチの窓はステップ予算へ分割し、超過は起票される失敗にする** | #530, #512, #504 | accepted（2026-08-24） |
 | [0041](0041-preset-weight-gate-has-an-implementation.md) | **プリセット/重みの昇格ゲートは実体を通して測る** | #529, #509, #517 | accepted（2026-08-24） |
@@ -89,6 +89,7 @@
 | [0078](0078-portfolio-construction-stays-merged-equal-weight.md) | **保有の組み方は今のまま——2 モデルの上位の合算を等金額で持ち、業種・銘柄の上限は置かない** | #1227, #1223 | accepted（2026-11-19） |
 | [0079](0079-transformer-sequence-model-joins-as-comparison.md) | **時系列 Transformer（M-7）を比較用のモデルとして足し、事前登録の判定で処遇を決める** | #1317, #1316 | accepted（2026-11-23） |
 | [0080](0080-jax-jobs-run-in-wsl2-while-smart-app-control-stays-on.md) | **jax を使う M-7 の仕事は WSL2 で回し、Smart App Control はオンのままにする** | #1316 | accepted（2026-11-27） |
+| [0081](0081-render-replica-is-replaced-nightly-from-local.md) | **Render 用の写しを、毎晩ローカル正本から丸ごと入れ替える** | #1329 | accepted（2026-11-29） |
 
 ## 運用
 

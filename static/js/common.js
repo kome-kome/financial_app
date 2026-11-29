@@ -190,9 +190,10 @@ function _errDetail(e) {
 // ── 接続先バッジ（#481 B-1・#503 で向きを反転） ──────────────────────────
 // **警告を出す向きは「どちらが正本か」で決まる。** 2026-08-20 に正本がローカル PostgreSQL
 // へ移った（#503・ADR-0038）ので、ローカル接続は平常運転＝何も描画しない。代わりに
-// **Supabase へ繋いでいるとき**に出す——あちらは 2026-08-07 の断面で更新を止めてあり、
-// Render の閲覧用に残しているだけなので、そうと知らずに読むと古いスコアを最新と誤読する
-// （#438 の「静かな配信停止」と同型）。
+// **Supabase へ繋いでいるとき**に出す——あちらはローカル正本を毎晩写す Render 用の写しで
+// （#1329・ADR-0081）、最後に写した時刻より後の収集とスコアは含まない。時刻を書き写さず
+// `/api/system/info` の `replica_synced_at`（写しの側の記録）を出すので、同期が止まれば
+// バッジの時刻が古いまま残る（#438 の「静かな配信停止」と同型の見落としを防ぐ）。
 //
 // 反転前は逆だった（ローカル接続時に警告）。**その向きのまま残すと、平常運転で毎回警告が
 // 出て狼少年になり、本当に古い断面を見ているときに気づけなくなる。**
@@ -202,10 +203,12 @@ function _errDetail(e) {
     if (!info || info.db_is_local) return;   // ローカル＝正本。平常運転なので何も出さない
     const el = document.createElement('div');
     el.id = 'db-target-badge';
-    el.textContent = `⛁ ${info.db_label} — 2026-08-07 の断面`;
-    el.title = '正本のローカル DB ではなく Supabase を参照しています。'
-             + 'Supabase は 2026-08-07 で更新を止めた閲覧用の断面で、'
-             + 'それ以降の収集結果と夜間バッチのスコアは含まれません。';   // #503・ADR-0038
+    el.textContent = info.replica_synced_at
+      ? `⛁ ${info.db_label} — 最終同期 ${info.replica_synced_at}`
+      : `⛁ ${info.db_label} — 同期の記録なし`;
+    el.title = '正本のローカル DB ではなく Supabase の写しを参照しています。'
+             + '写しは毎晩ローカルから入れ替えており、最終同期より後の'
+             + '収集結果と夜間バッチのスコアは含まれません。';   // #1329・ADR-0081
     Object.assign(el.style, {
       position: 'fixed', right: '12px', bottom: '12px', zIndex: '9999',
       padding: '6px 12px', borderRadius: '999px',
@@ -330,7 +333,7 @@ function schedRowValue(r) {
 
 // b = /api/stats の batch（{level, rows, url}。閲覧専用の環境では url が null）。
 // opts.manualLink: 末尾に「収集画面から実行」のタイルを出す（ホームだけ。収集画面は自分自身なので出さない）。
-// opts.readOnly: 閲覧専用の環境（/api/stats の read_only_note がある＝Render の断面）。見出しを差し替える。
+// opts.readOnly: 閲覧専用の環境（/api/stats の read_only_note がある＝Render 用の写し）。見出しに注記を足す。
 function renderSchedule(b, opts) {
   const dot  = document.getElementById('sched-dot');
   const head = document.getElementById('sched-headline');
@@ -365,10 +368,10 @@ function renderSchedule(b, opts) {
       </div>` : '');
   }
   if (opts && opts.readOnly) {
-    // 足跡は断面に残った当時のもので、正本側のバッチは動いている（ADR-0038）。「夜間バッチが
-    // 動いていません」と書くと壊れていると読ませるので、写しだから古いと言い換える。
+    // 足跡はローカル PC のバッチのもので、毎晩の同期で写される（ADR-0081）。同期が止まると
+    // 足跡も古いまま残り「夜間バッチが動いていない」と読めてしまうので、何を写したものかを添える。
     // 復旧手順はサーバーが url を外すので下では出ない（ここから直せるものは無い・#733）。
-    head.textContent = `閲覧用の写しのため更新されません（写しに残る最終実行 ${(night && night.last_run) || '記録なし'}）`;
+    head.textContent += '（ローカル PC のバッチの足跡を、毎晩の同期で写したもの）';
   }
 
   // 遅れ・未実行・判定不能のときだけ、復旧手順（docs/DEPLOYMENT.md）への入口を見出しの隣に出す（#1212）。

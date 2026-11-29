@@ -1,6 +1,6 @@
 # 運用ガイド（バッチの暦・Render・外部サービスの制約）
 
-**正本はローカル PostgreSQL**（2026-08-20・#503・[ADR-0038](adr/0038-local-postgres-is-the-primary.md)）。収集・重い計算・バックアップはローカルのバッチ（夜間・平日日中・月次・週次）が回し、**Render は Supabase に残した断面（2026-08-07 時点）を外出先から読むだけの閲覧用の窓**である。
+**正本はローカル PostgreSQL**（2026-08-20・#503・[ADR-0038](adr/0038-local-postgres-is-the-primary.md)）。収集・重い計算・バックアップはローカルのバッチ（夜間・平日日中・月次・週次）が回し、**Render は、毎晩ローカルから丸ごと入れ替える Supabase の写し（2026-11-29・#1329・[ADR-0081](adr/0081-render-replica-is-replaced-nightly-from-local.md)）を外出先から読むだけの閲覧用の窓**である。
 
 このファイルが扱うのは次の3つ。
 
@@ -61,6 +61,7 @@
 | **平日 08:00** | `financial_app-daytime`（`run_daytime.ps1` → `scripts/run_daytime.py`） | 月〜金 | 重い計算のキュー（`beta` / `tune:*` / `interim` / `disclosures` / `gate:*`）を窓に収まるだけ消化（#618・#707・ADR-0060）。残りの時間で M-2 の探索の周回（`tune_cycle:macro_gbdt`・毎月始まり平日 2 日ほどで終わる見込み・今月の周回が済んだ日は走らない・#1114） | 窓8時間。**走っている間は何も並走させない**（並走は MCMC の結論そのものを変える）。月次系の起動日（1〜3日は 01:00 から16時間の窓と重なる）と祝日・年末年始は、並走に敏感な仕事を取り出さない（#681・#684・`run_daytime.MONTHLY_BATCHES` / `HOLIDAYS`） |
 | **20:00** | `financial_app-watchdog`（`run_watchdog.ps1` → `scripts/check_batch_freshness.py`） | 毎日 | `app_settings` の `*_last_run` を読み、閾値超過なら Issue へ起票（既存 open があればコメント追記） | **走らなかったことを検知する唯一の役**（#515 手順3・ADR-0042）。バッチが起動前に死ぬと failure が出ないので `batch_common.notify` は発火しない。上限15分。時刻は判定に影響しない（閾値が観測時刻に依存しない導出）ので、選ぶ基準は**その時刻に PC が点いている確率**だけ |
 | **日曜 21:00** | `financial_app-backup`（`run_backup.ps1` → `scripts/run_backup.py`） | 毎週 | `scripts/backup_push.py --apply --dest storage`（17表を `--compress=9` でダンプ → Storage へ） | 夜間バッチと**別タスク**にする（遅延が道連れにならない）。実測 38.1MB/世代・所要は数分規模だが、窓2時間・ステップ予算90分は**窓から導出**する（ADR-0040・実測へ寄せると伸びた週に打ち切られて世代が残らない）。自動化前は手動 CLI で、実効 RPO が「最後に人が思い出した日」だった（#606）。夜間バッチ（17:20 開始・実測約70分）とは時間帯が重ならない |
+| **21:30** | `financial_app-render-sync`（`run_render_sync.ps1` → `scripts/run_render_sync.py`） | 毎日 | `scripts/render_sync.py --apply`（Render が読む表を Supabase の写しへ丸ごと入れ替え・#1329・[ADR-0081](adr/0081-render-replica-is-replaced-nightly-from-local.md)） | 夜間バッチの成果を写すのでその後。夜間バッチの最後のステップにしないのは、Supabase 側の失敗でローカルの `nightly_last_success` が進まなくなるから。窓1時間・予算30分は窓から導出。他のバッチが走っていれば始めずに exit 3（翌晩に回る）。使い捨てクラスタでの予行は書き出し 1.6分・流し込み 1.0分・照合 0.1分（2026-11-29）。**登録は初回の手動同期で Usage の Egress が増えないと確かめてから**（`scripts/install_render_sync_task.ps1`・管理者） |
 
 **年次（手作業・Issue テンプレート `topix-annual-review`・#1014）**
 
@@ -80,7 +81,7 @@
   | 株価 J-Quants catchup | 12週エンバーゴを抜けた `today-90 〜 today-80` を公式値へ置換 | 暦日11日（両端を含む）・毎晩前進 |
   | 週次株価 | `_recompute_weeks_from_daily` が daily から再集約（`WEEKLY_OVERLAP_DAYS`） | 189日 |
   | 検知 | watchdog が `*_last_run` を見て 30h 超で起票。**watchdog 自身が止まっても同じく追いつく** | 閾値 = `cadence + 窓` |
-  | Supabase / Render | **同期は起きない。** Supabase は 2026-08-07 の凍結断面で書き戻す経路をコードとして持たない（ADR-0035/0038）＝PC の停止有無に関わらず Render の表示は変わらない | — |
+  | Supabase / Render | **止まっていた晩の同期は飛ばされ、Render の写しは最後に同期した時点のまま**（毎晩 21:30 の `financial_app-render-sync`・ADR-0081）。`StartWhenAvailable` で起動後に1回だけ追いつき、その時点の正本を丸ごと写す（全置換なので取りこぼしは無い）。画面右下のバッジと注記が最終同期の時刻を出す | watchdog（25時間走らなければ起票） |
   | バックアップ | `financial_app-backup` が毎週日曜 21:00 に取る（#606）。`StartWhenAvailable` で、その日曜に PC が止まっていても次回起動後に**1回だけ**追いつく | 7日 |
 
   要点は「**183日以内に1度でも PC を起動すれば株価は自力で埋まる。自力で埋まらないのは Supabase 断面だけ**」。バックアップは #606 で週次の自動実行になり、走らなければ watchdog が起票する。
@@ -323,7 +324,7 @@ M-1（`macro_risk_return`）・M-2（`macro_gbdt`）・M-3（`macro_dlm`）の�
 
 ## ローカル / Render 役割分担
 
-**両環境は別の DB を見ている**（#503・[ADR-0038](adr/0038-local-postgres-is-the-primary.md)）。ローカルは**正本**のローカル PostgreSQL（下節）を読み書きし、Render は Supabase に残した断面（2026-08-07 時点）を読む**閲覧専用の窓**である。下表の Render 列は「API レベルで何が通るか」。断面へ書くと断面だけが前進して正本とも凍結断面とも分岐し、しかも**どちらの DB でも書き込みは成功するのでエラーにならない**ため、収集・書き込み系はコードで止めている（#733）。
+**両環境は別の DB を見ている**（#503・[ADR-0038](adr/0038-local-postgres-is-the-primary.md)）。ローカルは**正本**のローカル PostgreSQL（下節）を読み書きし、Render は Supabase の写し（毎晩 21:30 に `scripts/render_sync.py` がローカルから丸ごと入れ替える・[ADR-0081](adr/0081-render-replica-is-replaced-nightly-from-local.md)）を読む**閲覧専用の窓**である。下表の Render 列は「API レベルで何が通るか」。Render から写しへ書くと写しだけが前進して正本と分岐し（翌晩の同期で黙って消える）、しかも**どちらの DB でも書き込みは成功するのでエラーにならない**ため、収集・書き込み系はコードで止めている（#733）。写しへ書くのは `render_sync` だけで、書き先は本番の Supabase かつ同期専用ロール `finapp_sync` に限る（下の「外部サービス制約」の Supabase の表）。
 
 | 操作 | ローカル PC | Render（Web） |
 |---|---|---|
@@ -342,7 +343,7 @@ M-1（`macro_risk_return`）・M-2（`macro_gbdt`）・M-3（`macro_dlm`）の�
 
 Supabase が restricted になると**アプリも分析も一切動かせない**（2026-07・2026-08 に2回発生し、2回目は8日間まるごと停止）。#481 は障害時の継続と検証反復の Egress ゼロ化のためにローカルへ**読取レプリカ**を置いた。
 
-**2026-08-20（#503・[ADR-0038](adr/0038-local-postgres-is-the-primary.md)）にこれが正本へ昇格した。**2回目の停止の真因は Egress ではなく **NANO の実効メモリ 408MB に DB 409.8MB が乗らないこと**（#500）で、VACUUM FULL 後も余裕は 13〜28MB しかない——**週次株価は毎週増える**のでこの余裕は自然には戻らず、正本を置く限り同じ停止が周期的に再発する。収集も夜間バッチもローカル（Windows タスクスケジューラ）で回し、Supabase は **2026-08-07 の閲覧用断面（Render 専用）＋ Storage のバックアップ置き場**として残す。**Supabase の Postgres へ書き戻す経路は作らない**（ミラーの dest ローカル限定ガードはそのまま生きる）。
+**2026-08-20（#503・[ADR-0038](adr/0038-local-postgres-is-the-primary.md)）にこれが正本へ昇格した。**2回目の停止の真因は Egress ではなく **NANO の実効メモリ 408MB に DB 409.8MB が乗らないこと**（#500）で、VACUUM FULL 後も余裕は 13〜28MB しかない——**週次株価は毎週増える**のでこの余裕は自然には戻らず、正本を置く限り同じ停止が周期的に再発する。収集も夜間バッチもローカル（Windows タスクスケジューラ）で回し、Supabase は **Render 用の写し＋ Storage のバックアップ置き場**として残す。写しは 2026-08-07 の断面で凍結していたが、2026-11-29（#1329・ADR-0081）から毎晩 `scripts/render_sync.py` がローカルから丸ごと入れ替える。**Supabase の Postgres へ書くのはこの1本だけ**（ミラーの dest ローカル限定ガードはそのまま生きる）。
 
 #### このマシンの実測（2026-08-15）
 
@@ -460,7 +461,7 @@ python -m scripts.mirror_verify                     # 0=一致 / 1=乖離 / 2=�
 | **Python バージョン** | 3.13.7（`render.yaml` で固定） |
 | **起動コマンド** | `uvicorn api:app --host 0.0.0.0 --port $PORT` |
 | **ビルドコマンド** | `pip install -r requirements.txt` |
-| **DB** | Supabase PostgreSQL（外部、`DATABASE_URL` で接続）。2026-08-07 の閲覧用断面で、正本はローカル PostgreSQL（「ローカル / Render 役割分担」節） |
+| **DB** | Supabase PostgreSQL（外部、`DATABASE_URL` で接続）。毎晩ローカルから入れ替える写しで、正本はローカル PostgreSQL（「ローカル / Render 役割分担」節・ADR-0081） |
 | **HTTPS** | Render が自動提供（証明書管理不要） |
 | **CI/CD** | GitHub `main` ブランチへの push で自動デプロイ |
 
@@ -526,7 +527,7 @@ Render ダッシュボードで管理。
 
 | 項目 | 制約値 | 設計への影響 |
 |---|---|---|
-| DB ストレージ | **500 MB**（Usage 画面の上限は **10 進の 0.5 GB**＝476.8 MiB） | `SKIP_XBRL_RAW=true` を維持＋株価は close-only 2本立て（下記「容量設計」）。2026-11-01 の Usage は **0.398 / 0.5 GB（80%）**。`scripts/check_egress_health.py` は #1109 で Usage と同じ割合（10 進の上限・`pg_database_size` ＋差）で判定するようにした（修正前は 73.1% と甘く出ていた） |
+| DB ストレージ | **500 MB**（Usage 画面の上限は **10 進の 0.5 GB**＝476.8 MiB） | `SKIP_XBRL_RAW=true` を維持＋株価は close-only 2本立て（下記「容量設計」）。2026-11-01 の Usage は **0.398 / 0.5 GB（80%）**。`scripts/check_egress_health.py` は #1109 で Usage と同じ割合（10 進の上限・`pg_database_size` ＋差）で判定するようにした（修正前は 73.1% と甘く出ていた）。**差の正体は template DB 2 つ（計 14.4 MiB）**で、Usage は全 DB の `pg_database_size` の合計とほぼ一致する（2026-11-29 実測・#1329）。**500MB は課金の上限で、超えても即 read-only にはならない**（請求期間の日次平均で判定され、超えると 402。read-only はディスク 2GB の 95%） |
 | **猶予期間（Fair Use）** | **2026-07-03 に終了済み**（2026-07 の Egress 超過で使い切った） | ダッシュボード上端の「Grace period is over」はこの状態の表示で、いま止まっている意味ではない。**次に上限を超えるとその場で restricted（402）になりうる**＝Render の閲覧画面が全部落ちる。2026-11-01 の使用量（#1102）: DB 80%・Storage 0.258 / 1 GB（26%）・Egress ほぼ 0・Log Ingestion 0.005 / 1 GB（Log の2項目は 2027 年初めから課金）・ほかは 0 |
 | 接続数 | **最大60接続**（pgbouncer 経由） | 並列パイプライン実行を禁止。`max-parallel: 1` を維持。枯渇時は接続確立自体が `FATAL: (ECHECKOUTTIMEOUT) unable to check out connection from the pool after 15000ms in Session mode` で失敗する（`pool_pre_ping` では救えない＝**再試行で拾う**・#470） |
 | クエリのタイムアウト | **`statement_timeout=2min`** / `lock_timeout=0`（無制限待ち）/ `idle_in_transaction_session_timeout=0`（`postgres` ロールの既定・2026-08-09 実測） | GHA↔Supabase から走る重い1文（一括 UPDATE・大量 upsert・`VACUUM FULL`）はこの 2min に当たる（#470/#471 は**同じ日に2本のワークフローを落とした**）。引き上げは `db_timeouts`（database.py）で**その文の実行中だけ**行い、ロールやプロセス全体の既定は変えない。詳細は [GOTCHAS.md](GOTCHAS.md) |
@@ -535,10 +536,11 @@ Render ダッシュボードで管理。
 | **Egress（転送量）** | **5 GB / 月** | 超過で全サービス restricted（402）＝2026-07 に検証系のフルロード反復で 61.2GB（1224%）まで出した実績あり。**日次で回るジョブは1回あたりの転送量が月次上限に直結する**（下記「Egress 設計」） |
 | 匿名経路（Data API・RLS） | **Data API（PostgREST）は無効**。`public` の全表で RLS 有効・ポリシー無し、anon / authenticated の表・シーケンスの権限と既定の権限は外してある（2026-11-01・#1094） | アプリは Data API を使わず BYPASSRLS のロールで直結するので影響を受けない。Render の `init_db` が新しく作る表は RLS off のままだが、Data API が無効なので外からは届かない。Advisor が RLS の警告を出したら [#1094 のコメント](https://github.com/kome-kome/financial_app/issues/1094#issuecomment-6553557142)の SQL ②③ を流し直す。**BYPASSRLS もポリシーも無いロールでつなぐと、RLS の表はエラー無しで0行を返す** |
 | Render の接続ロール | **常用は `finapp_web`**（2026-11-02・#1094）: ログイン可・BYPASSRLS・`public` の全表と VIEW に SELECT・書けるのは `app_settings` の INSERT / UPDATE だけ（本番で書くのは `APP_PASSWORD` と `egress_cycle_*` の 3 キー）。`postgres` は `DATABASE_MIGRATION_URL` で起動時の書き込みにだけ使う | `alter default privileges for role postgres ... grant select on tables to finapp_web` を入れてあるので、`init_db` が VIEW を作り直しても・表を足しても SELECT は自動で付く（**`postgres` 以外のロールで表を作ると付かない**）。作り方・確認・戻し方は [#1094 のコメント](https://github.com/kome-kome/financial_app/issues/1094#issuecomment-6575980435) |
+| 同期の書き込みロール | **`finapp_sync`**（#1329・ADR-0081）: ログイン可・BYPASSRLS（RLS の有効な表へ COPY FROM するのに要る）・`public` の表に SELECT / INSERT / UPDATE / DELETE / TRUNCATE。**所有者ではないので DDL はできない**。使うのは `scripts/render_sync.py` だけで、接続 URL はローカルの `.env` の `RENDER_SYNC_DATABASE_URL`（session pooler の 5432・`finapp_sync.<ref>`） | 作る SQL は `finapp_web` と同じ形（`create role finapp_sync with login password '...' bypassrls; grant usage on schema public ...; grant select, insert, update, delete, truncate on all tables in schema public ...; alter default privileges for role postgres in schema public grant ... on tables to finapp_sync;`）。戻すなら `drop owned by finapp_sync; drop role finapp_sync;` |
 
 #### Egress（転送量）の計測と歯止め
 
-設計の正本は [ADR-0034](adr/0034-client-side-egress-ledger-and-circuit-breaker.md)（台帳とプロセス予算）・[ADR-0037](adr/0037-egress-cycle-budget-is-a-second-axis.md)（請求サイクル累計）・[MODULE_REFERENCE.md](MODULE_REFERENCE.md#db_egresspy) の `db_egress.py` の節。Supabase が正本だった頃の詳しい解説は [DEPLOYMENT_HISTORY.md](archive/DEPLOYMENT_HISTORY.md#egress-の計測と歯止めの解説1292-まで) へ移した。今は Render の閲覧と `egress-health` だけが Supabase を読む（ローカル正本の読取は Egress を使わない）。
+設計の正本は [ADR-0034](adr/0034-client-side-egress-ledger-and-circuit-breaker.md)（台帳とプロセス予算）・[ADR-0037](adr/0037-egress-cycle-budget-is-a-second-axis.md)（請求サイクル累計）・[MODULE_REFERENCE.md](MODULE_REFERENCE.md#db_egresspy) の `db_egress.py` の節。Supabase が正本だった頃の詳しい解説は [DEPLOYMENT_HISTORY.md](archive/DEPLOYMENT_HISTORY.md#egress-の計測と歯止めの解説1292-まで) へ移した。今は Render の閲覧と `egress-health` と毎晩の `render_sync`（カタログと照合の1行ずつ・1回 0.1MB 未満）だけが Supabase を読む（ローカル正本の読取は Egress を使わない）。`render_sync` の書き込み（COPY FROM STDIN・1回 約 146 MiB）は上りで Egress に入らない見込み（#1329 の計測・初回の同期で Usage を比べて確かめる）。同期後の閲覧は 1 回あたり朝の推奨 0.69MB・複数期間のバックテスト 12MB で、普段の使い方なら月 40MB 前後。
 
 | 軸 | 何を守るか | 置き場所 | 閾値 |
 |---|---|---|---|
@@ -576,7 +578,7 @@ python -m scripts.mirror_verify --level counts --bytes --warn-only
 
 #### バックアップ運用ポリシー
 
-**正本（ローカル PostgreSQL）のバックアップは `scripts/run_backup.py` が回し、Supabase Storage へ置く**（上の「Storage バックアップの初期設定」「バックアップからの復元」）。**Supabase の Postgres へ書き戻さない**——Supabase が正本だった時代の手順（標準の自動バックアップ・`pg_dump` での手動バックアップ・`pg_restore --clean` での復元）は [DEPLOYMENT_HISTORY.md](archive/DEPLOYMENT_HISTORY.md) へ移した（#844）。
+**正本（ローカル PostgreSQL）のバックアップは `scripts/run_backup.py` が回し、Supabase Storage へ置く**（上の「Storage バックアップの初期設定」「バックアップからの復元」）。**バックアップを Supabase の Postgres へ戻すことはしない**（写しは毎晩の `render_sync` が正本から作り直す・ADR-0081）——Supabase が正本だった時代の手順（標準の自動バックアップ・`pg_dump` での手動バックアップ・`pg_restore --clean` での復元）は [DEPLOYMENT_HISTORY.md](archive/DEPLOYMENT_HISTORY.md) へ移した（#844）。
 
 ##### プロジェクト停止（1週間無アクセス）からの復旧
 
@@ -585,7 +587,7 @@ Supabase 無料プランは **1週間アクセスなしで自動停止**する�
 1. Supabase ダッシュボード → 該当プロジェクト → "Restore project" ボタン
 2. 起動完了まで数分待つ
 3. Render は `DATABASE_URL` で再接続を自動リトライするため、Render 側の操作は不要
-4. **GitHub Actions の差分収集は再開しない**（`daily-incremental.yml` の `schedule:` は #503 で恒久停止）。Supabase は 2026-08-07 の閲覧用断面なので、復旧後も中身は停止前のまま＝**前進を期待して待たない**。正本の前進はローカル `scripts/run_nightly.py` が担う
+4. **GitHub Actions の差分収集は再開しない**（`daily-incremental.yml` の `schedule:` は #503 で恒久停止）。Supabase の写しが前進するのは毎晩 21:30 の `render_sync` のときだけで、正本の前進はローカル `scripts/run_nightly.py` が担う。復旧後に急ぐなら `./run_render_sync.ps1` を手で1回叩く（全置換なので何度でも同じ結果）
 
 **長期離席時の対策**: UptimeRobot 等で `/health` を定期 ping する（O-2 参照）と自動停止を防げる。
 
@@ -778,7 +780,7 @@ ADR-0006 §Decision-1 が定める CPI チャネル。
 
 | キー | 用途 | デフォルト |
 |---|---|---|
-| `DATABASE_URL` | Supabase PostgreSQL（2026-08-07 の閲覧用断面）の接続 URL。**Render は最小権限ロール `finapp_web`**（2026-11-02・#1094・上の「Render の接続ロール」） | 手動設定（`postgresql://finapp_web.<ref>:...@<pooler>:5432/postgres?sslmode=require`） |
+| `DATABASE_URL` | Supabase PostgreSQL（毎晩ローカルから入れ替える写し・ADR-0081）の接続 URL。**Render は最小権限ロール `finapp_web`**（2026-11-02・#1094・上の「Render の接続ロール」） | 手動設定（`postgresql://finapp_web.<ref>:...@<pooler>:5432/postgres?sslmode=require`） |
 | `DATABASE_MIGRATION_URL` | 起動時の書き込み（`init_db()` の DDL・パスワード移行・スタックジョブの回収）だけに使う**所有者ロール**の URL（#1100・[ADR-0038](adr/0038-local-postgres-is-the-primary.md) 追補）。**Render は `postgres`**（#1094） | 未設定＝`DATABASE_URL` で全部行う（従来どおり）。`FINAPP_DB_TARGET=prod` のときだけ使い、ホスト・ポート・DB 名が `DATABASE_URL` と違えば起動時に止まる。**起動ログの `password authentication failed for user "postgres"` はまずこの値を疑う**（起動時に最初に繋ぐのはこちら・プーラーは `postgres.<ref>` を `postgres` と表示する。2026-11-02 の切り替えの 1 回目はこれで起動失敗し、Render は前の版を動かし続けた） |
 | `EDINET_API_KEY` | 金融庁 EDINET API キー | 手動設定 |
 | `JQUANTS_API_KEY` | J-Quants API キー（任意） | 手動設定 |
@@ -891,4 +893,4 @@ CLAUDE.md からも参照される。新セッションで Claude が運用の�
 
 1. **開発初期**: 開発者 PC のローカル PostgreSQL を使っていた
 2. **Supabase への一本化（2026年完了）**: ローカル開発・Render 本番がともに `DATABASE_URL`（Supabase）を共有する構成へ移った。移行・切り戻し手順の詳細は [`docs/archive/REFACTORING.md`](archive/REFACTORING.md) と git 履歴を参照
-3. **ローカル PostgreSQL を正本へ反転（2026-08-20・#503・[ADR-0038](adr/0038-local-postgres-is-the-primary.md)）**: Supabase NANO の実効メモリに DB が乗らず停止が周期的に再発するため（#500）、正本をローカルへ移した。**現在の構成はこれ**——ローカルは `FINAPP_DB_TARGET=local`（既定）で `DATABASE_URL_LOCAL` を読み、Render だけが `FINAPP_DB_TARGET=prod` で Supabase の断面（2026-08-07 時点）を読む。Supabase は閲覧用の断面と Storage のバックアップ置き場として残る。詳細は上の「ローカル / Render 役割分担」と「ローカル PostgreSQL」節
+3. **ローカル PostgreSQL を正本へ反転（2026-08-20・#503・[ADR-0038](adr/0038-local-postgres-is-the-primary.md)）**: Supabase NANO の実効メモリに DB が乗らず停止が周期的に再発するため（#500）、正本をローカルへ移した。**現在の構成はこれ**——ローカルは `FINAPP_DB_TARGET=local`（既定）で `DATABASE_URL_LOCAL` を読み、Render だけが `FINAPP_DB_TARGET=prod` で Supabase の写しを読む。Supabase は Render 用の写し（2026-11-29 から毎晩ローカルから入れ替え・ADR-0081）と Storage のバックアップ置き場として残る。詳細は上の「ローカル / Render 役割分担」と「ローカル PostgreSQL」節

@@ -370,6 +370,11 @@ def guard_dest_local(dest: Endpoint) -> None:
     反転後は「Supabase は 2026-08-07 の断面で凍結してあり、書けば正本と分岐する」が理由。
     **理由が入れ替わっても結論は同じ**——このコード群は本番 DB へ書く経路を持たない
     （バックアップは Postgres ではなく Storage へ置く・ADR-0038）。
+
+    2026-11-29（#1329・ADR-0081）から Supabase の断面は凍結をやめ、毎晩ローカルから丸ごと
+    入れ替える写しになった。**それを書くのは別モジュールの `scripts/render_sync.py` だけ**で、
+    あちらは逆向きのガード（書き先が本番の Supabase かつ `finapp_sync` でなければ止める）を持つ。
+    ミラーの向き（書き先はローカル）はここで変えない。
     """
     if not dest.is_local:
         raise SystemExit(

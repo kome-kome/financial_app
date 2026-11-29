@@ -1821,7 +1821,7 @@ function _fallbackPlugins() {
 }
 
 function _createDynamicTab(plugin, tabId) {
-  // 重い回帰は Render 軽量モードでは実行不可（ローカルで実行→正本のローカル DB に保存。Render の断面には届かない・#503）
+  // 重い回帰は Render 軽量モードでは実行不可（ローカルで実行→正本のローカル DB に保存。Render の写しへは毎晩の同期で届く・ADR-0081）
   const blocked = plugin.heavy && _renderLightMode;
   const div = document.createElement('div');
   div.id = 'tab-' + tabId;
