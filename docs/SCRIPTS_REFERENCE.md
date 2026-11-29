@@ -571,7 +571,7 @@ watchdog をタスクスケジューラへ登録する（毎日 JST 20:00・上�
 
 ## `scripts/run_monthly_beta.py`
 
-**M-1 の入力 `macro_beta_loadings` を作る専用バッチ**（毎月2日 JST 01:00・窓16h・#579）。本番規模の実測 **360分**で月次本体の予算180分に収まらず、本体の窓にも空きが無かったため切り出した。所要が縮む見込みは #600 で否定済み（軌道長のレバーは存在しなかった）。**M-1 探索（毎月3日）より前の日でなければならない**——`macro_beta_loadings` は探索の入力で、後ろに置くと毎月「前月の値で探索」になり**失敗として現れない**。収束ゲートに落ちた run は `status=quarantined` で保全され exit は非0。`--force` は人手で精査したときだけの経路
+**M-1 の入力 `macro_beta_loadings` を作る専用バッチ**（毎月2日 JST 01:00・窓16h・#579）。本番規模の実測 **360分**で月次本体の予算180分に収まらず、本体の窓にも空きが無かったため切り出した。所要が縮む見込みは #600 で否定済み（軌道長のレバーは存在しなかった）。**M-1 探索（毎月3日）より前の日でなければならない**——`macro_beta_loadings` は探索の入力で、後ろに置くと毎月「前月の値で探索」になり**失敗として現れない**。収束ゲートに落ちた run は `status=quarantined` で保全され exit は非0。`--force` は人手で精査したときだけの経路。**2026-12 から `deps_smoke`・`macro_beta` とも WSL2 で回す**（`runner=RUNNER_WSL`・確認は版の照合 `--pins bc.WSL_PINS` 付き・ユーザー判断 2026-11-30・#1323・[ADR-0080](adr/0080-jax-jobs-run-in-wsl2-while-smart-app-control-stays-on.md)）。Windows との MCMC の数値の差は**未測定のまま**移した＝11 月以前と 12 月以降で比較の土台が変わる。Windows のピークのメモリは 570MB（2026-11-02）で、WSL の上限 `memory=5GB` に収まる
 
 種別: バッチ ／ 依存先: scripts/batch_common.py, macro_beta_inference.py
 
@@ -687,7 +687,7 @@ M-1 探索専用タスクの登録（既定 毎月3日 JST 01:00・16時間）�
   - 周回が付く日は `--peek` の `sensitive` が true（`cycle` も出す）＝`-Force` の無い `-Now` では起動しない。`--queue` は周回の段と進み具合を出す
   - 測り方（勝ち抜き戦・決勝候補・周回の終わりに 1 回だけ反映）は `tuning_cycle.py` と `hyperparameter_search.run_cycle` の docstring
 
-- **`Job.runner`**（#1316・[ADR-0080](adr/0080-jax-jobs-run-in-wsl2-while-smart-app-control-stays-on.md)）: `bc.RUNNER_WSL` の仕事は WSL2 の venv で起動する（今は `measure:m7-transformer`・`model:macro_transformer`）。`argv` は `{python}` で始め、他に `{python}` を置かない（`steps_for_many` が先頭を `bc.wsl_argv` へ差し替える）。依存の確認は `DEPS_SMOKE_WSL`（Linux 側の `check_heavy_imports`）で、Windows の仕事と並ぶ日は `DEPS_SMOKE_MIN` を 2 本で等分する（窓から引いた枠を増やさない）。**過去の Windows の結果と比べる仕事（`beta`・`bench:rhat-scale`）は差を測るまで移さない**。`check:wsl` は WSL の経路そのものの確認（日中枠はセッション0・S4U で走るので、対話の画面で動いてもタスクから動くとは限らない）で、WSL・venv を作り直した後に単独で積んで `-Now` で叩く
+- **`Job.runner`**（#1316・[ADR-0080](adr/0080-jax-jobs-run-in-wsl2-while-smart-app-control-stays-on.md)）: `bc.RUNNER_WSL` の仕事は WSL2 の venv で起動する（今は `measure:m7-transformer`・`model:macro_transformer`・`beta`・`bench:rhat-scale`・`check:wsl`）。`argv` は `{python}` で始め、他に `{python}` を置かない（`steps_for_many` が先頭を `bc.wsl_argv` へ差し替える）。依存の確認は `DEPS_SMOKE_WSL`（Linux 側の `check_heavy_imports`）で、Windows の仕事と並ぶ日は `DEPS_SMOKE_MIN` を 2 本で等分する（窓から引いた枠を増やさない）。**過去の Windows の結果と比べる仕事（`beta`・`bench:rhat-scale`）は本来は差を測ってから移す**が、Windows で jax が戻らず測れないまま、ユーザー判断で 2026-12 から移した（#1323・月次の macro_beta も同じ）。差は Windows で jax が読める日に測る。`check:wsl` は WSL の経路そのものの確認（日中枠はセッション0・S4U で走るので、対話の画面で動いてもタスクから動くとは限らない）で、WSL・venv を作り直した後に単独で積んで `-Now` で叩く
 
 **経緯と実測（ADR に無いもの）**
 

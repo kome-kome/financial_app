@@ -106,9 +106,16 @@ def steps_for(python: str, force: bool = False) -> tuple[Step, ...]:
     `deps_smoke` を先に置くのは月次本体と同じ理由——重い依存を import できないなら以降は
     全部同じ理由で落ちるので、900分の予算を待たずに失敗として現れる方がよい。2026-09-01 は
     Smart App Control が未評価の jaxlib DLL を弾いて `macro_beta` が 1.4分で落ちた。
+
+    **2026-12 から両ステップとも WSL2 の venv で回す**（ユーザー判断 2026-11-30・#1323・ADR-0080）。
+    Windows では jaxlib が SAC に止められ続け（2026-11-23〜）、このままだと 12/2 は `deps_smoke` で落ちて
+    `macro_beta_loadings` が 1 か月固着する。Windows と Linux では MCMC の数値（発散の数・r_hat・事後平均）が
+    わずかに変わりうるが、その差は **未測定のまま移した**——Windows で jax が読める日に、同じ入力・同じ seed で
+    1 回ずつ回して測る（#1323）。`python`（Windows 側の実行ファイル）はこのバッチでは使わない（呼び口の形は
+    月次本体・M-1 と揃えておく）。依存の確認は日中枠の WSL の仕事と同じ中身（版の照合 `--pins` 付き）。
     """
-    beta_argv = [
-        python, "macro_beta_inference.py",
+    beta_args = [
+        "macro_beta_inference.py",
         "--draws", "800", "--tune", "800", "--target-accept", "0.95",
         "--chains", "2", "--r-hat-threshold", "1.05",
         "--nuts-sampler", "numpyro", "--init", "adapt_diag",
@@ -118,20 +125,22 @@ def steps_for(python: str, force: bool = False) -> tuple[Step, ...]:
         "--max-tree-depth", "8,10",
     ]
     if force:
-        beta_argv.append("--force")
+        beta_args.append("--force")
 
     steps: list[Step] = [
-        Step("deps_smoke", (python, "-m", "scripts.check_heavy_imports"),
-             why="重い依存（pymc / jax / numpyro 等）が実際に import できるかを確かめる。"
-                 "2026-09-01 の月次では Smart App Control が 8/21 の jaxlib 更新で入った"
-                 "未評価の `_ifrt_proxy.pyd` を初回ロードでブロックし、`macro_beta` が "
-                 "exit=1 で落ちて 1か月ぶんの `macro_beta_loadings` が固着した。"
-                 "**未評価 DLL の初回ロードをここが引き受ける**"),
-        Step("macro_beta", tuple(beta_argv),
+        Step("deps_smoke",
+             bc.wsl_argv(("-m", "scripts.check_heavy_imports", "--pins", bc.WSL_PINS)),
+             why="WSL2 の venv で重い依存（pymc / jax / numpyro 等）が import できるかと、版が固定値どおりかを"
+                 "確かめる（#1316・#1324）。WSL・Ubuntu・venv のどれかが無い、版がずれている・壊れていれば、"
+                 "900分の予算を待たずにここで落ちる。2026-09-01 の月次は Windows で SAC が未評価の jaxlib DLL を"
+                 "弾いて `macro_beta` が exit=1 で落ち、1か月ぶんの `macro_beta_loadings` が固着した",
+             runner=bc.RUNNER_WSL),
+        Step("macro_beta", bc.wsl_argv(tuple(beta_args)),
              why="M-1 の入力 macro_beta_loadings（PyMC/NUTS 階層マクロ・ベータ）。"
                  "本番規模の実測 360分で月次本体の窓に入らないためここへ切り出した（#579）。"
                  "収束ゲートに落ちた run は status=quarantined で保全され、"
-                 "exit は非0になる（#609）"),
+                 "exit は非0になる（#609）。2026-12 から WSL2 で回す（Windows との差は未測定・#1323）",
+             runner=bc.RUNNER_WSL),
     ]
     # 予算は**名前で引く**（Step へ直書きしない）。付け忘れを `window_problem` が CI で落とす。
     return tuple(replace(s, budget_min=BUDGET_MIN.get(s.name)) for s in steps)

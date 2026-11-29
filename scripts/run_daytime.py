@@ -165,9 +165,9 @@ JOB_BUDGET_MIN = WINDOW_MIN - DEPS_SMOKE_MIN - MARGIN_MIN   # = 445
 # 確かめられない（しかも Windows では jax が SAC に止められている）ので別のステップにする。両方が並ぶ日は
 # `DEPS_SMOKE_MIN` を等分する＝窓から引いた枠を増やさない。
 DEPS_SMOKE_WSL = "deps_smoke_wsl"
-# WSL の venv の版を照合する固定値（`check_heavy_imports --pins`・#1324）。WSL の venv は Windows とは別に
-# 入れてあり、依存の版を上げても import は通るので、ずれが失敗として現れない。Windows の deps_smoke には付けない。
-WSL_PINS = "requirements-inference.txt"
+# WSL の venv の版を照合する固定値（`check_heavy_imports --pins`・#1324）。唯一の源は `batch_common.WSL_PINS`
+# （月次の macro_beta も同じ値を使う・#1323）。Windows の deps_smoke には付けない。
+WSL_PINS = bc.WSL_PINS
 
 # 2件目以降を足すかを判断するときの余裕（#707・ADR-0060）。「**所要が倍に伸びても
 # 打ち切られない**」という約束であって、実測から逆算した値ではない。
@@ -200,7 +200,8 @@ class Job:
     # どこで起動するか（#1316・ADR-0080）。`bc.RUNNER_WSL` は WSL2 の中の venv で起動する＝Smart App Control に
     # jaxlib を止められても回る。WSL の仕事の `argv` は `{python}` で始め、他に `{python}` を置かない（`steps_for_many`
     # が先頭を Linux 側の python へ差し替える）。Windows と Linux では数値の結果がわずかに変わりうるので、過去の
-    # 結果と比べる仕事（macro_beta 等）は差を測ってから移す。
+    # 結果と比べる仕事は本来は差を測ってから移す。macro_beta（`beta`・`bench:rhat-scale`）は Windows で jax が
+    # 戻らず測れないまま、ユーザー判断で 2026-12 から移した（#1323）——差は Windows で jax が読める日に測る。
     runner: str = bc.RUNNER_NATIVE
 
 
@@ -221,6 +222,10 @@ JOBS: dict[str, Job] = {
         measured_min=379.7,      # 2026-09-11 日中枠の実測（並走なし・ゲート通過）。9/7 は並走ありで 419.2分・隔離
         parallel_sensitive=True,  # 発散 0 → 344 の実測そのもの
         needs_deps_smoke=True,
+        # 月次（run_monthly_beta）と同じく WSL2 で回す（ユーザー判断 2026-11-30・#1323・ADR-0080）。Windows では
+        # jaxlib が SAC に止められ続けた（2026-11-23〜）。Windows との数値の差は未測定＝12 月から比較の土台が変わる。
+        # 所要（measured_min）は Windows の実測のまま。WSL の初回の END で差し替える。
+        runner=bc.RUNNER_WSL,
     ),
     "tune:macro_gbdt": Job(
         name="tune:macro_gbdt",
@@ -1010,6 +1015,7 @@ JOBS: dict[str, Job] = {
         # MCMC そのもの。並走で発散が 0 → 344 回に増えた実測がある（#618）。
         parallel_sensitive=True,
         needs_deps_smoke=True,     # beta と同じ依存（pymc / numpyro / jax）
+        runner=bc.RUNNER_WSL,      # beta と同じ理由（#1323・ADR-0080）。`.logs/bench_664_scale.jsonl` の続きも WSL で足す
     ),
 
     # ── 静的プリセットの重みの walk-forward 推定（#625・#546 の前提1・ADR-0059）──

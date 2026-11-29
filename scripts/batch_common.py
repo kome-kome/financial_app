@@ -82,6 +82,12 @@ RUNNER_WSL = "wsl"
 WSL_DISTRO = "Ubuntu-24.04"
 # Linux のホームからの相対パス。ユーザー名をリポジトリへ書かない（公開）ので `$HOME` で解く。
 WSL_VENV = "finapp-venv"
+# `wsl_argv` が `sh -c` の `$0` に置く名前。ここより後ろが python へ渡る引数（`python_args` が使う）。
+WSL_ARG0 = "finapp"
+# WSL の venv の版を照合する固定値（`check_heavy_imports --pins`・#1324）。WSL の venv は Windows とは別に
+# 入れてあり、依存の版を上げても import は通るので、ずれが失敗として現れない。日中枠（`run_daytime`）と
+# 月次の macro_beta（`run_monthly_beta`・#1323）が同じ値を使うのでここに置く。Windows の deps_smoke には付けない。
+WSL_PINS = "requirements-inference.txt"
 # Linux の既定の時刻帯は UTC。08:00 JST は前日の 23:00 UTC なので、「今日」を使うコードが期を取り違えうる。
 WSL_TZ = "Asia/Tokyo"
 # Linux 側へ渡す環境変数（`WSLENV`）。締切（`ENV_DEADLINE`）が届かないと子が自分で畳めない（ADR-0054）。
@@ -107,7 +113,8 @@ def wsl_argv(args: Sequence[str], root: Path = ROOT) -> tuple[str, ...]:
     venv の python を解き、引数は `"$@"` でそのまま渡す（引数の中身をシェルに解釈させない）。`finapp` は `$0`。
     """
     return ("wsl.exe", "-d", WSL_DISTRO, "--cd", to_wsl_path(root), "--exec",
-            "sh", "-c", f'exec "$HOME/{WSL_VENV}/bin/python" "$@"', "finapp", *args)
+            "sh", "-c", f'exec "$HOME/{WSL_VENV}/bin/python" "$@"', WSL_ARG0, *args)
+
 
 
 def wsl_env(env: dict) -> dict:
@@ -812,10 +819,22 @@ def models_from_steps(steps: Sequence[Step], flag: str = "--model") -> tuple[str
     return tuple(found)
 
 
+def python_args(step: Step) -> tuple[str, ...]:
+    """ステップが python へ渡す引数（実行ファイルを除いた部分）。起動の仕方（`runner`）によらず同じ形で返す。
+
+    Windows のステップは `argv[1:]`、WSL のステップ（`wsl_argv`）は `$0`（`WSL_ARG0`）より後ろ。
+    「どのスクリプトを回すか」を argv の位置で決め打ちすると、WSL へ移したステップを見失う（#1323）。
+    """
+    argv = tuple(step.argv)
+    if step.runner == RUNNER_WSL:
+        return argv[argv.index(WSL_ARG0) + 1:]
+    return argv[1:]
+
+
 __all__ = [
     "ROOT", "LOG_DIR", "ISSUE_LABELS", "Step", "BatchSpec", "Hooks", "Runner",
     "utc_now_iso", "log_path", "record_footprint", "issue_body", "notify",
     "run_gh", "list_open_issues", "find_open_issue",
-    "build_parser", "select_steps", "run_batch", "models_from_steps",
+    "build_parser", "select_steps", "run_batch", "models_from_steps", "python_args",
     "env_lines", "window_problem",
 ]
