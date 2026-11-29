@@ -779,6 +779,23 @@ JOBS: dict[str, Job] = {
         measured_min=95.5,
         parallel_sensitive=True,   # `measure:oof-replay` と同じ理由
     ),
+    # **積むのは人**（親 #1333）。控えの CSV は #1331 の取り直しの前に書き出した 1 本だけで作り直せない——無ければ
+    # DB を読む前に exit 3（重い計算の前に `--inputs-only` で確かめられる）。
+    "measure:stale-macro-impact": Job(
+        name="measure_stale_macro_impact",
+        argv=("{python}", "-m", "scripts.measure_stale_macro_impact",
+              "--before", "scripts/.cache/macro_fred_before_1331_20261129.csv",
+              "--months", "2026-08,2026-09,2026-10,2026-11"),
+        why="FRED が 2026-07 末で止まっていた入力（控えの CSV）と今の入力で、各月末の M-6 の上位10社がどれだけ"
+            "入れ替わっていたかを測る（#1334・親 #1333・発端 #1331）。M-6 は線形でマクロが全社共通の定数として"
+            "入るので順位はほぼ動かない見込み（動くのは過去の値の改定による係数と、最終週の日付が違う社）。"
+            "本番の表へは書かない。結果は scripts/.cache/stale_macro_impact_<日付>.json。",
+        # 見積り（未実測）: 4 か月 × 2 条件＋対照 1 回＝ 9 回。M-6 の CV は 1 回 157 秒（`gate:macro-m6` の注記）で、
+        # 最終の学習・S2・読み込みを足して 1 回 4〜5 分。実走ログの END 行で差し替える。
+        measured_min=45.0,
+        # 他の計測と同じ理由: 読み込みの途中に夜間の書き込みが入ると、2 つの条件が同じ入力にならない
+        parallel_sensitive=True,
+    ),
     # 9/18 の列数上限の本測定で「上限が財務の列を締め出している」は否定された（上限 40 でも財務は
     # 2列）。残った見立ては「M-1 の目的変数は素の52週先リターンなので、BIC（二乗誤差）は相場全体の
     # 変動を説明するマクロ列を選ぶ。評価は月内の順位」＝学習と評価のずれ（ADR-0050 の 9/18 追記）。
