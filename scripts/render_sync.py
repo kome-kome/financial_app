@@ -44,7 +44,8 @@ Supabase の断面を読み続けていた。112 日たつと株価もスコア�
    読み取りが掴んだ表で無限に待ち、その後ろの読み取りまで止める。
 7. 他のローカルバッチが走っている間は始めない（`batch_activity`）。
 8. 照合: 表ごとに行数とチェックサムをローカルと Supabase で比べる。**全表が合ったとき
-   だけ** Supabase の `app_settings` に同期時刻（`database.REPLICA_SYNCED_AT_KEY`）を書く。
+   だけ** Supabase の `app_settings` に同期時刻（`database.REPLICA_SYNCED_AT_KEY`）と、
+   同期自身の足跡（`run_render_sync.KEY_LAST_*`）を同じ時刻で書く（`mark_synced`）。
 
 ## 流し方と Egress
 
@@ -86,7 +87,7 @@ import tuning_cycle
 import weekly_price_cache
 from scripts import mirror_common as mc
 from scripts.check_egress_health import DB_QUOTA_BYTES, DB_USAGE_GAP_BYTES
-from scripts.run_render_sync import LOG_PREFIX
+from scripts.run_render_sync import KEY_LAST_RUN, KEY_LAST_SUCCESS, LOG_PREFIX
 
 # ── 定数 ──────────────────────────────────────────────────────────────────────
 
@@ -191,14 +192,21 @@ _FOOTPRINT_SUFFIXES = ("_last_run", "_last_success")
 _FOOTPRINT_PREFIXES = ("plugin_last_run_min:", tuning_cycle.STATE_KEY_PREFIX)
 _FOOTPRINT_KEYS = frozenset({weekly_price_cache.GENERATION_KEY})
 
+# 同期自身の足跡。ローカルから写さず、照合が合ったときに `mark_synced` が直接書く。
+# batch_common がローカルへ書くのは同期の**後**なので、写すと Render には常に1回前の時刻が
+# 載り、朝には閾値（cadence＋窓）を超えて「未実行／古い」と出続ける（#1329 の初回で見えた）。
+OWN_FOOTPRINT_KEYS = (KEY_LAST_RUN, KEY_LAST_SUCCESS)
+
 # どの規則に当たっても写さないキー。Render 側（Supabase）の行で、ローカルの値で上書きすると
-# パスワード・Egress のサイクル累計・スキーマの指紋（ADR-0048）が壊れる。
+# パスワード・Egress のサイクル累計・スキーマの指紋（ADR-0048）が壊れる。同期時刻と同期自身の
+# 足跡は `mark_synced` が書く。
 NEVER_SYNC_KEYS = frozenset({
     "APP_PASSWORD",
     db_egress.CYCLE_START_KEY,
     db_egress.CYCLE_BYTES_KEY,
     database._SCHEMA_FINGERPRINT_KEY,
     database.REPLICA_SYNCED_AT_KEY,
+    *OWN_FOOTPRINT_KEYS,
 })
 
 
@@ -492,8 +500,15 @@ def verify(dst_conn, plans: Sequence[TablePlan], settings: Sequence[tuple]) -> l
 
 
 def mark_synced(dst_conn, now: Optional[datetime] = None) -> str:
-    stamp = (now or datetime.now(timezone.utc)).isoformat(timespec="seconds")
-    upsert_settings(dst_conn, [(database.REPLICA_SYNCED_AT_KEY, stamp, datetime.now(timezone.utc))])
+    """全表の照合が合った後に、同期時刻と同期自身の足跡を同じ時刻で書く。
+
+    足跡の書式は batch_common と同じ（UTC の ISO・秒まで）。照合が合わなかった晩は書かないので、
+    同期が止まれば Render でも閾値を過ぎた時点で「古い」と出る。
+    """
+    at = now or datetime.now(timezone.utc)
+    stamp = at.isoformat(timespec="seconds")
+    upsert_settings(dst_conn, [(k, stamp, at)
+                               for k in (database.REPLICA_SYNCED_AT_KEY, *OWN_FOOTPRINT_KEYS)])
     return stamp
 
 

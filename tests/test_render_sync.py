@@ -108,13 +108,38 @@ class TestFootprintKeys:
         assert {"APP_PASSWORD", db_egress.CYCLE_START_KEY, db_egress.CYCLE_BYTES_KEY,
                 database._SCHEMA_FINGERPRINT_KEY, database.REPLICA_SYNCED_AT_KEY} <= rs.NEVER_SYNC_KEYS
 
-    def test_every_watched_footprint_is_sent(self):
-        """Render の「自動収集」表と鮮度は `WATCHED` の足跡を読む。写らないと Render だけ古く見える。"""
+    def test_every_watched_footprint_reaches_render(self):
+        """Render の「自動収集」表と鮮度は `WATCHED` の足跡を読む。届かないと Render だけ古く見える。
+
+        同期自身の足跡だけは写さずに `mark_synced` が書く（次のテスト）。それ以外は写す。
+        """
         import batch_freshness as bf
         for w in bf.WATCHED:
-            assert rs.is_footprint_key(w.key_run), w.key_run
-            if w.key_success:
-                assert rs.is_footprint_key(w.key_success), w.key_success
+            for key in filter(None, (w.key_run, w.key_success)):
+                assert rs.is_footprint_key(key) or key in rs.OWN_FOOTPRINT_KEYS, key
+
+    def test_own_footprint_is_written_not_copied(self):
+        """同期の足跡をローカルから写すと、Render には常に1回前の時刻が載る。
+
+        batch_common がローカルへ足跡を書くのは同期の**後**なので、写すと朝には閾値
+        （cadence＋窓）を超え、Render の朝の推奨に「未実行／古い」と出続けた（#1329 の初回）。
+        """
+        from scripts import run_render_sync as rrs
+        assert set(rs.OWN_FOOTPRINT_KEYS) == {rrs.KEY_LAST_RUN, rrs.KEY_LAST_SUCCESS}
+        for key in rs.OWN_FOOTPRINT_KEYS:
+            assert not rs.is_footprint_key(key), key
+
+    def test_mark_synced_stamps_sync_time_and_own_footprint_together(self, monkeypatch):
+        from datetime import datetime, timezone
+        written = []
+        monkeypatch.setattr(rs, "upsert_settings", lambda conn, rows: written.extend(rows))
+        at = datetime(2026, 11, 29, 10, 59, 8, tzinfo=timezone.utc)
+        stamp = rs.mark_synced(object(), now=at)
+        assert stamp == "2026-11-29T10:59:08+00:00"   # batch_common.utc_now_iso と同じ書式
+        assert {k: v for k, v, _ in written} == {
+            database.REPLICA_SYNCED_AT_KEY: stamp,
+            **{k: stamp for k in rs.OWN_FOOTPRINT_KEYS},
+        }
 
     def test_producer_and_generation_keys_are_sent(self):
         import tuning_cycle
