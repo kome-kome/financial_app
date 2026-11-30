@@ -2014,9 +2014,9 @@ M-2/M-6 は「1 社×1 月末」の断面を 1 行として学習し、各社の
 
 ### 17.5 運用と判定
 
-- **実行**: 日中キューの `model:macro_transformer`（`scripts/refresh_producer.py`）を人が積んだときだけ回る。暦は無い（`HEAVY_AUTOMATION`・`PRODUCER_COVERAGE` は exempt）。jax を使うので `deps_smoke` を先に回す。Smart App Control が jaxlib の部品を止める日は、データを読む前に止まる（docs/GOTCHAS.md）
+- **実行**: 日中キューの `model:macro_transformer`（`scripts/refresh_producer.py`）を人が積んだときだけ回る。暦は無い（`HEAVY_AUTOMATION`・`PRODUCER_COVERAGE` は exempt）。Windows では Smart App Control が jaxlib の部品を止め続けたので、WSL2 の venv で回し、jax が読めるかを先に WSL 側で確かめる（`deps_smoke_wsl`・ADR-0080・docs/GOTCHAS.md）
 - **保存**: `macro_transformer_scores`（`macro_enet_scores` と同型）へ全置換。読むのは分析画面の保存済み一覧だけで、予測の写し（`prediction_snapshots`）には入れない
-- **判定**: 事前登録の計測（`measure:m7-transformer`・`scripts/measure_transformer.py`）が、M-6・M-2（スキーマ既定）との rank-IC の対比較（`run_comparison` の `significance_matrix`）と、系列なしとの差を出し、§4 の規則で「昇格を検討／比較用で据え置き／退役（`hidden=True`・ADR-0044）」を機械的に決める。計測までは実データで M-7 を回さない
+- **判定**: 事前登録の計測（`measure:m7-transformer`・`scripts/measure_transformer.py`）が、M-6・M-2（スキーマ既定）との rank-IC の対比較（`run_comparison` の `significance_matrix`）と、系列なしとの差を出し、§4 の規則で「昇格を検討／比較用で据え置き／退役（`hidden=True`・ADR-0044）」を機械的に決める。**2026-11-30 の計測で比較用のまま据え置き**: rank-IC の差は M-6 − M-7 = +0.021（p=0.167）・M-2 − M-7 = −0.023（p=0.367）でどちらも有意でなく（α = 0.0167）、系列なしとの差も −0.006（p=0.646）で値動きの系列は上乗せしなかった（20 期・値の全体は [`prereg/m7-transformer.md`](prereg/m7-transformer.md) の追記節・#1316）
 - 規模の中立化（M-6 の `_SIZE_NEUTRAL`）はしない（M-6 で測って採ったもので、M-7 では測っていない）。探索空間も持たない
 
 ### 17.6 参考文献
