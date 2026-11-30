@@ -285,7 +285,8 @@ producer は共有 `macro_beta`（`read_producer_scores` は `macro_snapshots.ge
 - **失敗を隠さない**: `walk_forward_cv_monthly` は fit_predict の例外を握るので、`seq_transformer.raise_fold_errors` で CV の後に送出し、fold 数を `_expected_folds` と照合する（違えば RuntimeError）
 - **保存**: `macro_transformer_scores` へ全置換（`_persist_producer`・`tuning_dry_run` 中は no-op）。`produced_output`／`read_producer_scores` は M-6 と同形。`objective_only` なら OOF の後に早期 return（モデル比較・計測）。表示は M-6 と同じ相対 μ̂（`mu_rel`）で、λ・横軸・R3 ゲート・件数は表示だけのパラメータ
 - **しないこと**: 規模の中立化（M-6 で測って採ったもので M-7 では未測定）・探索空間（`tuning_search_space` 無し）・`prediction_snapshots` への写し（`NOT_SNAPSHOT_PRODUCERS`）・`MU_SOURCE_OPTIONS`
-- **自動実行**: 暦は無い（`HEAVY_AUTOMATION`・`PRODUCER_COVERAGE` は exempt）。日中キューの `model:macro_transformer`（`scripts/refresh_producer.py`）を人が積んだときだけ回る。事前登録の計測（#1316）までは実データで回さない
+- **自動実行**: 暦は無い（`HEAVY_AUTOMATION`・`PRODUCER_COVERAGE` は exempt）。日中キューの `model:macro_transformer`（`scripts/refresh_producer.py`）を人が積んだときだけ回る（WSL2・ADR-0080）。事前登録の計測（#1316・2026-11-30）の判定は「比較用で据え置き」
+- **所要（実測・2026-11-30・WSL2）**: M-7 の OOF 1 回は 14.9〜16.8 分（`measure:m7-transformer` の種 43・44）。画面のモデル比較は M-7 の分だけ約 15〜17 分伸びる見込み（画面では未計測）。`model:macro_transformer` の所要は初回の実走で `run_daytime.JOBS` の `measured_min` へ入れる
 
 依存先: `plugins/seq_transformer.py`, `plugins/weekly_sequences.py`, `plugins/macro_snapshots.py`, `plugins/macro_enet.py`（パネルの既定）, `plugins/macro_risk_return.py`（R3）
 

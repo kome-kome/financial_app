@@ -1115,9 +1115,10 @@ JOBS: dict[str, Job] = {
         why="M-7 を M-6・M-2（スキーマ既定）と同じパネル・同じ fold で比べ（run_comparison の significance_matrix・"
             "3 組 Bonferroni）、系列なしの M-7 との差で値動きの系列の上乗せを測る（#1316）。凍結値が合わなければ exit 2、"
             "モデルの失敗や期数・行数の食い違いは exit 3（判定しない）。結果は scripts/.cache/m7_transformer.json。",
-        # 見積り（未実測）: M-2 約 7 分＋M-6 約 4 分＋M-7（35〜100 分）＋パネルの作り直し＋系列なし（数分）＋
-        # 種 2 つの M-7（70〜200 分）。上側で約 320 分なので 2 件目は付かない。**次の実走で差し替える。**
-        measured_min=330.0,
+        # 実測 55.3 分（2026-11-30・WSL2・`END m7_transformer: exit=0 (55.3分)`）。内訳は比較 21.4 分・
+        # 系列なし 1.9 分・種 43 の M-7 14.9 分・種 44 の M-7 16.8 分（m7_transformer.json の timings）。
+        # 見積りは 330 分だった（M-7 1 回を 35〜100 分と置いていた）。
+        measured_min=55.3,
         parallel_sensitive=True,   # 他の計測と同じ理由（数値の揺れが判定そのものを変える）
         needs_deps_smoke=True,     # jax を使う
         runner=bc.RUNNER_WSL,      # model:macro_transformer と同じ理由（#1316・ADR-0080）

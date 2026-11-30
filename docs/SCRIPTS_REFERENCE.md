@@ -337,7 +337,7 @@ M-4 の**基底構成**（M-1+M-2 vs M-1+M-2+M-6）の OOF 横並び実測（#39
 
 ## `scripts/measure_transformer.py`
 
-事前登録 `docs/prereg/m7-transformer.md` の計測（#1316）。M-7 を M-6・M-2（スキーマ既定）と比べ、値動きの系列の上乗せを測る。日中枠 `measure:m7-transformer`（単独で積む・WSL2 で起動し `deps_smoke_wsl` つき・ADR-0080）。結果は `scripts/.cache/m7_transformer.json`。
+事前登録 `docs/prereg/m7-transformer.md` の計測（#1316）。M-7 を M-6・M-2（スキーマ既定）と比べ、値動きの系列の上乗せを測る。日中枠 `measure:m7-transformer`（単独で積む・WSL2 で起動し `deps_smoke_wsl` つき・ADR-0080）。結果は `scripts/.cache/m7_transformer.json`。2026-11-30 の実走（55.3 分）の判定は keep_as_comparison（据え置き）で、数値は事前登録の追記節「結果」にある。WSL から走ると出力の `head_sha` は未コミットの変更が無くても `+dirty` になる（WSL の git は Git for Windows のシステム設定の `core.autocrlf=true` を読まず、改行の違いを変更と数える）。
 
 - 主審は `model_comparison.run_comparison(only_models=[macro_gbdt, macro_enet, macro_transformer])` の `significance_matrix` を**そのまま読む**（3 組の Bonferroni・再計算しない＝ADR-0041）。対照は系列なしの M-7（`use_sequence=False`）との rank-IC の差（`paired_ic_significance`・α 0.05）。参考は上位10社超過の差（検定しない）・各モデルの要約・種 43／44 の M-7 の rank-IC
 - 比較の外の採点（系列なし・別の種）は `model_comparison.score_once`（比較の行と同じ objective_only・dry_run・display_scoring）で行い、1 つの `shared_snapshot_cache` で共有する（`run_comparison` は自分のキャッシュを持つので、パネルは合わせて 2 回作る）
