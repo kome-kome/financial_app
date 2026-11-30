@@ -94,6 +94,26 @@ class TestWslEnv:
         bc.wsl_env(env)
         assert env == self.BASE
 
+    def test_git_in_wsl_counts_line_endings_like_windows(self):
+        """作業ツリーは Git for Windows が CRLF で書く。WSL の git が `core.autocrlf` を知らないと全ファイルを
+        変更と数え、`code_version` が常に `+dirty` になる（#1343）。設定は環境変数で渡し、`WSLENV` に載せる。"""
+        out = bc.wsl_env(self.BASE)
+        assert (out["GIT_CONFIG_COUNT"], out["GIT_CONFIG_KEY_0"], out["GIT_CONFIG_VALUE_0"]) == \
+            ("1", "core.autocrlf", "true")
+        assert {"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"} <= self._names(out)
+        assert {f"{k}/u" for k in ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0")} <= \
+            set(out["WSLENV"].split(":"))
+
+    def test_existing_git_config_is_kept_and_extended(self):
+        """人が既に `GIT_CONFIG_COUNT` で渡している設定は消さず、その番号の後ろへ続ける。"""
+        env = dict(self.BASE, GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="safe.directory",
+                   GIT_CONFIG_VALUE_0="*")
+        out = bc.wsl_env(env)
+        assert out["GIT_CONFIG_COUNT"] == "2"
+        assert (out["GIT_CONFIG_KEY_0"], out["GIT_CONFIG_VALUE_0"]) == ("safe.directory", "*")
+        assert (out["GIT_CONFIG_KEY_1"], out["GIT_CONFIG_VALUE_1"]) == ("core.autocrlf", "true")
+        assert {"GIT_CONFIG_KEY_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1"} <= self._names(out)
+
 
 class TestTerminateWsl:
     def test_terminates_the_whole_distribution(self):

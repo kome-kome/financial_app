@@ -337,7 +337,7 @@ M-4 の**基底構成**（M-1+M-2 vs M-1+M-2+M-6）の OOF 横並び実測（#39
 
 ## `scripts/measure_transformer.py`
 
-事前登録 `docs/prereg/m7-transformer.md` の計測（#1316）。M-7 を M-6・M-2（スキーマ既定）と比べ、値動きの系列の上乗せを測る。日中枠 `measure:m7-transformer`（単独で積む・WSL2 で起動し `deps_smoke_wsl` つき・ADR-0080）。結果は `scripts/.cache/m7_transformer.json`。2026-11-30 の実走（55.3 分）の判定は keep_as_comparison（据え置き）で、数値は事前登録の追記節「結果」にある。WSL から走ると出力の `head_sha` は未コミットの変更が無くても `+dirty` になる（WSL の git は Git for Windows のシステム設定の `core.autocrlf=true` を読まず、改行の違いを変更と数える）。
+事前登録 `docs/prereg/m7-transformer.md` の計測（#1316）。M-7 を M-6・M-2（スキーマ既定）と比べ、値動きの系列の上乗せを測る。日中枠 `measure:m7-transformer`（単独で積む・WSL2 で起動し `deps_smoke_wsl` つき・ADR-0080）。結果は `scripts/.cache/m7_transformer.json`。2026-11-30 の実走（55.3 分）の判定は keep_as_comparison（据え置き）で、数値は事前登録の追記節「結果」にある。この回の出力の `head_sha` は未コミットの変更が無いのに `+dirty` だった（WSL の git が Git for Windows のシステム設定の `core.autocrlf=true` を読まず、改行の違いを変更と数えた。#1343 で `wsl_env()` が設定を渡すように直した）。
 
 - 主審は `model_comparison.run_comparison(only_models=[macro_gbdt, macro_enet, macro_transformer])` の `significance_matrix` を**そのまま読む**（3 組の Bonferroni・再計算しない＝ADR-0041）。対照は系列なしの M-7（`use_sequence=False`）との rank-IC の差（`paired_ic_significance`・α 0.05）。参考は上位10社超過の差（検定しない）・各モデルの要約・種 43／44 の M-7 の rank-IC
 - 比較の外の採点（系列なし・別の種）は `model_comparison.score_once`（比較の行と同じ objective_only・dry_run・display_scoring）で行い、1 つの `shared_snapshot_cache` で共有する（`run_comparison` は自分のキャッシュを持つので、パネルは合わせて 2 回作る）
@@ -562,7 +562,7 @@ watchdog をタスクスケジューラへ登録する（毎日 JST 20:00・上�
 - **絶対時刻の締切 `Step.deadline_at`**（#1114）: 「前のステップが早く終わった残り」を使うステップのためのもの（分数の予算は残りの長さを表せない）。`budget_min` と併せれば早い方で切り、子へ渡す締切も同じ。**始まる時点で残りが `DEADLINE_MIN_START_MIN`(5分) 未満なら走らせずに 0 を返す**（`SKIP` 行を残す。残りを使うステップは「残りが無ければやらない」が正常で、起動して即打ち切ると失敗として起票されるため）。`window_problem()` は締切だけのステップを Σ予算に数えないので、**締切を窓の終わりより後へ置かないのは呼び出し側の責任**（日中枠は `tests/test_run_daytime.py::TestTuningCycleStep` が照合）
 
 - **WSL2 で起動するステップ `Step.runner="wsl"`**（#1316・[ADR-0080](adr/0080-jax-jobs-run-in-wsl2-while-smart-app-control-stays-on.md)）: Smart App Control が Windows の jaxlib を止め続けたので、jax を使う仕事は WSL2（`WSL_DISTRO`）の venv（`$HOME/WSL_VENV`）で回す。`argv` は `wsl_argv()` が組む（リポジトリ直下を cwd にし、`sh -c 'exec "$HOME/.../python" "$@"'` で引数をそのまま渡す＝**Linux のユーザー名をリポジトリへ書かない**）
-  - **子の環境変数は `wsl_env()`**: `TZ=Asia/Tokyo` を足し、`FINAPP_*`・`PYTHONUNBUFFERED`・`PYTHONIOENCODING`・`TZ` を `WSLENV` に並べる。**`WSLENV` に無い変数は Linux 側へ届かない**（締切が届かないと子が畳めない）。締切を決めた後に組む
+  - **子の環境変数は `wsl_env()`**: `TZ=Asia/Tokyo` と git の設定 `WSL_GIT_CONFIG`（`core.autocrlf=true` を `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` で・既存の番号の後ろへ続ける）を足し、`FINAPP_*`・`GIT_CONFIG_*`・`PYTHONUNBUFFERED`・`PYTHONIOENCODING`・`TZ` を `WSLENV` に並べる。**`WSLENV` に無い変数は Linux 側へ届かない**（締切が届かないと子が畳めない）。締切を決めた後に組む。git の設定が無いと、WSL の git は CRLF の作業ツリーを全ファイル変更と数え、`code_version` が常に `+dirty` になる（#1343）
   - **打ち切りは `kill_tree` の後に `terminate_wsl()`**（`wsl --terminate`）。`wsl.exe` を落としても Linux 側の計算は残りうる。Linux 側の全プロセス（人が開いた WSL の画面を含む）を止める
   - heartbeat のメモリは WSL のステップでは出さない（Windows 側のツリーには中継しか見えず、黙って誤る）
   - 純関数と Runner の経路は `tests/test_batch_common_wsl.py`（`wsl.exe` は差し替え）。本物の WSL での確認手順は GOTCHAS.md「ローカルバッチの実行環境」
