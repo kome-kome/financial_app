@@ -90,9 +90,15 @@ WSL_ARG0 = "finapp"
 WSL_PINS = "requirements-inference.txt"
 # Linux の既定の時刻帯は UTC。08:00 JST は前日の 23:00 UTC なので、「今日」を使うコードが期を取り違えうる。
 WSL_TZ = "Asia/Tokyo"
+# WSL の中の git へ渡す設定（`GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n`・#1343）。
+# 作業ツリーは Git for Windows が CRLF で書いていて、`core.autocrlf=true` は Windows のシステム設定
+# （`C:/Program Files/Git/etc/gitconfig`）にしか無い。WSL の git はそれを読まないので、改行の違いだけで
+# 全ファイルを変更と数え、`nightly_scores._code_version` が未コミットの変更が無くても `+dirty` を返していた
+# （2026-11-30 実測: WSL 528 件・`-c core.autocrlf=true` で 0 件・Windows 0 件）。
+WSL_GIT_CONFIG = (("core.autocrlf", "true"),)
 # Linux 側へ渡す環境変数（`WSLENV`）。締切（`ENV_DEADLINE`）が届かないと子が自分で畳めない（ADR-0054）。
-# `FINAPP_DB_TARGET` / `FINAPP_JOB` も `FINAPP_` で拾う。
-WSL_PASS_PREFIXES = ("FINAPP_",)
+# `FINAPP_DB_TARGET` / `FINAPP_JOB` も `FINAPP_` で拾う。`GIT_CONFIG_` は上の git の設定。
+WSL_PASS_PREFIXES = ("FINAPP_", "GIT_CONFIG_")
 WSL_PASS_NAMES = ("PYTHONUNBUFFERED", "PYTHONIOENCODING", "TZ")
 
 
@@ -118,13 +124,19 @@ def wsl_argv(args: Sequence[str], root: Path = ROOT) -> tuple[str, ...]:
 
 
 def wsl_env(env: dict) -> dict:
-    """WSL のステップへ渡す環境変数（純関数）。`TZ` を足し、Linux 側へ渡す名前を `WSLENV` に並べる。
+    """WSL のステップへ渡す環境変数（純関数）。`TZ` と git の設定を足し、Linux 側へ渡す名前を `WSLENV` に並べる。
 
     `WSLENV` に無い変数は Linux 側へ届かない。`/u` は「Windows から WSL を起動するときだけ渡す」の印。
-    既に `WSLENV` にある名前は重ねない（人が足した設定を消さない）。
+    既に `WSLENV` にある名前は重ねない（人が足した設定を消さない）。git の設定も、既に `GIT_CONFIG_COUNT`
+    があればその番号の後ろへ続けて足す（人の設定を消さない・同じキーは後ろが勝つ）。
     """
     out = dict(env)
     out["TZ"] = WSL_TZ
+    n = int(out.get("GIT_CONFIG_COUNT") or 0)
+    for i, (key, value) in enumerate(WSL_GIT_CONFIG, start=n):
+        out[f"GIT_CONFIG_KEY_{i}"] = key
+        out[f"GIT_CONFIG_VALUE_{i}"] = value
+    out["GIT_CONFIG_COUNT"] = str(n + len(WSL_GIT_CONFIG))
     names = sorted(k for k in out if k.startswith(WSL_PASS_PREFIXES) or k in WSL_PASS_NAMES)
     existing = [x for x in out.get("WSLENV", "").split(":") if x]
     have = {x.split("/")[0] for x in existing}
