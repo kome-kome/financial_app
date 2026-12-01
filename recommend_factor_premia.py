@@ -180,7 +180,10 @@ def average_premia(betas_by_factor: dict[str, list[float]], factor_names: list[s
     （`plugins/model_candidates.py` の Fama-MacBeth 予測ヘッド・Issue #372）からも
     同じ第2段階を共有できる（HAC 補正ロジックの二重化を避ける）。
     """
-    import statsmodels.api as sm
+    # 回帰の部品だけを読む。総合入口 `statsmodels.api` は使わない時系列（tsa）の拡張部品まで
+    # 連鎖で読み、2026-12-01 の月次はその1つが Smart App Control に遮断されて落ちた（#1348）。
+    # `statsmodels.api.OLS` はこのクラスの再公開なので計算は同じ。許可表は tests/test_statsmodels_imports.py
+    from statsmodels.regression.linear_model import OLS
 
     if n_periods == 0:
         raise ValueError("average_premia: 有効な期間が1つもありません")
@@ -192,7 +195,7 @@ def average_premia(betas_by_factor: dict[str, list[float]], factor_names: list[s
     for f in factor_names:
         series = np.asarray(betas_by_factor[f], dtype=float)
         if len(series) > 1:
-            hac = sm.OLS(series, np.ones(len(series))).fit(
+            hac = OLS(series, np.ones(len(series))).fit(
                 cov_type="HAC", cov_kwds={"maxlags": min(maxlags, len(series) - 1)})
             mean_b[f] = float(hac.params[0])
             newey_west_se[f] = float(hac.bse[0])
