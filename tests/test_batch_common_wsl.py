@@ -114,6 +114,19 @@ class TestWslEnv:
         assert (out["GIT_CONFIG_KEY_1"], out["GIT_CONFIG_VALUE_1"]) == ("core.autocrlf", "true")
         assert {"GIT_CONFIG_KEY_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1"} <= self._names(out)
 
+    def test_pytensor_compiles_no_c_in_wsl(self):
+        """WSL の Python には共有の libpython が無く、PyTensor の C 拡張はリンクで落ちる（#1352）。
+        `cxx` を空にして Windows（g++ 無し）と同じ条件で回す。`WSLENV` に載らないと Linux 側へ届かない。"""
+        out = bc.wsl_env(self.BASE)
+        assert out["PYTENSOR_FLAGS"] == "cxx="
+        assert "PYTENSOR_FLAGS/u" in out["WSLENV"].split(":")
+
+    def test_existing_pytensor_flags_are_kept(self):
+        """人が渡した値は消さない（その値で compile が通るかは deps_smoke が確かめる）。"""
+        out = bc.wsl_env(dict(self.BASE, PYTENSOR_FLAGS="cxx=,floatX=float64"))
+        assert out["PYTENSOR_FLAGS"] == "cxx=,floatX=float64"
+        assert "PYTENSOR_FLAGS" in self._names(out)
+
 
 class TestTerminateWsl:
     def test_terminates_the_whole_distribution(self):
@@ -184,9 +197,11 @@ class TestRunnerWithWslSteps:
     def test_native_steps_get_no_wsl_variables(self, tmp_path, monkeypatch):
         monkeypatch.delenv("WSLENV", raising=False)
         monkeypatch.delenv("TZ", raising=False)
+        monkeypatch.delenv("PYTENSOR_FLAGS", raising=False)
         step = bc.Step("x", ("py", "-m", "x"), why="test", budget_min=30)
         _, seen, _, _ = _run(tmp_path, monkeypatch, step, _Proc())
         assert "WSLENV" not in seen["env"] and "TZ" not in seen["env"]
+        assert "PYTENSOR_FLAGS" not in seen["env"]      # Windows の venv の運用は変えない（#1352）
 
     def test_timeout_terminates_the_linux_side_too(self, tmp_path, monkeypatch):
         """`wsl.exe` を落としても Linux 側の計算は残りうる。残ると翌日の仕事と並走する。"""

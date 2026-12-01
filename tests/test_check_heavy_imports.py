@@ -99,10 +99,15 @@ class TestMain:
             calls.append("jax.devices")
             return "ok", "devices=['cpu:0']"
 
+        def warm_pytensor():
+            calls.append("pytensor.function")
+            return "ok", "cxx=''"
+
         monkeypatch.setattr(jax_import_guard, "install", lambda: None)
         monkeypatch.setattr(jax_import_guard, "substituted", lambda: ())
         monkeypatch.setattr(chi, "probe", probe)
         monkeypatch.setattr(chi, "warm_jax", warm_jax)
+        monkeypatch.setattr(chi, "warm_pytensor", warm_pytensor)
         return calls
 
     def test_base_probes_only_the_base_and_skips_jax_devices(self, probed, capsys):
@@ -112,7 +117,28 @@ class TestMain:
 
     def test_no_argument_checks_everything(self, probed):
         assert chi.main() == 0
-        assert probed == [name for name, _ in chi.PROFILES["inference"]] + ["jax.devices"]
+        assert probed == [name for name, _ in chi.PROFILES["inference"]] + ["jax.devices", "pytensor.function"]
+
+    def test_base_does_not_compile_pytensor(self, probed):
+        assert chi.main(["--profile", "base"]) == 0
+        assert "pytensor.function" not in probed
+
+    def test_a_pytensor_compile_failure_fails_and_points_to_the_flag(self, probed, monkeypatch, capsys):
+        """#1352 の再現: import は全部通るのに、compile の段（lazylinker のリンク）で落ちる。"""
+        monkeypatch.setattr(chi, "warm_pytensor",
+                            lambda: ("error", "cxx='/usr/bin/g++' CompileError: ld returned 1 exit status"))
+        assert chi.main([]) == 1
+        out = capsys.readouterr().out
+        assert "pytensor.function: cxx='/usr/bin/g++' CompileError" in out
+        assert "PYTENSOR_FLAGS=cxx=" in out
+        assert "Smart App Control" not in out     # 型の違う案内を出さない（SAC の話ではない）
+
+    def test_an_import_failure_still_gets_the_sac_advice(self, probed, monkeypatch, capsys):
+        monkeypatch.setattr(chi, "probe",
+                            lambda name: ("error", "ImportError: blocked") if name == "jax" else ("ok", "1.0"))
+        assert chi.main([]) == 1
+        out = capsys.readouterr().out
+        assert "Smart App Control" in out and "PYTENSOR_FLAGS" not in out
 
     def test_base_ignores_a_blocked_jax(self, monkeypatch, probed):
         """#789 の再現: jax が遮断されていても base は通る（使わない部品で落ちない）。"""
@@ -125,6 +151,71 @@ class TestMain:
     def test_unknown_profile_is_rejected(self, probed):
         with pytest.raises(SystemExit):
             chi.main(["--profile", "everything"])
+
+
+# ── PyTensor は compile まで踏み込む（#1352）──────────────────────────────────────
+#
+# C のコンパイル（lazylinker）は import では起きず、関数を compile して初めて起きる。CI は pytensor を入れない
+# ので偽のモジュールで縛る（実物の確認は WSL で `check_heavy_imports` を回す・docs/GOTCHAS.md）。
+
+class _Sym:
+    """`2.0 * x` と `.sum()` を受けるだけの記号。"""
+
+    def __rmul__(self, other):
+        return self
+
+    def sum(self):
+        return self
+
+
+class CompileError(Exception):
+    """pytensor.link.c.exceptions.CompileError の代役（ImportError ではない＝make_vm が握らない）。"""
+
+
+def _fake_pytensor(monkeypatch, cxx, function):
+    calls = []
+    pkg = types.ModuleType("pytensor")
+    pkg.config = types.SimpleNamespace(cxx=cxx)
+
+    def _function(inputs, outputs, mode=None):
+        calls.append(mode)
+        return function(inputs, outputs)
+
+    pkg.function = _function
+    tensor = types.ModuleType("pytensor.tensor")
+    tensor.dvector = lambda name: _Sym()
+    pkg.tensor = tensor
+    monkeypatch.setitem(sys.modules, "pytensor", pkg)
+    monkeypatch.setitem(sys.modules, "pytensor.tensor", tensor)
+    return calls
+
+
+class TestWarmPytensor:
+    def test_compiles_in_the_mode_pymc_uses_for_the_initial_point(self, monkeypatch):
+        calls = _fake_pytensor(monkeypatch, "", lambda i, o: (lambda v: 6.0))
+        assert chi.warm_pytensor() == ("ok", "cxx=''")
+        assert calls == ["FAST_COMPILE"]
+
+    def test_a_compile_error_is_a_failure_naming_the_compiler(self, monkeypatch):
+        def boom(i, o):
+            raise CompileError("Compilation failed (return status=1):\n/usr/bin/g++ -shared " + "-m" * 500 +
+                               "\n/usr/bin/ld: libpython3.13.a(obmalloc.o): relocation R_X86_64_TPOFF32"
+                               "\n/usr/bin/ld: failed to set dynamic section sizes: bad value"
+                               "\ncollect2: error: ld returned 1 exit status\n")
+        _fake_pytensor(monkeypatch, "/usr/bin/g++", boom)
+        state, detail = chi.warm_pytensor()
+        assert state == "error"
+        assert detail.startswith("cxx='/usr/bin/g++' CompileError:")
+        # 原因は末尾の ld の行に出る。g++ の長い1行に押し出されず、ログの1行に収まる。
+        assert "R_X86_64_TPOFF32" in detail and "bad value" in detail and "\n" not in detail
+
+    def test_a_wrong_value_is_a_failure(self, monkeypatch):
+        _fake_pytensor(monkeypatch, "", lambda i, o: (lambda v: 0.0))
+        assert chi.warm_pytensor()[0] == "error"
+
+    def test_missing_pytensor_is_not_checked(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "pytensor", None)
+        assert chi.warm_pytensor() is None
 
 
 # ── 版の照合（`--pins`・#1324）────────────────────────────────────────────────
@@ -201,6 +292,7 @@ class TestMainWithPins:
         monkeypatch.setattr(jax_import_guard, "substituted", lambda: ())
         monkeypatch.setattr(chi, "probe", lambda name: ("ok", "1.0"))
         monkeypatch.setattr(chi, "warm_jax", lambda: ("ok", "devices=['cpu:0']"))
+        monkeypatch.setattr(chi, "warm_pytensor", lambda: ("ok", "cxx=''"))
 
     def test_a_drifted_version_fails_even_when_every_import_works(self, quiet, monkeypatch, tmp_path, capsys):
         req = _write(tmp_path / "r.txt", "numpy==2.4.5\njax==0.10.2\n")

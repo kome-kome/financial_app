@@ -130,8 +130,9 @@ def steps_for(python: str, force: bool = False) -> tuple[Step, ...]:
     steps: list[Step] = [
         Step("deps_smoke",
              bc.wsl_argv(("-m", "scripts.check_heavy_imports", "--pins", bc.WSL_PINS)),
-             why="WSL2 の venv で重い依存（pymc / jax / numpyro 等）が import できるかと、版が固定値どおりかを"
-                 "確かめる（#1316・#1324）。WSL・Ubuntu・venv のどれかが無い、版がずれている・壊れていれば、"
+             why="WSL2 の venv で重い依存（pymc / jax / numpyro 等）が import できるか（PyTensor は compile まで・"
+                 "#1352）と、版が固定値どおりかを確かめる（#1316・#1324）。WSL・Ubuntu・venv のどれかが無い、"
+                 "版がずれている・壊れていれば、"
                  "900分の予算を待たずにここで落ちる。2026-09-01 の月次は Windows で SAC が未評価の jaxlib DLL を"
                  "弾いて `macro_beta` が exit=1 で落ち、1か月ぶんの `macro_beta_loadings` が固着した",
              runner=bc.RUNNER_WSL),

@@ -46,8 +46,8 @@ numpyro・pymc を一切 import しない——使わない部品の遮断で失
 
 - `base`: 基盤（numpy / scipy / pandas / sklearn / statsmodels）と、M-1・月次本体が読む子モジュール
   （下の「子モジュールまで読む」）。M-1 と月次本体
-- `inference`（既定）: base ＋ pymc / pytensor / arviz / jax / numpyro ＋ `jax.devices()`。
-  `macro_beta_inference` を回すバッチ（月次 beta・日中枠の beta / bench）
+- `inference`（既定）: base ＋ pymc / pytensor / arviz / jax / numpyro ＋ `jax.devices()` ＋
+  PyTensor の小さな関数の compile（下の #1352）。`macro_beta_inference` を回すバッチ（月次 beta・日中枠の beta / bench）
 
 既定を厳しい側に置くのは、指定を忘れたバッチが確認を失わないため。`_sparse` 自体は
 `jax_import_guard` がスタブで代替する（`[warn ]` 行で残す）。
@@ -62,6 +62,15 @@ scipy・sklearn・statsmodels の最上位は拡張部品（`.pyd`）をほと�
 通らない子モジュールを base に入れないのは #789 と同じ理由——使わない部品の遮断で失敗扱いにしない。
 
 なお、読めていた部品の判定が反転する型（#782・#1348）はこれでは防げない（確認の後でも反転する）。
+
+## PyTensor は compile まで踏み込む（#1352）
+
+2026-12-02 01:00 の月次 macro_beta（WSL2 で初めての本番）は、この確認が exit 0 の直後に 1.1 分で落ちた。
+pymc が初期点を compile したとき、PyTensor が C 拡張（lazylinker）をビルドし、WSL の Python に共有の
+libpython が無いためにリンクで失敗した。**C のコンパイルは import では起きない**（関数を compile して
+初めて起きる）ので、`inference` は `jax.devices()` と同じく `pytensor.function` まで踏み込む。行には
+`cxx` の値を出す（`''` なら C 無し＝Windows と同じ条件）。WSL のステップへは `batch_common.wsl_env` が
+`PYTENSOR_FLAGS=cxx=` を渡す。
 
 ## 未導入と import 失敗を区別する
 
@@ -188,6 +197,35 @@ def warm_jax() -> tuple[str, str] | None:
         return "error", f"{type(exc).__name__}: {str(exc)[:200]}"
 
 
+def warm_pytensor() -> tuple[str, str] | None:
+    """PyTensor の関数を1つ compile して実行する（**import だけでは C のコンパイルが起きない**・#1352）。
+
+    pymc は初期点を `FAST_COMPILE` で compile し、その中で VM が C の lazylinker を読む。`cxx` が g++ を
+    指していれば、そこで初めて C 拡張をビルドしてリンクする——2026-12-02 の月次はこの段（`ld` の失敗）で
+    落ちたが、import だけを見る deps_smoke は exit 0 だった。同じ mode で小さな関数を compile すれば、
+    落ちるならここで落ち、通るならビルドはここで消化される。pytensor が未導入なら何もしない。
+    """
+    try:
+        import pytensor
+        import pytensor.tensor as pt
+    except ModuleNotFoundError:
+        return None
+    except BaseException as exc:      # noqa: BLE001
+        return "error", f"{type(exc).__name__}: {str(exc)[:200]}"
+    where = f"cxx={pytensor.config.cxx!r}"
+    try:
+        x = pt.dvector("x")
+        fn = pytensor.function([x], (2.0 * x).sum(), mode="FAST_COMPILE")
+        got = float(fn([1.0, 2.0]))
+    except BaseException as exc:      # noqa: BLE001 — CompileError は ImportError ではない
+        # CompileError の本文は g++ の長い1行の後に ld の行が続く。原因は末尾の数行なので、それを1行に畳む。
+        lines = [ln.strip() for ln in str(exc).splitlines() if ln.strip()]
+        return "error", f"{where} {type(exc).__name__}: {' | '.join(lines[-3:])[-400:]}"
+    if got != 6.0:
+        return "error", f"{where} 2*(1+2) が {got} になった"
+    return "ok", where
+
+
 def normalize_name(name: str) -> str:
     """PEP 503 の正規化（`-`・`_`・`.` の連なりを `-` に、小文字に）。"""
     return re.sub(r"[-_.]+", "-", name).lower()
@@ -283,12 +321,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if state == "error":
             failures.append(f"{name}: {detail}")
 
-    warmed = warm_jax() if args.profile == "inference" else None
-    if warmed is not None:
+    warms = (("jax.devices", warm_jax), ("pytensor.function", warm_pytensor)) \
+        if args.profile == "inference" else ()
+    for label, warm in warms:
+        warmed = warm()
+        if warmed is None:
+            continue
         state, detail = warmed
-        print(f"[{state:5s}] {'jax.devices':{width}s} {detail}")
+        print(f"[{state:5s}] {label:{width}s} {detail}")
         if state == "error":
-            failures.append(f"jax.devices: {detail}")
+            failures.append(f"{label}: {detail}")
+    # PyTensor の compile の失敗は SAC とは別の型（#1352）。案内を取り違えないよう分けて数える。
+    pytensor_failed = any(line.startswith("pytensor.function:") for line in failures)
+    import_failed = any(not line.startswith("pytensor.function:") for line in failures)
 
     # 代替は失敗に数えないが、黙らせもしない。**判定の反転は CodeIntegrity ログ（約4時間で
     # 上書き）に残らず、このログが唯一の時系列になる**（#782）。
@@ -303,6 +348,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("重い依存を import できない。**この先のステップは同じ理由で落ちる**:")
         for line in failures:
             print(f"  - {line}")
+    if import_failed:
         print("")
         print("Windows で 'アプリケーション制御ポリシーによってこのファイルがブロックされました' "
               "と出ている場合は Smart App Control が DLL を弾いている。"
@@ -310,6 +356,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
               "既に読めていた DLL の判定が反転した場合は対話でも通らず、時間を置くと戻る"
               "ことがある（#782・docs/GOTCHAS.md）。"
               "Smart App Control は OFF にしない（不可逆）。")
+    if pytensor_failed:
+        # SAC の話とは別の型（#1352）。`cxx` が g++ を指していて C 拡張のビルド・リンクで落ちている。
+        print("")
+        print("PyTensor の compile で落ちた。WSL で `cxx='/usr/bin/g++'` なら、共有の libpython が無い"
+              "（静的な libpython3.13.a）ために C 拡張のリンクが落ちている。バッチは `batch_common.wsl_env` が "
+              "`PYTENSOR_FLAGS=cxx=` を渡す——手で回すなら同じ値を前に付ける（docs/GOTCHAS.md「ローカルバッチの"
+              "実行環境」・#1352）。")
     if pin_problems:
         # import は通っても版が違えば、計測は固定値と別の版で走る（#1324）。SAC の話とは分けて出す。
         print("")
