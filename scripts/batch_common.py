@@ -96,10 +96,17 @@ WSL_TZ = "Asia/Tokyo"
 # 全ファイルを変更と数え、`nightly_scores._code_version` が未コミットの変更が無くても `+dirty` を返していた
 # （2026-11-30 実測: WSL 528 件・`-c core.autocrlf=true` で 0 件・Windows 0 件）。
 WSL_GIT_CONFIG = (("core.autocrlf", "true"),)
+# WSL の PyTensor は C コンパイルを使わない（`cxx` を空に・#1352）。WSL の Python は `--enable-optimizations`
+# だけでビルドしてあり共有の libpython が無い。PyTensor は `sysconfig` の `LDLIBRARY` から `-lpython3.13` を
+# 付けて C 拡張（lazylinker）をリンクするので静的な `libpython3.13.a` を掴み、`ld` が `R_X86_64_TPOFF32 ...
+# can not be used when making a shared object` で落ちる（2026-12-02 の月次 macro_beta・初期点の compile で）。
+# Windows には g++ が無く、PyTensor は最初から C 無しで回っていた＝この値で WSL を Windows と同じ条件に揃える。
+# サンプリングは JAX へ変換されるので速さは変わらない（ADR-0002 の実測・#512）。人が渡した値があれば消さない。
+WSL_PYTENSOR_FLAGS = "cxx="
 # Linux 側へ渡す環境変数（`WSLENV`）。締切（`ENV_DEADLINE`）が届かないと子が自分で畳めない（ADR-0054）。
 # `FINAPP_DB_TARGET` / `FINAPP_JOB` も `FINAPP_` で拾う。`GIT_CONFIG_` は上の git の設定。
 WSL_PASS_PREFIXES = ("FINAPP_", "GIT_CONFIG_")
-WSL_PASS_NAMES = ("PYTHONUNBUFFERED", "PYTHONIOENCODING", "TZ")
+WSL_PASS_NAMES = ("PYTHONUNBUFFERED", "PYTHONIOENCODING", "TZ", "PYTENSOR_FLAGS")
 
 
 def to_wsl_path(path) -> str:
@@ -124,14 +131,17 @@ def wsl_argv(args: Sequence[str], root: Path = ROOT) -> tuple[str, ...]:
 
 
 def wsl_env(env: dict) -> dict:
-    """WSL のステップへ渡す環境変数（純関数）。`TZ` と git の設定を足し、Linux 側へ渡す名前を `WSLENV` に並べる。
+    """WSL のステップへ渡す環境変数（純関数）。`TZ`・git の設定・`PYTENSOR_FLAGS` を足し、Linux 側へ渡す名前を
+    `WSLENV` に並べる。
 
     `WSLENV` に無い変数は Linux 側へ届かない。`/u` は「Windows から WSL を起動するときだけ渡す」の印。
     既に `WSLENV` にある名前は重ねない（人が足した設定を消さない）。git の設定も、既に `GIT_CONFIG_COUNT`
-    があればその番号の後ろへ続けて足す（人の設定を消さない・同じキーは後ろが勝つ）。
+    があればその番号の後ろへ続けて足す（人の設定を消さない・同じキーは後ろが勝つ）。`PYTENSOR_FLAGS` も
+    人が渡していればそのまま（その値で C コンパイルが通るかは `deps_smoke` が確かめる・#1352）。
     """
     out = dict(env)
     out["TZ"] = WSL_TZ
+    out.setdefault("PYTENSOR_FLAGS", WSL_PYTENSOR_FLAGS)
     n = int(out.get("GIT_CONFIG_COUNT") or 0)
     for i, (key, value) in enumerate(WSL_GIT_CONFIG, start=n):
         out[f"GIT_CONFIG_KEY_{i}"] = key

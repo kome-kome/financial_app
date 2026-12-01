@@ -67,6 +67,9 @@ pip で入れた未署名の部品（jaxlib・lightgbm・psycopg2 の `.pyd`）�
   わずかに変わりうる。11 月以前（Windows）と 12 月以降（WSL）の `macro_beta_loadings` を比べるときはこの境目を考える。
   差は Windows で jax が読める日に測る（#1323 で続ける）
 - メモリ: Windows でのピークは 570MB（2026-11-02 の月次・プロセスのツリー）で、WSL の上限 `memory=5GB` に収まる。
-  WSL 側には g++ があり pytensor はそれを使う（2026-11-30 確認）
+  WSL 側には g++ があるが、**pytensor の C コンパイルは使わない**（`batch_common.wsl_env` が `PYTENSOR_FLAGS=cxx=` を
+  渡す＝Windows と同じ C 無しの条件）。11/30 の「pytensor は g++ を使う」は `pytensor.config.cxx` を見ただけで compile は
+  通っておらず、12/2 の月次は C 拡張のリンクで落ちた（WSL の Python に共有の libpython が無い・#1352・
+  GOTCHAS.md「ローカルバッチの実行環境」）
 - 戻し方: `run_monthly_beta.steps_for` と `run_daytime.JOBS` の `runner` を `RUNNER_NATIVE` へ戻す（argv は `bc.python_args` が
   起動の仕方によらず同じ形で取り出せる）
