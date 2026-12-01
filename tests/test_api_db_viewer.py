@@ -6,6 +6,7 @@
 """
 import os
 import sys
+from datetime import date, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,6 +15,8 @@ os.environ.setdefault("APP_SECRET_KEY", "test-secret-key")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import api  # noqa: E402
+import database  # noqa: E402
+from routers import market  # noqa: E402
 from routers.market import _csv_safe  # noqa: E402
 
 client = TestClient(api.app)
@@ -239,3 +242,141 @@ class TestExportCsv:
         db.commit()
         body = client.get("/api/export/csv?year=2024").text
         assert "222.0" in body and "111.0" not in body
+
+
+# ── 登録表と表示漏れ（2026-12-01 の監査）─────────────────────────────────────
+# 手書きの許可リストが表の追加に追従せず、ORM の 28 表のうち 6 表しか画面に出ていなかった。
+# 表を足しても失敗として現れないので、ORM の全表と登録表をここで照合する。
+
+class TestViewerRegistry:
+    def test_every_orm_table_is_shown_or_excluded(self):
+        orm = set(database.Base.metadata.tables)
+        shown = set(market._DB_VIEWER_TABLES)
+        excluded = set(market._DB_VIEWER_EXCLUDED)
+        assert not shown & excluded, f"表示と除外の両方に載っている: {sorted(shown & excluded)}"
+        missing = orm - shown - excluded
+        assert not missing, (
+            f"DB ビューアの登録表に無い ORM の表: {sorted(missing)}。routers/market.py の "
+            "_DB_VIEWER_GROUPS（画面に出す）か _DB_VIEWER_EXCLUDED（`exempt:` 理由付きで出さない）へ1行足す"
+        )
+        assert not (shown | excluded) - orm, f"ORM に無い表が登録されている: {sorted((shown | excluded) - orm)}"
+
+    def test_exclusions_state_a_reason(self):
+        for name, reason in market._DB_VIEWER_EXCLUDED.items():
+            assert reason.startswith("exempt:"), name
+            assert reason[len("exempt:"):].strip(), f"{name}: 除外の理由が空"
+
+    def test_registry_keys_are_the_table_names(self):
+        for name, model in market._DB_VIEWER_TABLES.items():
+            assert model.__tablename__ == name
+
+    def test_views_are_not_shown(self):
+        # VIEW は出さない（2026-12-01 のユーザー決定・統計タブの全列集計を毎回 VIEW で計算させない）
+        assert not set(market._DB_VIEWER_TABLES) & set(database.ViewBase.metadata.tables)
+
+
+class TestExcludedTablesAreNotServed:
+    @pytest.mark.parametrize("path", ["schema", "preview", "stats", "export"])
+    @pytest.mark.parametrize("table", sorted(market._DB_VIEWER_EXCLUDED))
+    def test_returns_404(self, table, path):
+        assert client.get(f"/api/db/{path}/{table}").status_code == 404
+
+    def test_not_listed(self):
+        names = {t["name"] for t in client.get("/api/db/tables").json()["tables"]}
+        assert not names & set(market._DB_VIEWER_EXCLUDED)
+
+
+class TestTablesListing:
+    def _by_name(self):
+        return {t["name"]: t for t in client.get("/api/db/tables").json()["tables"]}
+
+    def test_every_registered_table_is_listed_with_its_group(self):
+        tables = client.get("/api/db/tables").json()["tables"]
+        assert [t["name"] for t in tables] == list(market._DB_VIEWER_TABLES)
+        for t in tables:
+            assert t["group"] == market._DB_VIEWER_GROUP_OF[t["name"]]
+
+    def test_price_table_freshness_is_latest_trade_date(self, db, make_company, make_price):
+        db.add(make_company())
+        db.add(make_price(trade_date="2023-01-04"))
+        db.add(make_price(trade_date="2023-01-05"))
+        db.commit()
+        item = self._by_name()["stock_price_daily"]
+        assert item["row_count"] == 2
+        assert item["last_updated_col"] == "trade_date"
+        assert item["last_updated"] == "2023-01-05"
+
+    def test_analysis_table_freshness_is_computed_at(self, db):
+        # 以前は updated_at / created_at しか見ず、computed_at だけを持つ表は「—」になっていた
+        db.add(database.RegressionResult(edinet_code="E00001", year=2023, period_end=date(2023, 3, 31),
+                                         computed_at=datetime(2026, 11, 30, 9, 0)))
+        db.commit()
+        item = self._by_name()["regression_results"]
+        assert item["last_updated_col"] == "computed_at"
+        assert item["last_updated"] == "2026-11-30 18:00:00 JST"   # UTC 保存 → JST 表示
+
+    def test_every_registered_table_has_a_freshness_column(self):
+        lacking = [n for n, m in market._DB_VIEWER_TABLES.items() if market._freshness_column(m) is None]
+        assert not lacking, f"「最終更新」に使える列が無い表（_FRESHNESS_COLUMNS に列名を足す）: {lacking}"
+
+
+class TestRelationsFromForeignKeys:
+    def test_relations_are_the_fk_definitions(self):
+        rels = client.get("/api/db/relations").json()["relations"]
+        pairs = {(r["from_table"], r["from_column"], r["to_table"]) for r in rels}
+        expected = {
+            (name, col.name, fk.column.table.name)
+            for name, model in market._DB_VIEWER_TABLES.items()
+            for col in model.__table__.columns
+            for fk in col.foreign_keys
+        }
+        assert pairs == expected
+        # 手書きの一覧だった頃に落としていた、実在する FK
+        assert ("statement_disclosure", "edinet_code", "companies") in pairs
+
+
+class TestDrilldownCrossTable:
+    def test_counts_every_shown_table_with_edinet_code(self, db, make_company, make_fin):
+        db.add(make_company())
+        db.add(make_fin(year=2023))
+        db.add(make_fin(year=2024, period_end=date(2024, 3, 31)))
+        db.add(make_fin(edinet_code="E00002", year=2023))   # 別の社は数えない
+        db.add(database.RegressionResult(edinet_code="E00001", year=2023, period_end=date(2023, 3, 31)))
+        db.commit()
+        body = client.get("/api/db/company/E00001").json()
+        counts = {c["table"]: c["count"] for c in body["table_counts"]}
+        expected = {n for n, m in market._DB_VIEWER_TABLES.items()
+                    if "edinet_code" in m.__table__.columns and n != "companies"}
+        assert set(counts) == expected
+        assert counts["financial_records"] == 2
+        assert counts["regression_results"] == 1
+        assert counts["statement_disclosure"] == 0
+        assert not set(counts) & set(market._DB_VIEWER_EXCLUDED)
+        for c in body["table_counts"]:
+            assert c["group"] == market._DB_VIEWER_GROUP_OF[c["table"]]
+
+    def test_financial_columns_exist_in_financial_records(self):
+        # 画面に VIEW にしか無い roe を直書きしていて、常に NULL を出していた
+        cols = set(database.FinancialRecord.__table__.columns.keys())
+        missing = [c for c in market._DRILLDOWN_FIN_COLUMNS if c not in cols]
+        assert not missing, f"financial_records に無い列を表示しようとしている（常に NULL になる）: {missing}"
+        assert "period_type" in market._DRILLDOWN_FIN_COLUMNS   # 通期と半期を見分ける
+
+    def test_response_carries_the_column_list(self, db, make_company, make_fin):
+        db.add(make_company())
+        db.add(make_fin(year=2023))
+        db.commit()
+        body = client.get("/api/db/company/E00001").json()
+        assert body["financial_columns"] == list(market._DRILLDOWN_FIN_COLUMNS)
+        assert body["financial_records"][0]["period_type"] == "annual"
+        assert "is_active" in body["company"]   # 企業の項目は全列を返す（画面も全列を描く）
+
+
+class TestExportOrder:
+    def test_export_follows_the_preview_default_order(self, db, make_company):
+        # 並び無しで上限で切ると、どの行が入るかが DB の返却順で決まる
+        db.add(make_company(edinet_code="E00001", sec_code="1001"))
+        db.add(make_company(edinet_code="E00002", sec_code="1002"))
+        db.commit()
+        lines = client.get("/api/db/export/companies").text.splitlines()
+        assert "E00002" in lines[1] and "E00001" in lines[2]   # 主キー（id）の降順

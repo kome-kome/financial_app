@@ -13,7 +13,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, text
+from sqlalchemy import String, func, literal, select, text, union_all
 from sqlalchemy.orm import Session
 
 import api
@@ -22,6 +22,12 @@ import serializers
 from database import (
     Company, FinancialRecord, FinancialMetric, RegressionResult,
     StockPriceDaily, StockPriceWeekly, MacroData, CollectionLog,
+    TtmFinancialRecord, StatementDisclosure, XbrlRawDocument,
+    SplitAdjustmentFactor, JQuantsAdjFactorEvent, JQuantsAdjFactorCoverage,
+    JpxListingSnapshot, MacroBetaLoading, MacroBetaMeta, MacroGbdtScore,
+    MacroDlmScore, MacroEnsembleScore, MacroEnetScore, MacroTransformerScore,
+    SellQuantileScore, RecommendFactorPremium, PredictionSnapshot,
+    NightlyModelDiagnostic, PluginTunedParams,
     latest_year_subq,
 )
 from collector_prices import all_macro_series
@@ -36,20 +42,155 @@ COMPANIES_LIMIT_MAX = 500
 
 # ── DB ビューア設定 ─────────────────────────────────────────────────────────
 
-_DB_VIEWER_TABLES = {
-    "companies":           Company,
-    "financial_records":   FinancialRecord,
-    "stock_price_daily":   StockPriceDaily,
-    "stock_price_weekly":  StockPriceWeekly,
-    "macro_data":          MacroData,
-    "collection_logs":     CollectionLog,
+# DB ビューアに出す表（見出しごと。並びがそのまま画面の並び）。**ここが唯一の源**で、
+# `_DB_VIEWER_TABLES`（許可リスト）はここから導出する。**ORM の表を足したら、ここか
+# `_DB_VIEWER_EXCLUDED` のどちらかへ1行足す**（`tests/test_api_db_viewer.py::TestViewerRegistry`
+# が照合する）。手書きの許可リストが表の追加に追従せず、ORM の 28 表のうち 6 表しか
+# 画面に出ていなかった（2026-12-01 の監査）。VIEW（`financial_metrics` 等）は出さない
+# （分析画面と CSV で見られる・統計タブの全列集計を毎回 VIEW で計算させないため）。
+_DB_VIEWER_GROUPS: tuple[tuple[str, dict[str, Any]], ...] = (
+    ("マスタ・財務", {
+        "companies":             Company,
+        "financial_records":     FinancialRecord,
+        "ttm_financial_records": TtmFinancialRecord,
+        "statement_disclosure":  StatementDisclosure,
+        "xbrl_raw_documents":    XbrlRawDocument,
+    }),
+    ("株価・マクロ", {
+        "stock_price_daily":  StockPriceDaily,
+        "stock_price_weekly": StockPriceWeekly,
+        "macro_data":         MacroData,
+    }),
+    ("補正・上場断面", {
+        "split_adjustment_factors":    SplitAdjustmentFactor,
+        "jquants_adj_factor_events":   JQuantsAdjFactorEvent,
+        "jquants_adj_factor_coverage": JQuantsAdjFactorCoverage,
+        "jpx_listing_snapshots":       JpxListingSnapshot,
+    }),
+    ("分析結果", {
+        "regression_results":        RegressionResult,
+        "macro_beta_loadings":       MacroBetaLoading,
+        "macro_beta_meta":           MacroBetaMeta,
+        "macro_gbdt_scores":         MacroGbdtScore,
+        "macro_dlm_scores":          MacroDlmScore,
+        "macro_ensemble_scores":     MacroEnsembleScore,
+        "macro_enet_scores":         MacroEnetScore,
+        "macro_transformer_scores":  MacroTransformerScore,
+        "sell_quantile_scores":      SellQuantileScore,
+        "recommend_factor_premia":   RecommendFactorPremium,
+        "prediction_snapshots":      PredictionSnapshot,
+        "nightly_model_diagnostics": NightlyModelDiagnostic,
+        "plugin_tuned_params":       PluginTunedParams,
+    }),
+    ("運用記録", {
+        "collection_logs": CollectionLog,
+    }),
+)
+
+_DB_VIEWER_TABLES = {name: model for _, tables in _DB_VIEWER_GROUPS for name, model in tables.items()}
+_DB_VIEWER_GROUP_OF = {name: label for label, tables in _DB_VIEWER_GROUPS for name in tables}
+
+# 画面に出さない ORM の表と、その理由（`exempt:` で始める・空理由は不可）。ここに載せた表は
+# schema / preview / stats / export のすべてで 404 になる。
+_DB_VIEWER_EXCLUDED: dict[str, str] = {
+    "app_settings": "exempt: Render ではログイン用パスワードのハッシュ（APP_PASSWORD）を持つ。"
+                    "画面にも CSV にも出さない",
+    "trade_ledger": "exempt: 実際の売買の記録。Render へも写さないと決めた表（#1329）",
 }
 
-_DB_VIEWER_RELATIONS = [
-    ("financial_records",  "edinet_code", "companies", "edinet_code", "1社:N年度"),
-    ("stock_price_daily",  "edinet_code", "companies", "edinet_code", "1社:N日次(直近)"),
-    ("stock_price_weekly", "edinet_code", "companies", "edinet_code", "1社:N週次(全期間)"),
-]
+# リレーションの説明文。関係そのものはモデルの FK 定義から導出する（`_viewer_relations`）。
+# 手書きの一覧だった頃は、実在する FK（statement_disclosure → companies）を落としていた。
+_DB_VIEWER_RELATION_LABELS = {
+    "financial_records":    "1社:N年度",
+    "statement_disclosure": "1社:N開示",
+    "stock_price_daily":    "1社:N日次(直近)",
+    "stock_price_weekly":   "1社:N週次(全期間)",
+}
+
+# 一覧の「最終更新」に使う列の優先順。表ごとの辞書を持たず、最初に見つかった列を使う
+# （以前は updated_at / created_at だけを見ていて、株価や分析結果の表が「—」になっていた）。
+_FRESHNESS_COLUMNS = (
+    "updated_at", "computed_at", "created_at", "tuned_at", "fetched_at",
+    "last_seen_at", "finished_at", "trade_date", "snapshot_date",
+)
+
+# 企業別ドリルダウンの財務表に出す列（画面はこの並びで描く）。**`financial_records` の実在の列だけ**
+# （テストが照合する）。以前は画面に VIEW にしか無い `roe` を直書きしていて、常に NULL を出していた。
+# per / pbr / market_cap は収集時の生値（分割補正前）で、補正は VIEW 側（ADR-0055）。
+_DRILLDOWN_FIN_COLUMNS = (
+    "year", "period_type", "period_end",
+    "pl_revenue", "pl_operating_profit", "pl_net_income",
+    "bs_total_assets", "bs_total_equity",
+    "stock_price", "market_cap", "per", "pbr",
+)
+
+
+def _viewer_relations() -> list[dict]:
+    """表示する表どうしの FK をモデル定義から導出する（手書きの一覧を持たない）。"""
+    out = []
+    for name, model in _DB_VIEWER_TABLES.items():
+        for col in model.__table__.columns:
+            for fk in col.foreign_keys:
+                to_table = fk.column.table.name
+                if to_table not in _DB_VIEWER_TABLES:
+                    continue
+                out.append({
+                    "from_table": name, "from_column": col.name,
+                    "to_table": to_table, "to_column": fk.column.name,
+                    "label": _DB_VIEWER_RELATION_LABELS.get(name, "1:N"),
+                })
+    return out
+
+
+def _freshness_column(model):
+    """「最終更新」に使う列（`_FRESHNESS_COLUMNS` の優先順で最初に見つかったもの）。無ければ None。"""
+    cols = model.__table__.columns
+    for name in _FRESHNESS_COLUMNS:
+        if name in cols:
+            return cols[name]
+    return None
+
+
+def _format_freshness(v) -> Optional[str]:
+    """datetime は JST 文字列、date は ISO、文字列（"YYYY-MM-DD" の列）はそのまま。"""
+    if v is None:
+        return None
+    if isinstance(v, datetime):
+        return api._utc_to_jst_str(v)
+    if isinstance(v, date):
+        return v.isoformat()
+    return str(v)
+
+
+def _default_order(model):
+    """並びの指定が無いときの既定（主キーの先頭列の降順）。プレビューと CSV で同じものを使う。"""
+    pk_cols = [c for c in model.__table__.columns if c.primary_key]
+    return pk_cols[0].desc() if pk_cols else None
+
+
+def _company_table_counts(db: Session, edinet_code: str) -> list[dict]:
+    """表示する表のうち `edinet_code` を持つ表ごとの、この企業の行数（companies 自身は除く）。
+
+    1 回の UNION ALL で取る（Render から Supabase へ表の数だけ往復させない）。
+    表名は許可リストから組むので、利用者の入力は WHERE の束縛値にしか入らない。
+    """
+    parts = []
+    for name, model in _DB_VIEWER_TABLES.items():
+        if name == "companies":
+            continue
+        col = model.__table__.columns.get("edinet_code")
+        if col is None:
+            continue
+        parts.append(
+            select(literal(name, String).label("tbl"), func.count().label("n"))
+            .select_from(model.__table__)
+            .where(col == edinet_code)
+        )
+    counts = {r.tbl: int(r.n) for r in db.execute(union_all(*parts)).all()}
+    return [
+        {"table": name, "group": _DB_VIEWER_GROUP_OF[name], "count": counts[name]}
+        for name in _DB_VIEWER_TABLES if name in counts
+    ]
 
 
 def _column_meta(col):
@@ -531,18 +672,19 @@ async def screening(request: Request, req: ScreenRequest, db: Session = Depends(
 async def db_tables(db: Session = Depends(api.get_db)):
     items = []
     for name, model in _DB_VIEWER_TABLES.items():
-        row_count = db.query(func.count()).select_from(model).scalar() or 0
-        cols = list(model.__table__.columns)
-        last_updated = None
-        if hasattr(model, "updated_at"):
-            last_updated = db.query(func.max(model.updated_at)).scalar()
-        elif hasattr(model, "created_at"):
-            last_updated = db.query(func.max(model.created_at)).scalar()
+        fresh = _freshness_column(model)
+        # 行数と「最終更新」は 1 回の問い合わせで取る（表を 2 回なめない）
+        if fresh is not None:
+            row_count, last_updated = db.query(func.count(), func.max(fresh)).select_from(model).one()
+        else:
+            row_count, last_updated = db.query(func.count()).select_from(model).scalar(), None
         items.append({
-            "name":         name,
-            "row_count":    row_count,
-            "column_count": len(cols),
-            "last_updated": api._utc_to_jst_str(last_updated),
+            "name":             name,
+            "group":            _DB_VIEWER_GROUP_OF[name],
+            "row_count":        row_count or 0,
+            "column_count":     len(model.__table__.columns),
+            "last_updated":     _format_freshness(last_updated),
+            "last_updated_col": fresh.name if fresh is not None else None,
         })
     return {"tables": items}
 
@@ -620,9 +762,9 @@ async def db_preview(
         sort_col = col_map[sort]
         query = query.order_by(sort_col.desc() if order == "desc" else sort_col.asc())
     else:
-        pk_cols = [c for c in model.__table__.columns if c.primary_key]
-        if pk_cols:
-            query = query.order_by(pk_cols[0].desc())
+        default = _default_order(model)
+        if default is not None:
+            query = query.order_by(default)
 
     rows = query.offset(offset).limit(limit).all()
     return {
@@ -736,20 +878,17 @@ async def db_relations():
             }
             for name, model in _DB_VIEWER_TABLES.items()
         ],
-        "relations": [
-            {
-                "from_table":  ft, "from_column": fc,
-                "to_table":    tt, "to_column":   tc,
-                "label":       lbl,
-            }
-            for (ft, fc, tt, tc, lbl) in _DB_VIEWER_RELATIONS
-        ],
+        "relations": _viewer_relations(),
     }
 
 
 @router.get("/api/db/company/{edinet_code}")
 async def db_company_drilldown(edinet_code: str, db: Session = Depends(api.get_db)):
-    """企業別ドリルダウン: 1企業に紐づく全テーブルのレコードを横断取得"""
+    """企業別ドリルダウン: 企業マスタ・財務・株価の中身と、表示する全表のこの企業の行数。
+
+    `table_counts` が「この企業の行がある表」の一覧（画面はそこからプレビューを絞り込んで開く）。
+    財務表の列は `financial_columns`（`_DRILLDOWN_FIN_COLUMNS`）の並びで描く。
+    """
     if not api._EDINET_CODE_RE.match(edinet_code):
         raise HTTPException(400, "edinet_code の形式が不正です（例: E02167）")
     company = db.query(Company).filter_by(edinet_code=edinet_code).first()
@@ -759,7 +898,7 @@ async def db_company_drilldown(edinet_code: str, db: Session = Depends(api.get_d
     fr_rows = (
         db.query(FinancialRecord)
         .filter_by(edinet_code=edinet_code)
-        .order_by(FinancialRecord.year.desc())
+        .order_by(FinancialRecord.year.desc(), FinancialRecord.period_end.desc())
         .all()
     )
     sph_count  = db.query(func.count(StockPriceWeekly.edinet_code)).filter_by(edinet_code=edinet_code).scalar() or 0
@@ -775,6 +914,8 @@ async def db_company_drilldown(edinet_code: str, db: Session = Depends(api.get_d
     return {
         "company":           _normalize_row(company),
         "financial_records": [_normalize_row(r) for r in fr_rows],
+        "financial_columns": list(_DRILLDOWN_FIN_COLUMNS),
+        "table_counts":      _company_table_counts(db, edinet_code),
         "stock_price_history": {
             "total":       sph_count,
             "oldest_date": sph_oldest,
@@ -815,6 +956,10 @@ async def db_export_table(
             except ValueError:
                 raise HTTPException(400, f"filter_val は数値カラム {filter_col} に変換できません")
         query = query.filter(col_map[filter_col] == typed_val)
+    # 並びはプレビューの既定と同じにする（並び無しで切ると、どの行が入るかが DB の返却順で決まる）
+    default = _default_order(model)
+    if default is not None:
+        query = query.order_by(default)
     rows = query.limit(limit).all()
 
     def row_gen():

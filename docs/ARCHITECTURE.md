@@ -1185,12 +1185,12 @@ graph LR
     end
 
     subgraph DBV["🗃️ DBビューア /api/db/"]
-        DB1["GET /api/db/tables\n全テーブルの行数・カラム数・最終更新"]
+        DB1["GET /api/db/tables\n登録した表の見出し・行数・カラム数・最終更新"]
         DB2["GET /api/db/schema/{table}\nカラム定義・NULL率・PK/FK"]
         DB3["GET /api/db/preview/{table}\n行プレビュー（ページネーション・ソート・フィルタ）"]
         DB4["GET /api/db/stats/{table}\n統計サマリー（min/max/avg/p50/p99/distinct）"]
-        DB5["GET /api/db/relations\nテーブル間FKリレーション一覧"]
-        DB6["GET /api/db/company/{edinet_code}\n企業別ドリルダウン（全テーブル横断）"]
+        DB5["GET /api/db/relations\nテーブル間FKリレーション一覧（モデルのFK定義から導出）"]
+        DB6["GET /api/db/company/{edinet_code}\n企業別ドリルダウン（edinet_code を持つ全表の行数）"]
         DB7["GET /api/db/export/{table}\nテーブルをCSVでダウンロード（フィルタ対応）"]
     end
 ```
@@ -1325,7 +1325,7 @@ graph TB
 | `login.html` | フロントエンド | 認証ログイン画面（`/login`） | api.py |
 | `models.html` | フロントエンド | モデル解説・参考文献ページ（`/models`）。節は `MODELS.md` の章と1対1で対応する。[詳細](MODULE_REFERENCE.md#modelshtml) | — |
 | `guide.html` | フロントエンド | 初心者向けの「やさしい解説」（`/guide`・ログイン前でも読める）。[詳細](MODULE_REFERENCE.md#guidehtml) | — |
-| `db.html` | フロントエンド | DBビューア（`/db`）。4テーブルのスキーマ・プレビュー・統計サマリー・ER 風リレーション・企業ドリルダウン・CSV エクスポート。 | api.py |
+| `db.html` | フロントエンド | DBビューア（`/db`）。`routers/market.py::_DB_VIEWER_GROUPS` に登録した表のスキーマ・プレビュー・統計・FK から描くリレーション・企業ドリルダウン（その企業の行がある全表へ絞り込んで飛ぶ）・CSV（上限1万行）。出さない表は `_DB_VIEWER_EXCLUDED` に理由付きで載せ、VIEW は出さない。ORM の全表がどちらかに載ることは `TestViewerRegistry` が照合する | api.py |
 | `company.html` | フロントエンド | 企業詳細（`/company/{edinet_code}`）。業績・財務・CF・株価などを時系列のグラフで見せる。[詳細](MODULE_REFERENCE.md#companyhtml) | api.py, Chart.js (CDN) |
 | `static/js/*.js` | フロントエンド | 各テンプレートから外部化したページ別の JS（CSP 対応）と、共通ユーティリティ（`common.js`）。[詳細](MODULE_REFERENCE.md#staticjsjs) | api.py |
 | `_pipeline_gh.py` | GitHub Actions | 全件収集パイプライン（`full-pipeline.yml` から手動起動）と、CF・PL/BS の欠損を補う一回きりのオプション。[詳細](MODULE_REFERENCE.md#_pipeline_ghpy) | collector.py, database.py |

@@ -1,12 +1,23 @@
-function fmt(v){
+// 桁区切りを付けない整数の列（年・ID・月）。付けると年が「2,026」のように出る
+const PLAIN_INT_COLUMNS = new Set(['id', 'year', 'fiscal_month']);
+
+function fmt(v, col){
   if(v===null||v===undefined) return '<span class="null-cell">NULL</span>';
   if(typeof v==='number'){
-    if(Number.isInteger(v)) return v.toLocaleString();
+    if(Number.isInteger(v)) return PLAIN_INT_COLUMNS.has(col) ? String(v) : v.toLocaleString();
     return v.toLocaleString(undefined,{maximumFractionDigits:4});
   }
   return esc(v);
 }
 function apiBase(){ return ''; }
+
+// CSV 書き出しの上限（`routers/market.py` の `/api/db/export` の limit 上限と同じ値）
+const CSV_LIMIT = 10000;
+// プレビューの絞り込みに出す列（主キー・外部キーに加えて、表を横断して使う列）
+const FILTER_COLUMNS = [
+  'edinet_code', 'sec_code', 'year', 'period_type', 'status', 'job_type', 'trade_date',
+  'industry', 'market', 'series_code', 'snapshot_date', 'source', 'run_id', 'plugin_name', 'as_of_date',
+];
 
 
 // ── 状態 ─────────────────────────────────────────────────────────────
@@ -27,21 +38,31 @@ async function loadTables(){
     const d = await apiFetch('/api/db/tables');
     if(!d) return;
     const grid = document.getElementById('tables-grid');
-    grid.innerHTML = '';
+    // 見出し（group）ごとに、API が返した並びのまま描く
+    const groups = new Map();
     d.tables.forEach(t => {
-      const card = document.createElement('div');
-      card.className = 'tbl-card';
-      card.dataset.name = t.name;
-      card.innerHTML = `
-        <div class="tbl-card-name">${esc(t.name)}</div>
-        <div class="tbl-card-rows">${t.row_count.toLocaleString()}</div>
-        <div class="tbl-card-meta">
-          <span>${t.column_count} カラム</span>
-          <span>${t.last_updated ? t.last_updated.substring(5,16) : '—'}</span>
+      if(!groups.has(t.group)) groups.set(t.group, []);
+      groups.get(t.group).push(t);
+    });
+    grid.innerHTML = [...groups].map(([group, tables]) => `
+      <div class="tbl-group">
+        <h3 class="tbl-group-title">${esc(group)}（${tables.length}）</h3>
+        <div class="tables-grid">
+          ${tables.map(t => `
+            <button type="button" class="tbl-card" data-name="${esc(t.name)}">
+              <span class="tbl-card-name">${esc(t.name)}</span>
+              <span class="tbl-card-rows">${t.row_count.toLocaleString()}</span>
+              <span class="tbl-card-meta">
+                <span>${t.column_count} カラム</span>
+                <span title="${t.last_updated_col ? '最終更新の列: ' + esc(t.last_updated_col) : ''}">${t.last_updated ? esc(t.last_updated.substring(0, 16)) : '—'}</span>
+              </span>
+            </button>
+          `).join('')}
         </div>
-      `;
-      card.onclick = () => selectTable(t.name);
-      grid.appendChild(card);
+      </div>
+    `).join('');
+    grid.querySelectorAll('.tbl-card').forEach(card => {
+      card.onclick = () => selectTable(card.dataset.name);
     });
   }catch(e){
     document.getElementById('tables-grid').innerHTML = `<div class="error">読み込み失敗: ${esc(e.message)}</div>`;
@@ -55,18 +76,23 @@ async function loadRelations(){
     if(!d) return;
     const box = document.getElementById('relations-box');
 
-    // companies を中央、左に financial_records、右に株価2本立て（daily/weekly）、下に collection_logs
+    // FK の参照先（companies）を中央に、FK を持つ表を左右に並べる。配置は API の relations から導く
+    // （以前は 5 表の固定配置で、表を足しても図に出なかった）
     const tablesByName = Object.fromEntries(d.tables.map(t => [t.name, t]));
+    const parents  = [...new Set(d.relations.map(r => r.to_table))];
+    const children = [...new Set(d.relations.map(r => r.from_table))].filter(n => !parents.includes(n));
+    const inGraph  = new Set([...parents, ...children]);
+    const others   = d.tables.filter(t => !inGraph.has(t.name));
+    const joinable = others.filter(t => t.columns.includes('edinet_code')).map(t => t.name);
+    const isolated = others.filter(t => !t.columns.includes('edinet_code')).map(t => t.name);
+    const half = Math.ceil(children.length / 2);
+    const names = list => list.map(n => `<code>${esc(n)}</code>`).join('、');
 
     const layout = `
       <div class="er-canvas">
-        ${renderEntity(tablesByName.financial_records)}
-        ${renderEntity(tablesByName.companies, true)}
-        ${renderEntity(tablesByName.stock_price_daily)}
-        ${renderEntity(tablesByName.stock_price_weekly)}
-      </div>
-      <div style="margin-top:24px">
-        ${renderEntity(tablesByName.collection_logs, false, true)}
+        ${children.slice(0, half).map(n => renderEntity(tablesByName[n])).join('')}
+        ${parents.map(n => renderEntity(tablesByName[n], true)).join('')}
+        ${children.slice(half).map(n => renderEntity(tablesByName[n])).join('')}
       </div>
       <div class="er-relations-list">
         ${d.relations.map(r => `
@@ -76,9 +102,8 @@ async function loadRelations(){
             <span style="color:${cssVar('--text-muted')};margin-left:8px">[${esc(r.label)}]</span>
           </div>
         `).join('')}
-        <div style="color:${cssVar('--text-muted')};font-size:11px;margin-top:6px;padding-left:10px">
-          ※ collection_logs は他テーブルと直接リレーションを持たない独立テーブル
-        </div>
+        ${joinable.length ? `<div class="er-note">FK 制約は無いが、<code>edinet_code</code> で companies と突き合わせる表（${joinable.length}）: ${names(joinable)}</div>` : ''}
+        ${isolated.length ? `<div class="er-note">企業と結ばない独立した表（${isolated.length}）: ${names(isolated)}</div>` : ''}
       </div>
     `;
     box.innerHTML = layout;
@@ -87,9 +112,9 @@ async function loadRelations(){
   }
 }
 
-function renderEntity(t, highlight, full){
+function renderEntity(t, highlight){
   if(!t) return '';
-  const shownCols = full ? t.columns : t.columns.slice(0, 8);
+  const shownCols = t.columns.slice(0, 8);
   const more = t.columns.length - shownCols.length;
   const pkSet = new Set(t.pk);
   return `
@@ -106,20 +131,34 @@ function renderEntity(t, highlight, full){
 }
 
 // ── テーブル選択 ─────────────────────────────────────────────────────
-function selectTable(name){
+// filter を渡すと、その列・値で絞り込んだプレビューを開く（企業別ドリルダウンの「この企業の行がある表」から）
+function selectTable(name, filter){
   state.selectedTable = name;
   state.offset = 0;
   state.sort = null;
-  state.filterCol = null;
-  state.filterVal = null;
+  state.filterCol = filter ? filter.col : null;
+  state.filterVal = filter ? filter.val : null;
   document.querySelectorAll('.tbl-card').forEach(el => {
     el.classList.toggle('active', el.dataset.name === name);
   });
-  document.getElementById('detail-section').style.display = 'block';
+  const section = document.getElementById('detail-section');
+  section.style.display = 'block';
   document.getElementById('detail-title').textContent = name;
-  document.getElementById('filter-val').value = '';
-  loadSchema(name).then(() => loadPreview());
+  document.getElementById('filter-val').value = state.filterVal || '';
+  activateTab('preview');
+  loadSchema(name).then(() => {
+    // 絞り込みの列の候補はスキーマを読んでから決まるので、選択はその後で戻す
+    document.getElementById('filter-col').value = state.filterCol || '';
+    loadPreview();
+  });
   loadStats(name);
+  // 詳細はリレーション図の下にあり、一覧やドリルダウンからは画面の外になるので、そこまで送る
+  section.scrollIntoView({block: 'start'});
+}
+
+function activateTab(name){
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('.tab-content').forEach(c => c.classList.toggle('active', c.id === 'tab-' + name));
 }
 
 // ── スキーマ ────────────────────────────────────────────────────────
@@ -129,11 +168,11 @@ async function loadSchema(name){
   try{
     const d = await apiFetch(`/api/db/schema/${name}`);
     if(!d) return;
-    // フィルタカラム候補を更新（PK・FK・主要キーのみに絞る）
+    // フィルタカラム候補を更新（PK・FK・FILTER_COLUMNS に絞る）
     const fc = document.getElementById('filter-col');
     fc.innerHTML = '<option value="">（なし）</option>';
     d.columns.forEach(c => {
-      if(c.pk || c.fk || ['edinet_code','sec_code','year','status','job_type','trade_date','industry','market'].includes(c.name)){
+      if(c.pk || c.fk || FILTER_COLUMNS.includes(c.name)){
         fc.innerHTML += `<option value="${esc(c.name)}">${esc(c.name)}</option>`;
       }
     });
@@ -198,8 +237,12 @@ async function loadPreview(){
     const d = await apiFetch(`/api/db/preview/${state.selectedTable}?${qs}`);
     if(!d) return;
     state.total = d.total;
-    document.getElementById('page-info').textContent =
+    document.getElementById('page-info').textContent = d.total === 0 ? '0 行' :
       `${state.offset+1}-${Math.min(state.offset+state.limit, d.total)} / ${d.total.toLocaleString()} 行`;
+    // CSV は上限で切れる。切れることを書き出す前に示す（以前は黙って切れていた）
+    const note = document.getElementById('csv-note');
+    note.classList.remove('is-error');
+    note.textContent = d.total > CSV_LIMIT ? `CSV は先頭 ${CSV_LIMIT.toLocaleString()} 行のみ` : '';
     document.getElementById('prev-page').disabled = state.offset === 0;
     document.getElementById('next-page').disabled = state.offset + state.limit >= d.total;
 
@@ -220,7 +263,7 @@ async function loadPreview(){
             <tr>${d.columns.map(c => {
               const v = r[c];
               const isNull = v===null || v===undefined;
-              return `<td class="${isNull?'null-cell':''}" title="${esc(v)}">${fmt(v)}</td>`;
+              return `<td class="${isNull?'null-cell':''}" title="${esc(v)}">${fmt(v, c)}</td>`;
             }).join('')}</tr>
           `).join('')}
         </tbody>
@@ -287,11 +330,11 @@ async function loadStats(name){
                 <td class="col-name-cell">${esc(s.name)}</td>
                 <td style="text-align:left;color:${cssVar('--status-info-text')}">${esc(s.type)}</td>
                 <td>${s.count!==undefined ? s.count.toLocaleString() : '—'}</td>
-                <td>${s.min!==undefined && s.min!==null ? fmt(s.min) : '—'}</td>
+                <td>${s.min!==undefined && s.min!==null ? fmt(s.min, s.name) : '—'}</td>
                 <td>${s.avg!==undefined && s.avg!==null ? fmt(s.avg) : '—'}</td>
                 <td>${s.p50!==undefined && s.p50!==null ? fmt(s.p50) : '—'}</td>
                 <td>${s.p99!==undefined && s.p99!==null ? fmt(s.p99) : '—'}</td>
-                <td>${s.max!==undefined && s.max!==null ? fmt(s.max) : '—'}</td>
+                <td>${s.max!==undefined && s.max!==null ? fmt(s.max, s.name) : '—'}</td>
               </tr>
             `;
           }).join('')}
@@ -309,7 +352,7 @@ async function runDrilldown(){
   const code = document.getElementById('drill-code').value.trim();
   const res  = document.getElementById('drill-result');
   if(!/^E\d{5,6}$/.test(code)){
-    res.innerHTML = '<div class="error">EDINETコードは E + 5桁数字（例: E02167）の形式で入力してください</div>';
+    res.innerHTML = '<div class="error">EDINETコードは E と数字 5〜6 桁（例: E02167）の形式で入力してください</div>';
     return;
   }
   res.innerHTML = '<div class="loading">読み込み中...</div>';
@@ -317,37 +360,42 @@ async function runDrilldown(){
     const d = await apiFetch(`/api/db/company/${code}`);
     if(!d) return;
     const co = d.company;
+    // 財務表の列はサーバーの一覧（financial_columns）で描く。画面に列名を直書きすると、
+    // 存在しない列（以前の roe）が黙って常に NULL になる
+    const finCols = d.financial_columns;
     res.innerHTML = `
-      <div style="margin-bottom:14px">
-        <a href="/company/${esc(code)}" class="co-link" target="_blank" rel="noopener" style="font-weight:600">→ この企業の詳細ページ（グラフ表示）を開く</a>
+      <div class="drill-link-row">
+        <a href="/company/${esc(code)}" class="co-link" target="_blank" rel="noopener">→ この企業の詳細ページ（グラフ表示）を開く</a>
       </div>
       <div class="drilldown-section">
         <h3>📋 companies</h3>
         <div class="kv-grid">
-          ${['edinet_code','sec_code','name','industry','market','fiscal_month','accounting_standard','updated_at']
-            .map(k => `<div class="kv-row"><span class="kv-key">${esc(k)}</span><span class="kv-val">${fmt(co[k])}</span></div>`)
+          ${Object.keys(co)
+            .map(k => `<div class="kv-row"><span class="kv-key">${esc(k)}</span><span class="kv-val">${fmt(co[k], k)}</span></div>`)
             .join('')}
         </div>
       </div>
       <div class="drilldown-section">
+        <h3>🗂 この企業の行がある表</h3>
+        <p class="drill-note">表名を押すと、その表を edinet_code = ${esc(code)} で絞り込んだプレビューを開きます。</p>
+        <div class="drill-tables">
+          ${d.table_counts.map(c => `
+            <button type="button" class="drill-table-btn${c.count === 0 ? ' is-empty' : ''}" data-table="${esc(c.table)}">
+              ${esc(c.table)} <span class="drill-table-count">${c.count.toLocaleString()}</span>
+            </button>
+          `).join('')}
+        </div>
+      </div>
+      <div class="drilldown-section">
         <h3>📊 financial_records (${d.financial_records.length} 件)</h3>
+        <p class="drill-note">per・pbr・market_cap は収集時の生値（分割補正前）です。分析画面の値は補正後（financial_metrics）なので、分割があった社では一致しません。</p>
         ${d.financial_records.length === 0 ? '<div class="empty-msg">財務レコードなし</div>' : `
-          <div class="table-wrap" style="max-height:300px">
+          <div class="table-wrap drill-fin-wrap">
             <table class="data-table">
-              <thead><tr>
-                <th>year</th><th>period_end</th>
-                <th>pl_revenue</th><th>pl_operating_profit</th><th>pl_net_income</th>
-                <th>bs_total_assets</th><th>bs_total_equity</th>
-                <th>market_cap</th><th>per</th><th>pbr</th><th>roe</th>
-              </tr></thead>
+              <thead><tr>${finCols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
               <tbody>
                 ${d.financial_records.map(r => `
-                  <tr>
-                    <td>${fmt(r.year)}</td><td>${fmt(r.period_end)}</td>
-                    <td>${fmt(r.pl_revenue)}</td><td>${fmt(r.pl_operating_profit)}</td><td>${fmt(r.pl_net_income)}</td>
-                    <td>${fmt(r.bs_total_assets)}</td><td>${fmt(r.bs_total_equity)}</td>
-                    <td>${fmt(r.market_cap)}</td><td>${fmt(r.per)}</td><td>${fmt(r.pbr)}</td><td>${fmt(r.roe)}</td>
-                  </tr>
+                  <tr>${finCols.map(c => `<td>${fmt(r[c], c)}</td>`).join('')}</tr>
                 `).join('')}
               </tbody>
             </table>
@@ -373,6 +421,9 @@ async function runDrilldown(){
         `}
       </div>
     `;
+    res.querySelectorAll('.drill-table-btn').forEach(btn => {
+      btn.onclick = () => selectTable(btn.dataset.table, {col: 'edinet_code', val: code});
+    });
   }catch(e){
     res.innerHTML = `<div class="error">${esc(e.message) || '取得失敗'}</div>`;
   }
@@ -380,12 +431,7 @@ async function runDrilldown(){
 
 // ── イベントバインド ────────────────────────────────────────────────
 document.querySelectorAll('.tab-btn').forEach(btn => {
-  btn.onclick = () => {
-    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
-    document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
-    btn.classList.add('active');
-    document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
-  };
+  btn.onclick = () => activateTab(btn.dataset.tab);
 });
 
 document.getElementById('prev-page').onclick = () => {
@@ -410,23 +456,37 @@ document.getElementById('clear-filter').onclick = () => {
   state.offset = 0;
   loadPreview();
 };
-document.getElementById('download-csv').onclick = () => {
+document.getElementById('download-csv').onclick = async () => {
   if(!state.selectedTable) return;
-  const qs = new URLSearchParams({limit: 10000});
+  const qs = new URLSearchParams({limit: CSV_LIMIT});
   if(state.filterCol && state.filterVal){
     qs.set('filter_col', state.filterCol);
     qs.set('filter_val', state.filterVal);
   }
-  // Cookie 認証のため Authorization 不要。GET なので CSRF も不要（cookie 自動送信）
-  fetch(`/api/db/export/${state.selectedTable}?${qs}`, {
-    credentials: 'same-origin'
-  }).then(r => r.blob()).then(blob => {
+  const note = document.getElementById('csv-note');
+  const fail = msg => { note.textContent = msg; note.classList.add('is-error'); };
+  try{
+    // Cookie 認証のため Authorization 不要。GET なので CSRF も不要（cookie 自動送信）
+    const r = await fetch(`/api/db/export/${state.selectedTable}?${qs}`, {credentials: 'same-origin'});
+    // 失敗の応答（429 の回数制限など）を .csv として保存しない
+    if(!r.ok){
+      let detail = '';
+      try{
+        const body = await r.json();
+        if(typeof body.detail === 'string') detail = body.detail;
+      }catch(_){ /* 本文が JSON でない */ }
+      fail(`CSV の取得に失敗しました（HTTP ${r.status}${detail ? '：' + detail : ''}）`);
+      return;
+    }
+    const blob = await r.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url; a.download = `${state.selectedTable}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-  });
+  }catch(e){
+    fail(`CSV の取得に失敗しました（${e.message}）`);
+  }
 };
 document.getElementById('drill-btn').onclick = runDrilldown;
 document.getElementById('drill-code').addEventListener('keypress', e => {
