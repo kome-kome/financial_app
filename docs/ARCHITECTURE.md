@@ -1325,7 +1325,7 @@ graph TB
 | `login.html` | フロントエンド | 認証ログイン画面（`/login`） | api.py |
 | `models.html` | フロントエンド | モデル解説・参考文献ページ（`/models`）。節は `MODELS.md` の章と1対1で対応する。[詳細](MODULE_REFERENCE.md#modelshtml) | — |
 | `guide.html` | フロントエンド | 初心者向けの「やさしい解説」（`/guide`・ログイン前でも読める）。[詳細](MODULE_REFERENCE.md#guidehtml) | — |
-| `db.html` | フロントエンド | DBビューア（`/db`）。ORM の表のうち `routers/market.py::_DB_VIEWER_GROUPS` に登録した表（見出しごと）のスキーマ・プレビュー・統計サマリー・FK から描く ER 風リレーション・企業ドリルダウン（その企業の行がある全表へ絞り込んで飛ぶ）・CSV エクスポート（上限 1 万行・主キー降順）。出さない表は `_DB_VIEWER_EXCLUDED` に理由付きで載せる（`app_settings`＝Render でパスワードのハッシュを持つ／`trade_ledger`＝実際の売買・#1329）。VIEW は出さない。全表がどちらかに載ることは `test_api_db_viewer.py::TestViewerRegistry` が照合する（2026-12-01 の監査で 28 表中 6 表しか出ていなかった） | api.py |
+| `db.html` | フロントエンド | DBビューア（`/db`）。`routers/market.py::_DB_VIEWER_GROUPS` に登録した表のスキーマ・プレビュー・統計・FK から描くリレーション・企業ドリルダウン（その企業の行がある全表へ絞り込んで飛ぶ）・CSV（上限1万行）。出さない表は `_DB_VIEWER_EXCLUDED` に理由付きで載せ、VIEW は出さない。ORM の全表がどちらかに載ることは `TestViewerRegistry` が照合する | api.py |
 | `company.html` | フロントエンド | 企業詳細（`/company/{edinet_code}`）。業績・財務・CF・株価などを時系列のグラフで見せる。[詳細](MODULE_REFERENCE.md#companyhtml) | api.py, Chart.js (CDN) |
 | `static/js/*.js` | フロントエンド | 各テンプレートから外部化したページ別の JS（CSP 対応）と、共通ユーティリティ（`common.js`）。[詳細](MODULE_REFERENCE.md#staticjsjs) | api.py |
 | `_pipeline_gh.py` | GitHub Actions | 全件収集パイプライン（`full-pipeline.yml` から手動起動）と、CF・PL/BS の欠損を補う一回きりのオプション。[詳細](MODULE_REFERENCE.md#_pipeline_ghpy) | collector.py, database.py |
