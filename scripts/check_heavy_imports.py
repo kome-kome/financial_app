@@ -44,12 +44,24 @@ NUTS で使わない jaxlib 拡張（GPU/TPU 専用・#789 の `cpu/_sparse`）�
 numpyro・pymc を一切 import しない——使わない部品の遮断で失敗扱いになった誤報である。
 そこで `--profile` で確かめる範囲を選ぶ:
 
-- `base`: 基盤（numpy / scipy / pandas / sklearn / statsmodels）だけ。M-1 と月次本体
+- `base`: 基盤（numpy / scipy / pandas / sklearn / statsmodels）と、M-1・月次本体が読む子モジュール
+  （下の「子モジュールまで読む」）。M-1 と月次本体
 - `inference`（既定）: base ＋ pymc / pytensor / arviz / jax / numpyro ＋ `jax.devices()`。
   `macro_beta_inference` を回すバッチ（月次 beta・日中枠の beta / bench）
 
 既定を厳しい側に置くのは、指定を忘れたバッチが確認を失わないため。`_sparse` 自体は
 `jax_import_guard` がスタブで代替する（`[warn ]` 行で残す）。
+
+## 子モジュールまで読む（#1350）
+
+scipy・sklearn・statsmodels の最上位は拡張部品（`.pyd`）をほとんど読まない（statsmodels の最上位は
+1 つも読まない）。最上位だけを読むと、本番ステップが初めて読む子モジュールの部品は deps_smoke を
+素通りし、「初回ロードをここで引き受ける」役目が果たせない。そこで **M-1・月次本体が読む子モジュール**
+も base に載せる。本番コードが import する子モジュールは、`BASE_IMPORTS` か `NOT_IN_BASE`（`exempt:`
+理由付き）のどちらかに必ず載る（`tests/test_check_heavy_imports.py` が CI で照合する）。M-1・月次が
+通らない子モジュールを base に入れないのは #789 と同じ理由——使わない部品の遮断で失敗扱いにしない。
+
+なお、読めていた部品の判定が反転する型（#782・#1348）はこれでは防げない（確認の後でも反転する）。
 
 ## 未導入と import 失敗を区別する
 
@@ -73,7 +85,7 @@ WSL2 の venv（ADR-0080）は Windows の venv とは別に入れてある。`r
 
 実行（必ず -m 形式）:
     python -m scripts.check_heavy_imports                  # inference（全部）
-    python -m scripts.check_heavy_imports --profile base   # 基盤だけ
+    python -m scripts.check_heavy_imports --profile base   # 基盤（と M-1・月次が読む子モジュール）だけ
     python -m scripts.check_heavy_imports --pins requirements-inference.txt   # 版の照合も
 """
 from __future__ import annotations
@@ -90,13 +102,31 @@ import jax_import_guard
 
 # (import 名, 何のために要るか)。**pip のパッケージ名ではなく import 名**を書く。
 # 本番も使う native 拡張。どのバッチも使う。
+# 子モジュールは親の直後に置く（#1350）。M-1・月次本体が読むものだけ——それ以外は下の `NOT_IN_BASE`。
 BASE_IMPORTS: tuple[tuple[str, str], ...] = (
     ("numpy", "全モデルの土台"),
     ("scipy", "統計・最適化"),
+    ("scipy.stats", "プラグインの自動検出で必ず読まれる（macro_dlm・utils の最上位）"),
+    ("scipy.optimize", "プラグインの自動検出で必ず読まれる（macro_ensemble の最上位・nnls）"),
     ("pandas", "パネル整形"),
     ("sklearn", "M-2 / 前処理"),
+    ("sklearn.linear_model", "M-1 の BIC 選択（LassoLarsIC）・ridge 回帰（RidgeCV）"),
     ("statsmodels", "OLS / Fama-MacBeth"),
+    ("statsmodels.regression.linear_model", "factor_premia の OLS・Newey-West（#1348）"),
+    ("statsmodels.stats.stattools",
+     "Durbin-Watson / Jarque-Bera（statsmodels の拡張部品は持たず scipy だけを読む＝誤報を増やさない）"),
 )
+
+# 本番コードが import するが base では読まない子モジュール → 理由（`exempt:` で始める・空理由は不可）。
+# M-1・月次本体が通らない部品を base で読むと、その遮断で deps_smoke が失敗扱いになる（#789 の誤報）。
+NOT_IN_BASE: dict[str, str] = {
+    "sklearn.ensemble": "exempt: ExtraTrees は日中枠の M-2 / M-6 の候補（plugins/model_candidates.py）だけ",
+    "sklearn.decomposition": "exempt: PCA は日中枠の M-2 / M-6 の候補（plugins/model_candidates.py）だけ",
+    "sklearn.model_selection": "exempt: TimeSeriesSplit は日中枠の M-2 / M-6 の候補（plugins/model_candidates.py）だけ",
+    "sklearn.exceptions": "exempt: 警告クラスの定義だけで拡張部品を持たない（使うのも M-2 / M-6 の候補だけ）",
+    "statsmodels.tsa.arima.model":
+        "exempt: 時系列の拡張部品を読む。使うのは画面の API の gap_analysis だけで、遮断されても半減期なしに倒れる（#1348）",
+}
 
 # `macro_beta_inference` だけが使う推論系。M-1（macro_risk_return）はこれが作った
 # `macro_beta_loadings` を DB から読むだけで、ここは import しない（#789）。
@@ -135,7 +165,9 @@ def probe(name: str) -> tuple[str, str]:
         return "skip", "未導入"
     except BaseException as exc:      # noqa: BLE001 — DLL ブロックは ImportError 以外でも来うる
         return "error", f"{type(exc).__name__}: {str(exc)[:200]}"
-    return "ok", str(getattr(module, "__version__", "版不明"))
+    # 子モジュール（`scipy.stats` 等）は `__version__` を持たないので親パッケージの版を出す（#1350）。
+    top = sys.modules.get(name.partition(".")[0], module)
+    return "ok", str(getattr(top, "__version__", "版不明"))
 
 
 def warm_jax() -> tuple[str, str] | None:
@@ -244,16 +276,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     jax_import_guard.install()
     print(f"[profile] {args.profile}")
     failures: list[str] = []
+    width = max(12, *(len(name) for name, _ in PROFILES[args.profile]))   # 子モジュール名に合わせて揃える
     for name, why in PROFILES[args.profile]:
         state, detail = probe(name)
-        print(f"[{state:5s}] {name:12s} {detail}  <- {why}")
+        print(f"[{state:5s}] {name:{width}s} {detail}  <- {why}")
         if state == "error":
             failures.append(f"{name}: {detail}")
 
     warmed = warm_jax() if args.profile == "inference" else None
     if warmed is not None:
         state, detail = warmed
-        print(f"[{state:5s}] {'jax.devices':12s} {detail}")
+        print(f"[{state:5s}] {'jax.devices':{width}s} {detail}")
         if state == "error":
             failures.append(f"jax.devices: {detail}")
 

@@ -1,10 +1,12 @@
-"""check_heavy_imports のプロファイル（バッチが使う依存だけを確かめる・#789）。
+"""check_heavy_imports のプロファイル（バッチが使う依存だけを確かめる・#789・子モジュールまで #1350）。
 
 2026-10-03 の月次 M-1 は、M-1 が一度も import しない jaxlib の部品（`cpu/_sparse.pyd`）を
 Smart App Control が遮断しただけで `deps_smoke` が exit=1 になった。守る境界は2つ:
 **base は推論系に触れない**ことと、**既定は推論系まで確かめる**こと（指定を忘れたバッチが
 macro_beta 直前の確認を失わない）。
 """
+import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -29,6 +31,58 @@ class TestProfiles:
 
     def test_default_is_the_strict_side(self):
         assert chi.DEFAULT_PROFILE == "inference"
+
+
+# ── 子モジュールまで読む（#1350）──────────────────────────────────────────────────
+#
+# 最上位パッケージは拡張部品をほとんど読まない（statsmodels は 1 つも読まない）ので、最上位だけでは
+# 本番が初めて読む子モジュールの部品が deps_smoke を素通りする。守る境界: 本番が import する子モジュールは
+# base か `NOT_IN_BASE`（理由付き）のどちらかに必ず載る・両方には載らない・使われなくなった例外は外す。
+
+SUBMODULE_ROOTS = ("scipy", "sklearn", "statsmodels")
+
+
+def _production_submodules() -> set[str]:
+    from tests.test_statsmodels_imports import _all_production_imports
+    return {mod for (_, mod) in _all_production_imports(SUBMODULE_ROOTS) if "." in mod}
+
+
+class TestSubmodulesAreProbed:
+    def test_every_production_submodule_is_in_base_or_exempt(self):
+        missing = sorted(_production_submodules() - _names("base") - set(chi.NOT_IN_BASE))
+        assert not missing, (
+            f"本番コードが読む子モジュールが deps_smoke に無い: {missing}。M-1・月次本体が読むなら "
+            "scripts/check_heavy_imports.py の BASE_IMPORTS へ、読まないなら NOT_IN_BASE へ exempt: 理由付きで足す")
+
+    def test_scan_finds_the_known_submodules(self):
+        # 走査が空振りしていない（除外の書き損じで 0 件になっても上のテストは通ってしまう）。
+        assert {"scipy.stats", "sklearn.linear_model", "statsmodels.regression.linear_model"} <= _production_submodules()
+
+    def test_exemptions_have_reasons_are_used_and_stay_out_of_base(self):
+        seen = _production_submodules()
+        for name, why in chi.NOT_IN_BASE.items():
+            assert why.startswith("exempt:") and why[len("exempt:"):].strip(), name
+            assert name in seen, f"使われなくなった例外は外す: {name}"
+            assert name not in _names("base"), name
+
+    def test_submodules_follow_their_parent(self):
+        names = [name for name, _ in chi.BASE_IMPORTS]
+        for i, name in enumerate(names):
+            if "." in name:
+                parent = name.partition(".")[0]
+                assert parent in names[:i], f"{name} は親 {parent} の後に置く"
+
+
+class TestProbeVersion:
+    def test_a_submodule_reports_its_parent_version(self, monkeypatch):
+        parent, child = types.ModuleType("fakepkg_1350"), types.ModuleType("fakepkg_1350.sub")
+        parent.__version__ = "9.9.9"
+        monkeypatch.setitem(sys.modules, "fakepkg_1350", parent)
+        monkeypatch.setitem(sys.modules, "fakepkg_1350.sub", child)
+        assert chi.probe("fakepkg_1350.sub") == ("ok", "9.9.9")
+
+    def test_a_missing_module_is_still_a_skip(self):
+        assert chi.probe("fakepkg_1350_absent.sub")[0] == "skip"
 
 
 class TestMain:
