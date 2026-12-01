@@ -182,7 +182,8 @@ def average_premia(betas_by_factor: dict[str, list[float]], factor_names: list[s
     """
     # 回帰の部品だけを読む。総合入口 `statsmodels.api` は使わない時系列（tsa）の拡張部品まで
     # 連鎖で読み、2026-12-01 の月次はその1つが Smart App Control に遮断されて落ちた（#1348）。
-    # `statsmodels.api.OLS` はこのクラスの再公開なので計算は同じ。許可表は tests/test_statsmodels_imports.py
+    # `statsmodels.api.OLS` はこのクラスの再公開なので計算は同じ。許可表は check_heavy_imports.BASE_IMPORTS
+    # （tests/test_statsmodels_imports.py が照合・#1350）
     from statsmodels.regression.linear_model import OLS
 
     if n_periods == 0:

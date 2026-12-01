@@ -24,14 +24,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+from scripts import check_heavy_imports as chi
+
 ROOT = Path(__file__).resolve().parents[1]
 
-# 本番コードが statsmodels から import してよいモジュール。足すなら下の実行テストが
-# 「拡張部品を読まない」ことを確かめてくれる（足した瞬間に照合対象へ入る）。
-ALLOWED_MODULES: tuple[str, ...] = (
-    "statsmodels.regression.linear_model",   # OLS（`statsmodels.api.OLS` はこのクラスの再公開）
-    "statsmodels.stats.stattools",           # durbin_watson / jarque_bera（scipy しか読まない）
-)
+# 本番コードが statsmodels から import してよいモジュール。**唯一の源は deps_smoke の `BASE_IMPORTS`**
+# （#1350）——使う子モジュールは deps_smoke が先に読むので、両者を別々に持つと片方だけ古くなる。
+# 足すなら下の実行テストが「拡張部品を読まない」ことを確かめてくれる（足した瞬間に照合対象へ入る）。
+ALLOWED_MODULES: tuple[str, ...] = tuple(
+    name for name, _ in chi.BASE_IMPORTS if name.startswith("statsmodels."))
 
 # (リポジトリからの相対パス, import するモジュール) → 理由。時系列の部品を本当に使うので読まないことができない。
 EXEMPT_IMPORTS: dict[tuple[str, str], str] = {
@@ -55,27 +56,34 @@ def _production_files():
         yield path, rel.as_posix()
 
 
-def _statsmodels_imports(source: str) -> list[str]:
-    """ソースが statsmodels から読むモジュール名の一覧（`from statsmodels import api` は `statsmodels.api`）。"""
+def _imports_under(source: str, roots: tuple[str, ...] = ("statsmodels",)) -> list[str]:
+    """ソースが `roots` のパッケージから読むモジュール名の一覧。
+
+    `from statsmodels import api` は `statsmodels.api`、`from scipy import stats` は `scipy.stats` と数える。
+    関数の中の import も拾う（遅延 import が大半なので）。`tests/test_check_heavy_imports.py` も使う（#1350）。
+    """
     found: list[str] = []
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
-            found += [a.name for a in node.names if a.name.split(".")[0] == "statsmodels"]
+            found += [a.name for a in node.names if a.name.split(".")[0] in roots]
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            if node.module == "statsmodels":
-                found += [f"statsmodels.{a.name}" for a in node.names]
-            elif node.module.startswith("statsmodels."):
+            top = node.module.split(".")[0]
+            if top not in roots:
+                continue
+            if node.module == top:
+                found += [f"{top}.{a.name}" for a in node.names]
+            else:
                 found.append(node.module)
     return found
 
 
-def _all_production_imports() -> dict[tuple[str, str], int]:
+def _all_production_imports(roots: tuple[str, ...] = ("statsmodels",)) -> dict[tuple[str, str], int]:
     seen: dict[tuple[str, str], int] = {}
     for path, rel in _production_files():
         text = path.read_text(encoding="utf-8")
-        if "statsmodels" not in text:
+        if not any(r in text for r in roots):
             continue
-        for mod in _statsmodels_imports(text):
+        for mod in _imports_under(text, roots):
             seen[(rel, mod)] = seen.get((rel, mod), 0) + 1
     return seen
 
@@ -85,11 +93,16 @@ class TestImportParser:
         src = ("import statsmodels.api as sm\n"
                "from statsmodels import api\n"
                "def f():\n    from statsmodels.tsa.api import ExponentialSmoothing\n")
-        assert _statsmodels_imports(src) == ["statsmodels.api", "statsmodels.api", "statsmodels.tsa.api"]
+        assert _imports_under(src) == ["statsmodels.api", "statsmodels.api", "statsmodels.tsa.api"]
 
     def test_mentions_in_comments_and_strings_are_not_imports(self):
         src = '# import statsmodels.api as sm\nx = "statsmodels.api"\n'
-        assert _statsmodels_imports(src) == []
+        assert _imports_under(src) == []
+
+    def test_other_roots_and_from_package_import_submodule(self):
+        src = ("import numpy as np\nfrom scipy import stats as s\n"
+               "def f():\n    from sklearn.linear_model import RidgeCV\n")
+        assert _imports_under(src, ("scipy", "sklearn")) == ["scipy.stats", "sklearn.linear_model"]
 
 
 class TestProductionCodeReadsOnlyAllowedModules:
