@@ -484,7 +484,8 @@ def ols_with_diagnostics(X: list, y: list, cov_type: str = "nonrobust") -> dict 
         - f_pvalue: F 検定の p 値（モデルが意味あるかどうか）
         - cov_type: 使用した共分散行列タイプ
     """
-    import statsmodels.api as sm
+    # 総合入口 `statsmodels.api` は使わない時系列の拡張部品まで読む（SAC の遮断で落ちる・#1348）
+    from statsmodels.regression.linear_model import OLS
     from statsmodels.stats.stattools import durbin_watson, jarque_bera
 
     X_np = np.asarray(X, dtype=float)
@@ -494,7 +495,7 @@ def ols_with_diagnostics(X: list, y: list, cov_type: str = "nonrobust") -> dict 
     n, p = X_np.shape
 
     try:
-        model = sm.OLS(y_np, X_np)
+        model = OLS(y_np, X_np)
         if cov_type == "nonrobust":
             res = model.fit()
         else:

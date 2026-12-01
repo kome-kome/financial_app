@@ -910,7 +910,8 @@ def paired_month_diff(values: Mapping[tuple, float], pairs: Mapping[str, Sequenc
 
 def label_did(labels: Mapping[tuple, float], pairs: Mapping[str, Sequence[str]]) -> dict:
     """§9 ラベル水準の DiD（記述）: D_ym = a + b·1[事象期] の b と Newey-West（lag 12 か月）の片側 p（H1: b < 0）。"""
-    import statsmodels.api as sm
+    # 総合入口 `statsmodels.api` は使わない時系列の拡張部品まで読む（SAC の遮断で落ちる・#1348）
+    from statsmodels.regression.linear_model import OLS
 
     event, base = ym_range(*E3_EVENT), ym_range(*E3_BASE)
     d = paired_month_diff(labels, pairs, base + event)
@@ -920,7 +921,7 @@ def label_did(labels: Mapping[tuple, float], pairs: Mapping[str, Sequence[str]])
     if out["n_event"] < 2 or out["n_base"] < 2:
         return out
     x = np.array([[1.0, 1.0 if ym in event else 0.0] for ym in yms])
-    fit = sm.OLS(np.array([d[ym] for ym in yms]), x).fit(
+    fit = OLS(np.array([d[ym] for ym in yms]), x).fit(
         cov_type="HAC", cov_kwds={"maxlags": min(E3_NW_LAG, len(yms) - 1)})
     b, p2 = float(fit.params[1]), float(fit.pvalues[1])
     out.update(b=b, p_one_sided=p2 / 2 if b < 0 else 1 - p2 / 2)
@@ -1103,7 +1104,7 @@ def fit_m_regression(d: Mapping[str, float], exposure: Mapping[str, tuple]) -> d
 
 def nw_regression_p(d: Mapping[str, float], exposure: Mapping[str, tuple], *, lag: int = M_NW_LAG) -> dict:
     """同じ回帰の Newey-West（lag 3）の両側 p（併記用・判定には使わない）。"""
-    import statsmodels.api as sm
+    from statsmodels.regression.linear_model import OLS  # statsmodels.api は読まない（#1348）
 
     yms = _regression_periods(d)
     out = {"lag": lag, "se": None, "p": None}
@@ -1112,7 +1113,7 @@ def nw_regression_p(d: Mapping[str, float], exposure: Mapping[str, tuple], *, la
     x = np.array([[1.0, *exposure[ym]] for ym in yms])
     if np.linalg.matrix_rank(x) < x.shape[1]:
         return out
-    fit = sm.OLS(np.array([d[ym] for ym in yms]), x).fit(
+    fit = OLS(np.array([d[ym] for ym in yms]), x).fit(
         cov_type="HAC", cov_kwds={"maxlags": min(lag, len(yms) - 1)})
     out.update(se={"b": float(fit.bse[1]), "c": float(fit.bse[2])},
                p={"b": float(fit.pvalues[1]), "c": float(fit.pvalues[2])})
