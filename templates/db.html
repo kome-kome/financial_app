@@ -57,14 +57,16 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 .section-title{font-size:13px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:.8px;margin-bottom:14px}
 .section{margin-bottom:32px}
 
-/* テーブル一覧カード */
+/* テーブル一覧カード（見出しごとに分ける。カードはキーボードで選べるよう <button>） */
+.tbl-group + .tbl-group{margin-top:20px}
+.tbl-group-title{font-size:12px;font-weight:600;color:var(--text-secondary);margin-bottom:10px}
 .tables-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
-.tbl-card{background:var(--bg-elevated);border:1px solid var(--border);border-radius:10px;padding:16px;cursor:pointer;transition:all .15s}
+.tbl-card{display:block;width:100%;text-align:left;font:inherit;color:inherit;background:var(--bg-elevated);border:1px solid var(--border);border-radius:10px;padding:16px;cursor:pointer;transition:border-color .15s,background-color .15s}
 .tbl-card:hover{border-color:var(--accent);background:var(--accent-soft-bg)}
 .tbl-card.active{border-color:var(--accent-text);background:var(--accent-deep-bg)}
-.tbl-card-name{font-size:13px;font-weight:600;color:var(--text);margin-bottom:8px;font-family:'Consolas','Menlo',monospace}
-.tbl-card-meta{display:flex;justify-content:space-between;font-size:11px;color:var(--text-muted)}
-.tbl-card-rows{font-size:20px;font-weight:700;color:var(--accent-text);margin:4px 0}
+.tbl-card-name{display:block;font-size:13px;font-weight:600;color:var(--text);margin-bottom:8px;font-family:'Consolas','Menlo',monospace}
+.tbl-card-meta{display:flex;justify-content:space-between;gap:8px;font-size:11px;color:var(--text-muted)}
+.tbl-card-rows{display:block;font-size:20px;font-weight:700;color:var(--accent-text);margin:4px 0}
 /* 狭い幅ではカードの列を減らし、テーブル名を途中で折り返す。4列のままだと等幅のテーブル名が
    縮まず、ページ全体が 639px に広がっていた（#863・375px で実測） */
 @media (max-width: 768px){
@@ -85,6 +87,8 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 .er-entity-col.fk{color:var(--status-good-text)}
 .er-relations-list{margin-top:16px;display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--text-secondary)}
 .er-relation-row{font-family:'Consolas',monospace;padding:6px 10px;background:var(--bg-sunken);border-radius:6px;border-left:3px solid var(--accent)}
+.er-note{font-size:12px;color:var(--text-secondary);line-height:1.7;padding:2px 10px}
+.er-note code{font-family:'Consolas',monospace;font-size:11px;color:var(--text-body)}
 
 /* タブ */
 .tabs{display:flex;gap:2px;background:var(--bg-sunken);padding:4px;border-radius:8px;margin-bottom:16px;width:fit-content}
@@ -141,16 +145,29 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 .input,.select{background:var(--bg-sunken);border:1px solid var(--border-muted);color:var(--text);padding:6px 10px;border-radius:5px;font-size:12px;font-family:'Consolas',monospace}
 .input:focus,.select:focus{border-color:var(--accent)}
 .page-info{font-size:12px;color:var(--text-muted)}
+.csv-note.is-error{color:var(--status-bad-text)}
 
 /* 企業ドリルダウン */
 .drilldown-box{background:var(--bg-elevated);border:1px solid var(--border);border-radius:10px;padding:20px}
 .drilldown-form{display:flex;gap:8px;margin-bottom:16px}
 .drilldown-section{margin-top:20px;padding-top:16px;border-top:1px solid var(--border)}
 .drilldown-section h3{font-size:13px;color:var(--accent-text);margin-bottom:10px;font-family:'Consolas',monospace}
-.kv-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:6px 14px;font-size:12px;font-family:'Consolas',monospace}
-.kv-row{display:flex;justify-content:space-between;padding:4px 8px;background:var(--bg-sunken);border-radius:4px}
-.kv-key{color:var(--text-muted)}
-.kv-val{color:var(--text-body)}
+.drill-link-row{margin-bottom:14px;font-weight:600}
+.drill-note{font-size:12px;color:var(--text-secondary);margin-bottom:10px;line-height:1.6}
+.drill-tables{display:flex;flex-wrap:wrap;gap:6px}
+.drill-table-btn{display:inline-flex;align-items:center;gap:6px;background:var(--bg-sunken);border:1px solid var(--border-muted);color:var(--text-body);border-radius:6px;padding:5px 10px;font-size:12px;font-family:'Consolas',monospace;cursor:pointer}
+.drill-table-btn:hover{background:var(--bg-hover);color:var(--text)}
+.drill-table-btn.is-empty{color:var(--text-muted)}
+.drill-table-count{font-weight:700;color:var(--accent-text)}
+.drill-table-btn.is-empty .drill-table-count{color:var(--text-muted);font-weight:400}
+.drill-fin-wrap{max-height:300px}
+.kv-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 14px;font-size:12px;font-family:'Consolas',monospace}
+.kv-row{display:flex;justify-content:space-between;gap:10px;padding:4px 8px;background:var(--bg-sunken);border-radius:4px}
+.kv-key{color:var(--text-muted);flex-shrink:0}
+.kv-val{color:var(--text-body);text-align:right;overflow-wrap:anywhere;min-width:0}
+@media (max-width: 480px){
+  .kv-grid{grid-template-columns:minmax(0,1fr)}
+}
 
 .empty-msg{padding:32px;text-align:center;color:var(--text-muted);font-size:13px}
 .loading{padding:24px;text-align:center;color:var(--text-muted);font-size:12px}
@@ -196,7 +213,7 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
   <!-- テーブル一覧 -->
   <div class="section">
     <div class="section-title">テーブル一覧</div>
-    <div class="tables-grid" id="tables-grid">
+    <div id="tables-grid">
       <div class="loading">読み込み中...</div>
     </div>
   </div>
@@ -239,6 +256,7 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
             <button class="btn btn-outline btn-sm" id="prev-page">← 前</button>
             <button class="btn btn-outline btn-sm" id="next-page">次 →</button>
             <button class="btn btn-sm" id="download-csv">CSV ダウンロード</button>
+            <span class="page-info csv-note" id="csv-note" aria-live="polite"></span>
           </div>
         </div>
         <div class="table-wrap" id="preview-wrap">
@@ -263,7 +281,7 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
     <div class="section-title">企業別ドリルダウン</div>
     <div class="drilldown-box">
       <div class="drilldown-form">
-        <input class="input" id="drill-code" placeholder="EDINETコード（例: E00001 → E000001）" style="flex:1;max-width:300px">
+        <input class="input" id="drill-code" placeholder="EDINETコード（例: E02167）" aria-label="EDINETコード" style="flex:1;max-width:300px">
         <button class="btn" id="drill-btn">横断検索</button>
       </div>
       <div id="drill-result"></div>
