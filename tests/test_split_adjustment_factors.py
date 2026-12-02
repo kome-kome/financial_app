@@ -944,3 +944,84 @@ class TestEarningsYieldUsesTheSameFactorAsPer:
     def test_orm_has_the_column(self):
         from database import FinancialMetric
         assert "earnings_yield" in FinancialMetric.__table__.columns
+
+
+class TestPostPeriodReachesTheTable:
+    """残した `C ÷ AdjC` が係数表まで届く（#1357）。"""
+    AS_OF = "2026-09-09"
+
+    def _seed(self, db, make_fin, ec="E00003"):
+        for year, bps in ((2025, 2000.0), (2026, 2200.0)):
+            db.add(make_fin(edinet_code=ec, year=year, period_end=date(year, 3, 31), issued_shares=1000.0,
+                            bs_bps=bps, bs_total_equity=bps * 1000.0, pl_eps=100.0, dps=20.0, stock_price=200.0,
+                            per=2.0, pbr=0.1, div_yield=10.0, market_cap=0.2))
+        db.commit()
+
+    def _store(self, db, ratios, as_of=None):
+        import json
+
+        from database import KEY_JQUANTS_PENDING_ADJ, upsert_setting
+        upsert_setting(db, KEY_JQUANTS_PENDING_ADJ, json.dumps(
+            {"version": 1, "as_of": as_of or self.AS_OF, "n_companies": 3700, "ratios": ratios}))
+
+    def _price(self, db, close, ec="E00003"):
+        from database import StockPriceDaily
+        db.add(StockPriceDaily(edinet_code=ec, trade_date=self.AS_OF, close=close))
+        db.commit()
+
+    def _factors(self, db, ec="E00003"):
+        return {r.year: r.factor for r in db.query(SplitAdjustmentFactor).filter_by(edinet_code=ec).all()}
+
+    def test_stored_ratio_is_written_when_the_db_price_is_on_the_official_scale(self, db, make_fin, caplog):
+        _seed_split_company(db, make_fin)
+        self._seed(db, make_fin)
+        self._price(db, 200.0)
+        self._store(db, {"E00003": {"ratio": 10.0, "adj_close": 200.0}})
+        with caplog.at_level("INFO", logger="collector"):
+            rebuild_split_adjustment_factors(db)
+        assert self._factors(db) == {2025: pytest.approx(10.0), 2026: pytest.approx(10.0)}
+        assert "最新の通期より後" in caplog.text and "E00003×10" in caplog.text
+
+    @pytest.mark.parametrize("close", [2000.0, None])
+    def test_unrepaired_or_missing_price_is_not_corrected(self, db, make_fin, close):
+        """DB の株価が分割前の単位のまま（修復待ち）か、その日の株価が無い社には入れない。"""
+        _seed_split_company(db, make_fin)
+        self._seed(db, make_fin)
+        if close is not None:
+            self._price(db, close)
+        self._store(db, {"E00003": {"ratio": 10.0, "adj_close": 200.0}})
+        rebuild_split_adjustment_factors(db)
+        assert self._factors(db) == {}
+
+    def test_nothing_stored_is_logged_as_a_warning(self, db, make_fin, caplog):
+        _seed_split_company(db, make_fin)
+        with caplog.at_level("WARNING", logger="collector"):
+            rebuild_split_adjustment_factors(db)
+        assert "1 件も入れていない" in caplog.text
+
+    def test_stale_value_is_logged_as_a_warning(self, db, make_fin, caplog):
+        _seed_split_company(db, make_fin)
+        self._store(db, {}, as_of="2020-01-06")
+        with caplog.at_level("WARNING", logger="collector"):
+            rebuild_split_adjustment_factors(db)
+        assert "2020-01-06" in caplog.text and "止まっている" in caplog.text
+
+    def test_broken_value_raises_and_keeps_the_table(self, db, make_fin):
+        """読めないことを「分割は無かった」と読まない。既存の表には触らない。"""
+        from database import KEY_JQUANTS_PENDING_ADJ, upsert_setting
+        _seed_split_company(db, make_fin)
+        rebuild_split_adjustment_factors(db)
+        before = db.query(SplitAdjustmentFactor).count()
+        upsert_setting(db, KEY_JQUANTS_PENDING_ADJ, "{}")
+        with pytest.raises(ValueError):
+            rebuild_split_adjustment_factors(db)
+        assert db.query(SplitAdjustmentFactor).count() == before > 0
+
+    def test_post_period_alone_is_not_a_working_detector(self, db, make_fin):
+        """検出が壊れた晩（検出 0 件）を、公式から足した行で「作れた」ことにしない。"""
+        _seed_quiet_company(db, make_fin)
+        self._seed(db, make_fin)
+        self._price(db, 200.0)
+        self._store(db, {"E00003": {"ratio": 10.0, "adj_close": 200.0}})
+        with pytest.raises(RuntimeError):
+            rebuild_split_adjustment_factors(db)

@@ -763,7 +763,7 @@ class TestConsistencyCrossCheck:
     def test_ledger_multiplies_the_split_with_the_registered_spinoff(self):
         """Issue #751 の完了条件。2019〜2024 はスピンオフ（#740）と分割の積、2025 は分割だけ。"""
         led = C.compute_ledger(real_rows("E02086", self.BUFFALO), official=self.BUFFALO_OFFICIAL,
-                               coverage={}, series={}, consistency_crosscheck=True)
+                               coverage={}, series={}, pending=None, consistency_crosscheck=True)
         spinoff = 3820.0 / (3820.0 - 1760.0)
         assert [led.factors[("E02086", y)] for y in range(2019, 2025)] == [
             pytest.approx(2.0 * spinoff)] * 6
@@ -1097,13 +1097,13 @@ class TestInPeriodDecomposition:
 
     def test_ledger_passes_the_flag_and_the_factor_rows_carry_both_events(self):
         rows = real_rows("E35140", self.E35140)
-        led = C.compute_ledger(rows, official={}, coverage={}, series={}, in_period_decompose=True)
+        led = C.compute_ledger(rows, official={}, coverage={}, series={}, pending=None, in_period_decompose=True)
         assert led.factors[("E35140", 2021)] == pytest.approx(4.0)
         r = next(x for x in led.factor_rows() if x["year"] == 2021)
         assert (r["n_events"], r["kinds"]) == (2, "split")
         # 検出として数える（係数表の安全網は登録表のスピンオフだけを除く）
         assert sorted(e.source for e in led.detected_events()) == ["bps", "in_period"]
-        off = C.compute_ledger(rows, official={}, coverage={}, series={}, in_period_decompose=False)
+        off = C.compute_ledger(rows, official={}, coverage={}, series={}, pending=None, in_period_decompose=False)
         assert off.factors[("E35140", 2021)] == pytest.approx(2.0)
 
     def test_split_year_row_gets_the_post_period_lags(self):
@@ -1362,7 +1362,7 @@ class TestBasisLags:
         for r in real_rows("E02086", cc.BUFFALO):
             d, px, mc = self.BUFFALO_MARKET[r.year]
             rows.append(r._replace(dps=d, stock_price=px, market_cap=mc))
-        led = C.compute_ledger(rows, official=cc.BUFFALO_OFFICIAL, coverage={}, series={},
+        led = C.compute_ledger(rows, official=cc.BUFFALO_OFFICIAL, coverage={}, series={}, pending=None,
                                consistency_crosscheck=True)
         assert led.shares_lags == {("E02086", 2026): pytest.approx(2.0)}
         assert led.dps_lags == {("E02086", 2026): pytest.approx(2.0)}
@@ -1383,11 +1383,11 @@ class TestBasisLags:
         """
         rows = [r._replace(market_cap=r.stock_price * r.issued_shares / 1e6)
                 for r in TestBpsPath()._rows()]
-        led = C.compute_ledger(rows, official={}, coverage={}, series={})
+        led = C.compute_ledger(rows, official={}, coverage={}, series={}, pending=None)
         assert led.shares_lags == {("E03137", 2024): pytest.approx(2.0)}
 
     def test_factor_rows_skip_only_rows_where_everything_is_one(self):
-        led = C.compute_ledger(self._post_period_rows(), official={}, coverage={}, series={})
+        led = C.compute_ledger(self._post_period_rows(), official={}, coverage={}, series={}, pending=None)
         assert [(r["year"], r["factor"], r["shares_lag"], r["dps_lag"], r["n_events"], r["kinds"])
                 for r in led.factor_rows()] == [
             (2020, 2.0, 1.0, 1.0, 1, "split"),
@@ -1816,7 +1816,7 @@ class TestLedger:
     台帳の役目は、F の表と TTM の分割窓を**同じ検出・同じ公式イベント**から作ること。
     読み手ごとに入力を組み立てていた頃は、登録表を通る読み手と通らない読み手ができた（#739・#740）。
     """
-    NO_INPUT = dict(official={}, coverage={}, series={})
+    NO_INPUT = dict(official={}, coverage={}, series={}, pending=None)
 
     def _split_rows(self, ec="E00001"):
         """2021 年に 1:2 分割した社。F は 2019 / 2020 の行だけが 2.0。"""
@@ -1859,7 +1859,7 @@ class TestLedger:
         """
         seen = self._spy(monkeypatch)
         official = {"E00001": [("2020-10-01", 0.5)], "E00009": [("2024-04-01", 0.25)]}
-        ledger = C.compute_ledger(self._split_rows(), official=official, coverage={}, series={})
+        ledger = C.compute_ledger(self._split_rows(), official=official, coverage={}, series={}, pending=None)
 
         assert seen["official_events"] == ledger.official == official
         from_windows = {
@@ -1872,7 +1872,7 @@ class TestLedger:
     def test_coverage_is_merged_inside(self, monkeypatch):
         """受信区間は生のまま渡してよい。併合（`merge_spans`）は台帳の中で1回だけ通す。"""
         seen = self._spy(monkeypatch)
-        C.compute_ledger(self._split_rows(), official={}, series={},
+        C.compute_ledger(self._split_rows(), official={}, series={}, pending=None,
                          coverage={"E00001": [("2025-01-06", "2026-06-22"),
                                               ("2024-06-24", "2025-06-30")]})
         assert seen["official_coverage"] == {"E00001": [("2024-06-24", "2026-06-22")]}
@@ -1910,7 +1910,7 @@ class TestLedger:
         seen = self._spy(monkeypatch)
         official = {self.WITHHELD_EC: [("2026-09-11", self.RIGHTS), ("2027-01-05", 0.5)],
                     "E00001": [("2020-10-01", 0.5)]}
-        ledger = C.compute_ledger(self._split_rows(), official=official, coverage={}, series={})
+        ledger = C.compute_ledger(self._split_rows(), official=official, coverage={}, series={}, pending=None)
 
         kept = {self.WITHHELD_EC: [("2027-01-05", 0.5)], "E00001": [("2020-10-01", 0.5)]}
         assert seen["official_events"] == ledger.official == kept
@@ -1926,7 +1926,7 @@ class TestLedger:
     def test_company_left_without_official_events_is_as_if_it_had_none(self, monkeypatch):
         """窓の中のイベントしか持たない社は、公式イベントを持たない社と同じ扱いになる。"""
         self._register_withheld(monkeypatch)
-        ledger = C.compute_ledger(self._split_rows(), coverage={}, series={},
+        ledger = C.compute_ledger(self._split_rows(), coverage={}, series={}, pending=None,
                                   official={self.WITHHELD_EC: [("2026-09-11", self.RIGHTS)]})
         assert ledger.official == {}
         assert self.WITHHELD_EC not in ledger.windows_by_company()
@@ -1951,7 +1951,7 @@ class TestLedger:
         rows = [row(2026, 1000.0, 300.0, ec=self.WITHHELD_EC),
                 row(2027, 1500.0, 200.0, ec=self.WITHHELD_EC)]
         inputs = dict(official={self.WITHHELD_EC: [("2026-09-11", self.RIGHTS)]},
-                      coverage={self.WITHHELD_EC: [("2026-01-05", "2027-06-30")]}, series={})
+                      coverage={self.WITHHELD_EC: [("2026-01-05", "2027-06-30")]}, series={}, pending=None)
 
         unregistered = C.compute_ledger(rows, **inputs)
         assert unregistered.factors[(self.WITHHELD_EC, 2026)] == pytest.approx(1.5)
@@ -2091,3 +2091,172 @@ def test_canonical_ratios_are_log_sorted_and_unique():
     assert len(set(C.CANONICAL_RATIOS)) == len(C.CANONICAL_RATIOS)
     assert all(r > 0 for r in C.CANONICAL_RATIOS)
     assert math.isclose(min(C.CANONICAL_RATIOS), 1 / 20)
+
+
+class TestPostPeriodSplits:
+    """最新の通期より後の分割を F に入れる（#1357・ADR-0055 決定4-14）。
+
+    検出器は通期の行どうしを比べるので、分割の後の行がまだ無い社には見えない。株価だけが分割後の単位に
+    なり、per / pbr が分割の比だけ小さく出た（2026-12-02 実測 101 社・M-6 の上位 10 社のうち 8 社）。
+    **誤って入れると、正しかった値が比の倍だけずれる**（どの値も妥当な株価指標なのでエラーは出ない）ので、
+    入れない条件を 1 つずつ縛る。
+    """
+    EC = "E00001"
+    AS_OF = "2026-09-09"
+
+    def _rows(self, *, last_shares=1000.0, last_bps=220.0, last_equity=220_000.0, period_end="2026-03-31"):
+        return [row(2025, 1000.0, 200.0, ec=self.EC, equity=200_000.0),
+                row(2026, last_shares, last_bps, ec=self.EC, equity=last_equity, period_end=period_end)]
+
+    def _pending(self, ratios=None, unverified=None, as_of=None):
+        return C.PendingAdjustments(as_of or self.AS_OF, {self.EC: 10.0} if ratios is None else ratios,
+                                    unverified or {})
+
+    def _ledger(self, rows=None, *, official=None, pending="default", **kw):
+        return C.compute_ledger(self._rows() if rows is None else rows, official=official or {},
+                                coverage={}, series={},
+                                pending=self._pending() if pending == "default" else pending, **kw)
+
+    def _why(self, ledger):
+        return ledger.stats["post_period"]["skipped"]
+
+    def _direct(self, rows, events=(), official=None, pending=None):
+        """検出器を通さずに判定だけを呼ぶ（検出イベントを自分で決める）。"""
+        return C._post_period_events(rows, list(events), official or {}, pending or self._pending())
+
+    # ── 入れる ──
+    def test_undated_split_reaches_every_row_of_the_company(self):
+        """公式の期日がまだ出ていない分割（エンバーゴの中）でも、残した比で全部の行に入る。"""
+        ledger = self._ledger()
+        assert ledger.factors == {(self.EC, 2025): pytest.approx(10.0), (self.EC, 2026): pytest.approx(10.0)}
+        (r, _) = ledger.factor_rows()
+        assert (r["kinds"], r["n_events"], r["shares_lag"]) == ("post_period", 1, 1.0)
+        assert ledger.stats["post_period"]["n_events"] == 1
+
+    def test_dated_and_undated_are_multiplied_once_each(self):
+        """期日つき（残した日まで）× 残した比（残した日より後）。残した日より後の期日つきは掛けない。"""
+        official = {self.EC: [("2025-10-01", 0.25),        # 期末より前＝もう行に入っている
+                              ("2026-06-29", 0.5),         # 期末より後・残した日より前
+                              ("2026-09-29", 0.1)]}        # 残した日より後＝残した比に入っている
+        ledger = self._ledger(official=official)
+        assert ledger.factors[(self.EC, 2026)] == pytest.approx(2.0 * 10.0)
+
+    def test_dated_split_alone_is_enough(self):
+        """残した日には差が無くなっていても（分割が残した日より前）、期日つきの公式から入る。"""
+        ledger = self._ledger(official={self.EC: [("2026-06-29", 0.1)]}, pending=self._pending(ratios={}))
+        assert ledger.factors[(self.EC, 2026)] == pytest.approx(10.0)
+
+    def test_reverse_split_goes_the_other_way(self):
+        ledger = self._ledger(pending=self._pending(ratios={self.EC: 0.1}))
+        assert ledger.factors[(self.EC, 2026)] == pytest.approx(0.1)
+
+    def test_multiplies_with_a_detected_split_of_an_older_year(self):
+        rows = [row(2024, 500.0, 400.0, ec=self.EC, equity=200_000.0)] + self._rows()
+        ledger = self._ledger(rows)
+        assert ledger.factors[(self.EC, 2024)] == pytest.approx(2.0 * 10.0)
+        assert ledger.factors[(self.EC, 2026)] == pytest.approx(10.0)
+
+    # ── 入れない ──
+    def test_nothing_is_added_without_a_stored_ratio(self):
+        """残した値が無ければ 1 件も入れない（公式の期日があっても）。"""
+        ledger = self._ledger(official={self.EC: [("2026-06-29", 0.1)]}, pending=None)
+        assert ledger.factor_rows() == [] and ledger.stats["post_period"]["as_of"] is None
+
+    def test_default_can_be_switched_off(self):
+        assert self._ledger(post_period=False).factor_rows() == []
+        assert C.DEFAULT_POST_PERIOD is True
+
+    def test_price_not_on_the_official_scale_is_left_alone(self):
+        """DB の株価が公式と違う単位の社（公式だけが調整する企業イベント・株価の修復待ち）には入れない。"""
+        ledger = self._ledger(pending=self._pending(ratios={}, unverified={self.EC: 1.5}))
+        assert ledger.factor_rows() == [] and self._why(ledger) == {"price_not_adjusted": 1}
+
+    def test_withheld_company_does_not_use_the_undated_ratio(self, monkeypatch):
+        monkeypatch.setitem(C.WITHHELD_OFFICIAL_ADJUSTMENTS, self.EC,
+                            (("2026-09-01", "2026-12-31", 0.1, "テスト用の登録"),))
+        ledger = self._ledger()
+        assert ledger.factor_rows() == [] and self._why(ledger) == {"withheld": 1}
+
+    def test_per_share_already_restated_is_left_alone(self):
+        """分割を決めた後に出た決算は、1 株指標だけ先に分割後へ書き直される（株数は期末のまま）。F は 1 が正しい。"""
+        events, stats = self._direct(self._rows(last_bps=22.0))
+        assert events == [] and stats["skipped"] == {"restated": 1}
+
+    def test_event_the_detector_already_put_on_the_row_is_not_counted_twice(self):
+        """期末後分割（第2経路）が公式の倍率で既に入っている年の行には足さない。"""
+        rows = [row(2025, 1000.0, 200.0, eps=100.0, ec=self.EC, equity=200_000.0),
+                row(2026, 1000.0, 22.0, eps=11.0, ec=self.EC, equity=220_000.0)]
+        ledger = self._ledger(rows, official={self.EC: [("2026-04-01", 0.1)]}, pending=self._pending(ratios={}))
+        assert ledger.factors[(self.EC, 2025)] == pytest.approx(10.0)       # 検出器の 1 回だけ
+        assert ledger.factors[(self.EC, 2026)] == pytest.approx(1.0)
+        assert self._why(ledger) == {"already_on_row": 1}
+
+    def test_detected_event_that_does_not_match_is_not_guessed(self):
+        """その年の期末後分割と倍率が合わない＝2 つ目の分割か同じ分割かを決められない。入れない。"""
+        rows = [row(2025, 1000.0, 200.0, eps=100.0, ec=self.EC, equity=200_000.0),
+                row(2026, 1000.0, 22.0, eps=11.0, ec=self.EC, equity=220_000.0)]
+        ledger = self._ledger(rows, official={self.EC: [("2026-04-01", 0.1)]},
+                              pending=self._pending(ratios={self.EC: 3.0}))
+        assert ledger.factors[(self.EC, 2026)] == pytest.approx(1.0)
+        assert self._why(ledger) == {"ambiguous_with_detected": 1}
+
+    def test_row_whose_period_ends_after_the_stored_day_is_not_split_twice(self):
+        """決算が出た直後は、期中の分割がまだ「残した日より後」に入っている。株数が動いた行には足さない。"""
+        rows = self._rows(last_shares=10_000.0, last_bps=22.0, period_end="2026-09-30")
+        ledger = self._ledger(rows)
+        assert ledger.factors[(self.EC, 2026)] == pytest.approx(1.0)
+        assert ledger.factors[(self.EC, 2025)] == pytest.approx(10.0)       # 検出器（第1経路）の 1 回だけ
+        assert self._why(ledger) == {"already_on_row": 1}
+
+    def test_moved_shares_that_the_detector_did_not_take_are_not_split_either(self):
+        """検出器が採らなかった組（検出イベント無し）でも、期末が残した日より後で株数が動いた行には足さない。"""
+        moved = self._rows(last_shares=10_000.0, last_bps=22.0, period_end="2026-09-30")
+        events, stats = self._direct(moved)
+        assert events == [] and stats["skipped"] == {"moved_on_row": 1}
+        # 期末が残した日より前なら、残した比は必ず期末より後の分割（同じ比でもう 1 回割った社）
+        again, _ = self._direct(self._rows(last_shares=10_000.0, last_bps=22.0))
+        assert [e.canonical for e in again] == [pytest.approx(10.0)]
+
+    def test_row_ending_after_the_stored_day_still_gets_a_later_split(self):
+        """期末が残した日より後でも、株数も 1 株指標も動いていなければ、期末より後の分割と読む。"""
+        ledger = self._ledger(self._rows(period_end="2026-09-30"))
+        assert ledger.factors[(self.EC, 2026)] == pytest.approx(10.0)
+
+    def test_company_without_equity_is_left_alone(self):
+        """整合度を計算できない（純資産が空）社には入れない。"""
+        ledger = self._ledger(self._rows(last_equity=None))
+        assert ledger.factor_rows() == [] and self._why(ledger) == {"no_consistency": 1}
+
+    def test_unusable_latest_row_is_left_alone(self):
+        ledger = self._ledger(self._rows(last_bps=None))
+        assert ledger.factor_rows() == [] and self._why(ledger) == {"unusable_latest": 1}
+
+    def test_rounding_of_the_closing_price_is_not_a_split(self):
+        ledger = self._ledger(pending=self._pending(ratios={self.EC: 1.0004}))
+        assert ledger.factor_rows() == [] and self._why(ledger) == {"net_one": 1}
+
+    def test_split_and_merge_that_cancel_out_are_not_an_event(self):
+        ledger = self._ledger(official={self.EC: [("2026-06-29", 0.1)]},
+                              pending=self._pending(ratios={self.EC: 0.1}))
+        assert ledger.factor_rows() == [] and self._why(ledger) == {"net_one": 1}
+
+    # ── ほかの読み手 ──
+    def test_is_not_a_detected_event(self):
+        """安全網（検出 0 件なら表に触らない）とリークの測定は、検出器のイベントだけを数える。"""
+        ledger = self._ledger()
+        assert [e.source for e in ledger.events] == ["post_period"]
+        assert ledger.detected_events() == []
+        assert ledger.shares_lags == {} and ledger.dps_lags == {}
+
+    def test_ttm_windows_hold_each_split_once(self):
+        """期日つきは official の窓、未公表は「残した日より後」の窓。イベントからもう 1 つ窓を作らない。"""
+        ledger = self._ledger(official={self.EC: [("2026-06-29", 0.5)]})
+        ws = ledger.windows_by_company()[self.EC]
+        assert sorted((w.start.isoformat(), w.canonical, w.source) for w in ws) == [
+            ("2026-06-28", 2.0, "official"), (self.AS_OF, 10.0, "official")]
+        assert C.factor_after(ws, date(2026, 5, 10)) == pytest.approx(20.0)
+
+    def test_inputs_still_fail_without_pending(self):
+        """渡し忘れると最新の通期より後の補正が黙って外れる＝必須のキーワードにする。"""
+        with pytest.raises(TypeError):
+            C.compute_ledger(self._rows(), official={}, coverage={}, series={})

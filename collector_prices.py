@@ -23,7 +23,8 @@ from database import (
     StockPriceDaily, StockPriceWeekly, DAILY_WINDOW_DAYS,
     record_prices_batch, trim_daily, latest_prices, prices_on_or_after,
     upsert_macro_batch, sync_active_status, db_timeouts,
-    get_setting, upsert_setting, KEY_SCALE_BAND_VERDICTS, KEY_YAHOO_SCALE_REJECTIONS,
+    get_setting, upsert_setting, KEY_JQUANTS_PENDING_ADJ, KEY_SCALE_BAND_VERDICTS,
+    KEY_YAHOO_SCALE_REJECTIONS,
     upsert_jquants_adj_factor_events,
 )
 
@@ -48,6 +49,37 @@ from collector_utils import (
 # 企業イベントの知識（公式 AdjFactor の判定・登録済みスピンオフ）は台帳が唯一の源（#746・ADR-0062）。
 from corporate_actions import (WITHHELD_OFFICIAL_ADJUSTMENTS, adj_factor_event, before_spinoff_ex_date,
                                snap_to_canonical, spinoff_factor)
+
+
+# `C ÷ AdjC` を残す日に要る、普通株の社数の下限（#1357）。東証の普通株は約 3,700 社で、応答はページに分かれる。
+# 途中で切れた日を残すと、載らなかった社の分割が「無かった」ことになる（エラーは出ない）。
+PENDING_ADJ_MIN_COMPANIES = 3000
+
+
+def pending_adj_snapshot(as_of: str, closes: dict) -> Optional[dict]:
+    """1 営業日ぶんの `{edinet_code: (C, AdjC)}` を、残す形へ直す（#1357・純関数）。社数が足りない日は None。
+
+    `C ÷ AdjC` は「その日より後の調整の積」（株数比の向き: 1:2 分割なら 2.0）。エンバーゴ（直近 12 週）の中の
+    分割も入っているのは、`AdjC` だけは過去の行へ遅れなく遡って反映されるため（2026-12-02 の実測: 9/9 の行で
+    名前の分かっている 10 社すべてが知られている比と一致・#1336）。食い違わない社は持たない。
+    """
+    if len(closes) < PENDING_ADJ_MIN_COMPANIES:
+        return None
+    ratios = {ec: {"ratio": c / a, "adj_close": a}
+              for ec, (c, a) in sorted(closes.items()) if not same_price_scale(c, a)}
+    return {"version": 1, "as_of": as_of, "n_companies": len(closes), "ratios": ratios}
+
+
+def record_pending_adj(db, snapshot: dict) -> bool:
+    """`pending_adj_snapshot` を `app_settings` へ丸ごと置き換えて残す。書いたら True。
+
+    **古い日で新しい日を上書きしない**——手動の収集（過去の日付の取り直し）も同じ関数を通る。
+    """
+    raw = get_setting(db, KEY_JQUANTS_PENDING_ADJ)
+    if raw is not None and str(json.loads(raw).get("as_of", "")) > snapshot["as_of"]:
+        return False
+    upsert_setting(db, KEY_JQUANTS_PENDING_ADJ, json.dumps(snapshot, ensure_ascii=False))
+    return True
 
 
 async def _save_price_batch_with_retry(db, batch: list) -> int:
@@ -365,6 +397,9 @@ async def collect_stock_price_history_jquants(
     # 公式 `AdjFactor` のイベント（#661）。{(edinet_code, 日付): (AdjFactor, 5桁コード)}。
     # 応答には全銘柄ぶん載っているのに捨てていた値で、分割補正の第2経路が最新年の倍率に使う。
     adj_events: dict = {}
+    # 受け取った最新の営業日の `(日付, {edinet_code: (C, AdjC)})`（#1357）。持つのは 1 日ぶんだけ
+    # （手動の全期間の収集で 2 年ぶんを溜めない）。`dates` は昇順なので、足りた日で置き換えていく。
+    pending_day: dict = {}
 
     async def _jquants_batch_gen(session):
         completed = 0
@@ -467,6 +502,7 @@ async def collect_stock_price_history_jquants(
                 continue
 
             records = []
+            day_closes: dict = {}
             for q in quote_rows:
                 code        = str(q.get("Code", ""))
                 sec_code    = code[:4]   # J-Quants は "13010"（5桁）→ 先頭4桁が証券コード
@@ -480,6 +516,9 @@ async def collect_stock_price_history_jquants(
                 _f = adj_factor_event(q)
                 if _f is not None and is_common_stock_code(code) and q.get("Date"):
                     adj_events[(edinet_code, str(q["Date"])[:10])] = (_f, code)
+                # 下の選別（`AdjC != C` を捨てる）より前に、比を溜める（#1357）。普通株だけなのは上と同じ理由。
+                if is_common_stock_code(code) and q.get("C") and q.get("AdjC"):
+                    day_closes[edinet_code] = (float(q["C"]), float(q["AdjC"]))
                 # V2: AdjC 等は株式分割・併合を遡及反映した調整後値（Issue #314）。
                 # 未調整の C/O/H/L/Vo を使うと分割日を境に系列が段差になりリターン計算が破綻する。
                 close_val = q.get("AdjC")
@@ -527,6 +566,9 @@ async def collect_stock_price_history_jquants(
                     })
                 except (KeyError, ValueError, TypeError):
                     continue
+
+            if len(day_closes) >= PENDING_ADJ_MIN_COMPANIES:
+                pending_day.update(as_of=date_str, closes=day_closes)
 
             # 同一 edinet_code に複数の J-Quants コードが対応する場合（優先株等）に
             # ON CONFLICT DO UPDATE の CardinalityViolation を防ぐため重複排除。
@@ -641,6 +683,22 @@ async def collect_stock_price_history_jquants(
             log.error(f"J-Quants: 公式 AdjFactor のイベント {len(adj_events)}件を保存できなかった"
                       f"（分割補正の最新年は倍率待ちのまま残る・#661）: {e}")
 
+    # 受け取った最新の営業日の `C ÷ AdjC` を残す（#1357）。扱いは上の AdjFactor と同じ——書けなかった晩は前に
+    # 残した値のまま台帳が動く（新しい分割が 1 晩遅れて入るだけ）。失敗は None で返し「残す日が無かった」と分ける。
+    pending_adj: Optional[str] = ""
+    snapshot = pending_adj_snapshot(pending_day["as_of"], pending_day["closes"]) if pending_day else None
+    if snapshot is not None:
+        try:
+            pending_adj = snapshot["as_of"] if record_pending_adj(db, snapshot) else ""
+            if pending_adj:
+                log.info(f"J-Quants: {snapshot['as_of']} の C÷AdjC を残した（{snapshot['n_companies']}社のうち"
+                         f"食い違い {len(snapshot['ratios'])}社＝その日より後に調整がある・#1357）")
+        except (SQLAlchemyError, ValueError) as e:
+            db.rollback()
+            pending_adj = None
+            log.error(f"J-Quants: {snapshot['as_of']} の C÷AdjC を保存できなかった"
+                      f"（分割直後の補正は前に残した値のまま・#1357）: {e}")
+
     if cancelled:
         return {"cancelled": True, "upserted": upserted_total,
                 "forbidden": fetch_stats["forbidden"], "all_forbidden": all_forbidden,
@@ -652,7 +710,7 @@ async def collect_stock_price_history_jquants(
                 "scale_mismatch_companies": sorted(scale_mismatch_ecs),
                 "spinoff_unadjusted": fetch_stats["spinoff_unadjusted"],
                 "spinoff_unadjusted_companies": sorted(spinoff_unadjusted_ecs),
-                "adj_factor_events": adj_factor_events}
+                "adj_factor_events": adj_factor_events, "pending_adj": pending_adj}
     if on_progress:
         on_progress(total, total, f"[完了] {total}日処理・{upserted_total}件追加/更新")
     return {"cancelled": False, "upserted": upserted_total, "days": total,
@@ -665,7 +723,7 @@ async def collect_stock_price_history_jquants(
             "scale_mismatch_companies": sorted(scale_mismatch_ecs),
             "spinoff_unadjusted": fetch_stats["spinoff_unadjusted"],
             "spinoff_unadjusted_companies": sorted(spinoff_unadjusted_ecs),
-            "adj_factor_events": adj_factor_events}
+            "adj_factor_events": adj_factor_events, "pending_adj": pending_adj}
 
 
 def _update_market_data_latest(db) -> int:

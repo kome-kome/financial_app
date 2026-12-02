@@ -18,10 +18,10 @@
 F や分割窓を得る道は2つだけにする。
 
 - 本番: `build_ledger(db)` ——入力（通期行・公式 `AdjFactor`・その受信区間・週次株価の系列）を
-  **台帳が自分で読む**。パイプラインは一晩に1回だけ作り、F の表の書き込み
+  **台帳が自分で読む**（catchup が残した `C ÷ AdjC` も・#1357）。パイプラインは一晩に1回だけ作り、F の表の書き込み
   （`rebuild_split_adjustment_factors(db, ledger=...)`）と TTM 合成
   （`ttm_composite.rebuild_ttm_financial_records(db, ledger=...)`）へ同じものを渡す。
-- テスト: `compute_ledger(rows, official=..., coverage=..., series=...)` ——DB に触らない。
+- テスト: `compute_ledger(rows, official=..., coverage=..., series=..., pending=...)` ——DB に触らない。
   入力は**すべてキーワードで必須**にしてある（1つ渡し忘れても検出はもっともらしい結果を返す）。
 
 **公式イベントは台帳が1回だけ読み、F の検出と TTM の窓の両方に同じ値を使う。** 公式イベントの
@@ -89,6 +89,12 @@ F に混ぜず（`>=` にすると per / pbr まで壊す）、別の係数 `sha
 **例外は登録表のスピンオフだけ**（#740）。株式分配型スピンオフは発行済株式数を変えないので、2列からは
 原理的に復元できない。登録表（`SPINOFF_ADJUSTMENTS`）の権利落ち日と係数から、期末が権利落ち日より前の
 年へ 1/係数 を掛ける（`_registered_spinoff_events`）。
+
+**最新の通期より後の分割は、検出器には原理的に見えない**（#1357・決定4-14）。検出器は通期の行どうしを比べるので、
+分割の後の行がまだ無い社には比べる相手が無く、次の本決算まで F が入らない。そこだけは公式の調整の積
+（期日つきの `AdjFactor` × catchup が残した `C ÷ AdjC`）を倍率にして、最新の通期の翌年のイベントとして足す
+（`_post_period_events`・既定は `DEFAULT_POST_PERIOD`）。足すのは、DB の株価が公式と同じ単位で、最新の通期の
+1 株指標が分割前の基準のままの社だけ。
 
 ## 構成
 
@@ -334,6 +340,18 @@ DEFAULT_CONSISTENCY_CROSSCHECK = True
 # 「期中 × 期末後」が窓（前期末−45日, 当期末+92日]の中の分割の積と一致（公式 2・Yahoo 4・不一致 0）、
 # 既存のイベントは 1 件も動かない。F が変わる行 14（6 社・2→4 など）、分割した年の行の遅れ 株数 +5・配当 +2。
 DEFAULT_IN_PERIOD_DECOMPOSE = True
+# 最新の通期より後の分割を F に入れるか（#1357・ADR-0055 決定4-14）。**`rebuild_split_adjustment_factors` が
+# 既定のまま呼ぶ＝ここが毎晩の係数表の中身を決める。** False にすると次の夜間で元へ戻る（係数表は全置換）。
+# 検出器の既定と違い、ここで入るのは公式の倍率そのもの（推定しない）。入れる条件は `_post_period_events`。
+DEFAULT_POST_PERIOD = True
+# 調整の積がこれより 1 に近ければ「調整なし」と読む。`C ÷ AdjC` は終値の丸めで 0.01% ほど揺れる
+# （実測 2.9999・3.0001）。分割・無償割当の実在する最小の比（1:1.1）より十分小さい。
+POST_PERIOD_MIN_RATIO = 1.01
+# DB の終値と公式 `AdjC` を「同じ単位」と読む許容（実測 101 社すべて 0.01% 以内）。
+PENDING_PRICE_TOL = 0.01
+# 残した値がこれより古ければ、catchup が続けて残せていない合図としてログに出す（日）。エンバーゴ 84 日に、
+# catchup が受け取る窓の古い側（today-90）と年末年始の休場を足した余裕。
+PENDING_ADJ_STALE_DAYS = 100
 # 合成（分割＋増資）とみなす残差の範囲。これを外れたら丸めずに unsnapped で別枠へ出す。
 COMPOSITE_LO, COMPOSITE_HI = 0.8, 1.25
 
@@ -419,12 +437,14 @@ class ShareEvent(NamedTuple):
     bps_ratio: float
     canonical: Optional[float]
     residual: float
-    kind: str            # split | reverse | composite | unsnapped | spinoff（登録表・#740）
+    # split | reverse | composite | unsnapped | spinoff（登録表・#740） | post_period（最新の通期より後・#1357）
+    kind: str
     # どちらの経路が拾ったか（#656）。"shares" は株数比を候補ゲートにした第1経路、
     # "bps" は `bs_bps` の年次比を候補ゲートにし `pl_eps` の比で交差検証した第2経路。
     # "registry" は検出器ではなく台帳が登録表から足したイベント（スピンオフ・#740）。
     # "in_period" は第2経路が採った組のうち、同じ年に株数も動いた期中の分割（#756）。倍率は当年の株数比を
     # 定番比へ寄せたもので、同じ (edinet_code, year) の "bps" のイベント（期末後の分）と対になる。
+    # "post_period" は検出器ではなく台帳が公式の倍率から足した、最新の通期より後のイベント（#1357）。
     # 既定値を持つのは、既存の呼び出し（テストの `ev()` ヘルパー含む）を壊さないため。
     source: str = "shares"
     # 第2経路の倍率を決めた第3の信号＝**翌年**の `issued_shares` 比（#659）。
@@ -444,6 +464,17 @@ class ShareEvent(NamedTuple):
     cross_check: Optional[str] = None
     # 第2経路のペアの整合度（#751）。計算できれば交差検証の種類によらず残す＝あとから照合できる。
     consistency: Optional[float] = None
+
+
+class PendingAdjustments(NamedTuple):
+    """catchup が残した `C ÷ AdjC`（#1357・`load_pending_adjustments`）。比は株数比の向き（1:2 分割なら 2.0）。
+
+    `ratios` は DB の株価が公式と同じ単位になっている社（公式と Yahoo の 2 つの書き手が一致）、`unverified` は
+    そうでない社（株価の修復待ち・その日の株価が無い・公式だけが調整する企業イベント）。**後者は F に入れない**。
+    """
+    as_of: str                      # 残した営業日 "YYYY-MM-DD"
+    ratios: Mapping[str, float]
+    unverified: Mapping[str, float]
 
 
 class MatchResult(NamedTuple):
@@ -1537,6 +1568,10 @@ def split_windows(events: Sequence, awaiting: Sequence[dict],
     """
     out: list = []
     for e in events:
+        if e.source == "post_period":
+            # 期日つきの公式は下の `official` の窓に、未公表の分は台帳が別の窓（`windows_by_company`）に
+            # 既に入っている。ここでも窓にすると同じ分割を 2 回掛ける（#1357）。
+            continue
         ex = _as_date(e.ex_date)
         if ex is not None:
             # 権利落ち日が 1 点で分かるので、公式イベントと同じ形の窓にする。会計年度全体の窓にすると、
@@ -1594,15 +1629,17 @@ class Ledger:
     # 期末後分割の年の行の基準の遅れ（#753・`basis_lags`）。{(edinet_code, year): 倍率} で、遅れのある行だけ。
     shares_lags: dict = field(default_factory=dict)
     dps_lags: dict = field(default_factory=dict)
+    # catchup が残した `C ÷ AdjC`（#1357）。TTM の窓（未公表の分）に使う。
+    pending: Optional[PendingAdjustments] = None
 
     def detected_events(self) -> list:
-        """検出器が見つけたイベントだけ（登録表のスピンオフ `source="registry"` を除く・#740）。
+        """検出器が見つけたイベントだけ（登録表のスピンオフ `registry`・最新の通期より後 `post_period` を除く）。
 
         読み手は2つ。係数表の安全網（`rebuild_split_adjustment_factors`）は、検出が壊れた晩を登録表の
         数行に紛れさせないためにこれで数える。リークの測定（`scripts/measure_split_leak.py`）は、
         分割の層だけを作るためにこれを使う。
         """
-        return [e for e in self.events if e.source != "registry"]
+        return [e for e in self.events if e.source not in ("registry", "post_period")]
 
     def factor_rows(self) -> list[dict]:
         """`split_adjustment_factors` へ書く行。F と2つの遅れが全部 1.0 の行は持たない（VIEW が COALESCE で 1.0 を埋める）。
@@ -1640,8 +1677,14 @@ class Ledger:
 
         検出イベント・第2経路の倍率待ち・公式イベント・登録表のスピンオフ（#740）を社ごとに
         `split_windows` で寄せる。倍率待ちは分割そのものは起きている（倍率が決まっていないだけ）ので、
-        材料の間にあれば TTM を作らない側へ効く。
+        材料の間にあれば TTM を作らない側へ効く。まだ期日の分からない調整（#1357）は「残した日より後のどこか」と
+        しか言えないので、残した日より後の全期間の窓にする＝その中に提出日がある TTM は作らない側へ倒れる。
         """
+        undated = {}
+        if self.pending is not None and _as_date(self.pending.as_of) is not None:
+            undated = {ec: SplitWindow(_as_date(self.pending.as_of), date.max, r, "official")
+                       for ec, r in self.pending.ratios.items()
+                       if ec not in WITHHELD_OFFICIAL_ADJUSTMENTS}
         events_by_ec: dict = defaultdict(list)
         awaiting_by_ec: dict = defaultdict(list)
         for e in self.events:
@@ -1649,9 +1692,10 @@ class Ledger:
         for a in ((self.stats.get("bps_path") or {}).get("awaiting_magnitude") or ()):
             awaiting_by_ec[a["edinet_code"]].append(a)
         return {
-            ec: split_windows(events_by_ec.get(ec, ()), awaiting_by_ec.get(ec, ()),
-                              self.official.get(ec, ()))
-            for ec in set(events_by_ec) | set(awaiting_by_ec) | set(self.official)
+            ec: (split_windows(events_by_ec.get(ec, ()), awaiting_by_ec.get(ec, ()),
+                               self.official.get(ec, ()))
+                 + ([undated[ec]] if ec in undated else []))
+            for ec in set(events_by_ec) | set(awaiting_by_ec) | set(self.official) | set(undated)
         }
 
 
@@ -1719,13 +1763,127 @@ def _registered_spinoff_events(rows: Sequence[AnnualRow]) -> tuple[list, list]:
     return events, applied
 
 
+def _post_period_events(rows: Sequence[AnnualRow], events: Sequence[ShareEvent],
+                        official: Mapping[str, Sequence[tuple[str, float]]],
+                        pending: Optional[PendingAdjustments]) -> tuple[list, dict]:
+    """最新の通期より後の分割を、公式の倍率から F の寄与イベントへ直す（#1357・ADR-0055 決定4-14）。純関数。
+
+    検出器は通期の行どうしを比べるので、分割の後の行がまだ無い社には見えない（次の本決算まで F が入らない）。
+    株価は権利落ち日から分割後の単位、1 株指標と株数は分割前のままなので、per / pbr / 時価総額が分割の比だけ
+    小さく出て、順位表の上位を占めた（2026-12-02 実測 101 社・M-6 の上位 10 社のうち 8 社）。
+
+    **倍率** ＝ 期日つきの公式 `AdjFactor`（期末より後・残した日まで）の積の逆数 × 残した `C ÷ AdjC`（残した日より後）。
+    残した日で必ず切る——残した日より後の期日つきを足すと同じ分割を 2 回掛ける。
+
+    **入れるのは、次を全部満たす社だけ**（迷う社には入れない。入れない理由は数えて毎晩のログへ出す）:
+
+    - DB の株価が公式と同じ単位（`PendingAdjustments.ratios`）。公式だけが調整する企業イベント（#652 の型）と、
+      株価の修復がまだの社はここで止まる。保留の窓に登録した社の未公表の分は使わない
+    - 最新の通期が検出器の使える行（株数・1 株純資産がある）で、整合度（`consistency_ratio`）が倍率より 1 に近い＝
+      1 株指標が分割前の基準のまま。1 株指標だけが先に書き直された期末後分割はここで止まる（その行の F は 1 が正しい）
+    - その年に検出済みのイベントが無い。期末後分割（第2経路）が倍率と同じなら既に入っている。違えば 2 つ目の
+      分割なのか同じ分割なのかを決められないので入れない
+    - 期末が残した日より後の行（決算が出た直後の数日）では、株数も動いていないこと。期中の分割が未公表の分に
+      まだ残っているので、動いていれば「既に行に入っている分割」と読む
+
+    イベントの年は最新の通期の翌年。`cumulative_factors` は `e.year > row.year` の行に掛けるので、その社の全部の
+    通期行に入る。次の通期が入れば検出器が同じ分割を見つけ、このイベントは作られなくなる（係数表は毎晩全置換）。
+    """
+    stats: dict = {"as_of": pending.as_of if pending else None, "n_pending": 0, "n_unverified": 0,
+                   "n_events": 0, "skipped": {}, "events": [], "skipped_list": []}
+    if pending is None:
+        return [], stats
+    stats["n_pending"] = len(pending.ratios)
+    stats["n_unverified"] = len(pending.unverified)
+
+    by_ec: dict = defaultdict(list)
+    for r in rows:
+        by_ec[r.edinet_code].append(r)
+    for rs in by_ec.values():
+        rs.sort(key=lambda r: (r.year, _iso(r.period_end) or ""))
+    found: dict = defaultdict(list)
+    for e in events:
+        if e.canonical is not None and e.source in ("shares", "bps", "in_period"):
+            found[(e.edinet_code, e.year)].append(e)
+
+    skipped: Counter = Counter()
+    out: list = []
+
+    def skip(ec: str, why: str, total: Optional[float] = None) -> None:
+        skipped[why] += 1
+        stats["skipped_list"].append({"edinet_code": ec, "why": why, "ratio": total})
+
+    candidates = set(pending.ratios) | set(pending.unverified) | set(official)
+    for ec in sorted(candidates):
+        rs = by_ec.get(ec)
+        if not rs:
+            continue                    # 通期行の無い社（F を掛ける行が無い）
+        cur = rs[-1]
+        pe = _iso(cur.period_end)
+        if pe is None:
+            if ec in pending.ratios:
+                skip(ec, "no_period_end")
+            continue
+        dated = [f for d, f in official.get(ec, ()) if pe < d <= pending.as_of and f and f > 0]
+        undated = pending.ratios.get(ec)
+        if ec in pending.unverified:
+            skip(ec, "price_not_adjusted", pending.unverified[ec])
+            continue
+        if undated is not None and ec in WITHHELD_OFFICIAL_ADJUSTMENTS:
+            skip(ec, "withheld", undated)
+            undated = None
+        if not dated and undated is None:
+            continue
+        total = undated if undated is not None else 1.0
+        for f in dated:
+            total /= f
+        if abs(_log(total)) < _log(POST_PERIOD_MIN_RATIO):
+            skip(ec, "net_one", total)
+            continue
+        usable = [r for r in rs if _usable(r) is None]
+        if not usable or usable[-1] is not cur:
+            skip(ec, "unusable_latest", total)
+            continue
+        late = pe > pending.as_of       # 未公表の分に、期末より前の分割が残りうる行
+        same_year = [e for e in found.get((ec, cur.year), ()) if late or e.source == "bps"]
+        if same_year:
+            base = 1.0
+            for e in same_year:
+                base *= e.canonical
+            skip(ec, "already_on_row" if magnitudes_agree(total, base) else "ambiguous_with_detected", total)
+            continue
+        prev = usable[-2] if len(usable) > 1 else None
+        cons = consistency_ratio(prev, cur) if prev is not None else None
+        if cons is None:
+            skip(ec, "no_consistency", total)
+            continue
+        if not _nearer_one(cons, total):
+            skip(ec, "restated", total)
+            continue
+        if late and not _nearer_one(cur.issued_shares / prev.issued_shares, total):
+            skip(ec, "moved_on_row", total)
+            continue
+        out.append(ShareEvent(
+            edinet_code=ec, year=cur.year + 1, prev_year=cur.year, gap_years=1,
+            period_end=None, prev_period_end=cur.period_end, sh_ratio=1.0, bps_ratio=1.0,
+            canonical=total, residual=1.0, kind="post_period", source="post_period",
+            official_ratio=total, consistency=cons))
+        stats["events"].append({"edinet_code": ec, "year": cur.year + 1, "ratio": total,
+                                "undated": undated, "n_dated": len(dated)})
+    stats["n_events"] = len(out)
+    stats["skipped"] = dict(skipped)
+    return out, stats
+
+
 def compute_ledger(rows: Sequence[AnnualRow], *,
                    official: Mapping[str, Sequence[tuple[str, float]]],
                    coverage: Mapping[str, Sequence[Sequence[str]]],
                    series: Mapping[str, tuple[str, Sequence[tuple[str, str]]]],
+                   pending: Optional[PendingAdjustments],
                    bps_path: Optional[bool] = None,
                    consistency_crosscheck: Optional[bool] = None,
-                   in_period_decompose: Optional[bool] = None) -> Ledger:
+                   in_period_decompose: Optional[bool] = None,
+                   post_period: Optional[bool] = None) -> Ledger:
     """検出器を回して台帳を作る。**DB に触らない**（テストはここを通す）。
 
     入力は `build_ledger` が DB から読むものと同じで、**どれもキーワードで必須**にしてある——
@@ -1738,6 +1896,8 @@ def compute_ledger(rows: Sequence[AnnualRow], *,
     - `coverage`: 公式のバーを受け取った区間 `{edinet_code: [(最初のバー, 最後のバー), ...]}`。
       **併合前の生の区間でよい**（ここで `merge_spans` を通す＝併合の唯一の源）
     - `series`: 週次株価の系列（`load_price_series`）。上場廃止をまたぐペアを比べないため（#672）
+    - `pending`: catchup が残した `C ÷ AdjC`（`load_pending_adjustments`・#1357）。最新の通期より後の分割の倍率に
+      なり、TTM の窓にもなる。**None は「残した値が無い」**で、そのときは最新の通期より後の分割を 1 件も入れない
     - `bps_path`: None なら検出器の既定（`DEFAULT_BPS_PATH`）に従う。明示するのは前後を測り
       比べるときだけ（`scripts/measure_split_bias_oof.py`）——呼び出し側が既定を書き写すと乖離する
     - `consistency_crosscheck`: 第2経路の整合度照合（#751）。`bps_path` と同じく None なら検出器の既定
@@ -1746,6 +1906,9 @@ def compute_ledger(rows: Sequence[AnnualRow], *,
     - `in_period_decompose`: 同じ年の期中の分割と期末後分割を 2 件に分ける（#756）。None なら検出器の既定
       （`DEFAULT_IN_PERIOD_DECOMPOSE`）に従い、明示するのは前後を測り比べるときだけ
       （`verify-sources --axis in-period`）
+
+    - `post_period`: 最新の通期より後の分割を入れる（#1357）。None なら `DEFAULT_POST_PERIOD` に従い、明示するのは
+      前後を測り比べるときだけ
 
     登録表のスピンオフ（`SPINOFF_ADJUSTMENTS`）は入力ではなく登録表から、検出の後に足す（#740）。
     F の積にも `Ledger.events`（→ 係数表の寄与種別・TTM の窓）にも入り、検出器の stats（`n_events`・
@@ -1769,7 +1932,10 @@ def compute_ledger(rows: Sequence[AnnualRow], *,
     # 株価は権利落ち日より前へ係数を掛けてある。足すのはここ1か所——F の積と `Ledger.events` の両方に
     # 入るので、係数表の寄与種別と TTM の窓が同じイベントから決まる。
     registered, applied = _registered_spinoff_events(rows)
-    events = events + registered
+    # **最新の通期より後の分割も検出の後に足す**（#1357）。検出器には比べる相手の行が無いので、公式の倍率から作る。
+    post, post_stats = _post_period_events(
+        rows, events, official, pending if (DEFAULT_POST_PERIOD if post_period is None else post_period) else None)
+    events = events + registered + post
     # use_canonical=True（既定）＝定番比へ寄せられなかった `unsnapped` を積から外す。
     factors = cumulative_factors(rows, events)
     # 期末後分割の年の行の基準の遅れ（#753）。F と別に持つ——同じ行の per / pbr は正しい。
@@ -1791,8 +1957,10 @@ def compute_ledger(rows: Sequence[AnnualRow], *,
     }
     # 遅れの内訳。検出器の stats には無いのでここで足す（夜間ログが読む）。
     stats["basis_lag"] = lag_stats
+    # 最新の通期より後の分割（#1357）。入れた社も入れなかった理由も毎晩のログへ出す。
+    stats["post_period"] = post_stats
     return Ledger(rows=rows, events=events, stats=stats, factors=factors, official=official,
-                  shares_lags=shares_lags, dps_lags=dps_lags)
+                  shares_lags=shares_lags, dps_lags=dps_lags, pending=pending)
 
 
 # ── I/O ─────────────────────────────────────────────────────────────────────
@@ -1856,6 +2024,37 @@ def load_jquants_adj_factor_coverage(db) -> dict:
     return out
 
 
+def load_pending_adjustments(db) -> Optional[PendingAdjustments]:
+    """catchup が残した `C ÷ AdjC`（`app_settings`・#1357）を、DB の株価と照らして読む。**J-Quants を叩かない。**
+
+    残した日の DB の終値が公式 `AdjC`（登録済みスピンオフは換算する・#568）と同じ単位かを社ごとに確かめ、違う社と
+    その日の株価が無い社は `unverified` に分ける。まだ 1 度も残していなければ None。**壊れていたら送出する**——
+    空扱いにすると「読めない」が「分割は無かった」に化ける。
+    """
+    import json
+
+    from database import KEY_JQUANTS_PENDING_ADJ, StockPriceDaily, get_setting
+
+    raw = get_setting(db, KEY_JQUANTS_PENDING_ADJ)
+    if raw is None:
+        return None
+    doc = json.loads(raw)
+    as_of, stored = doc.get("as_of"), doc.get("ratios")
+    if not as_of or not isinstance(stored, dict):
+        raise ValueError(f"app_settings.{KEY_JQUANTS_PENDING_ADJ} の書式が不正（as_of / ratios が無い）")
+    closes = dict(db.query(StockPriceDaily.edinet_code, StockPriceDaily.close)
+                  .filter(StockPriceDaily.trade_date == as_of,
+                          StockPriceDaily.edinet_code.in_(sorted(stored))).all()) if stored else {}
+    ratios: dict = {}
+    unverified: dict = {}
+    for ec, v in stored.items():
+        ratio, adj = float(v["ratio"]), float(v["adj_close"]) * spinoff_factor(ec, as_of)
+        close = closes.get(ec)
+        same = close is not None and adj > 0 and abs(float(close) / adj - 1.0) <= PENDING_PRICE_TOL
+        (ratios if same else unverified)[ec] = ratio
+    return PendingAdjustments(as_of=str(as_of), ratios=ratios, unverified=unverified)
+
+
 def load_price_series(db, *, min_hole_days: int) -> dict:
     """`{edinet_code: (最初の week_start, ((空白直前の週, 空白直後の週), ...))}`。検出器の `price_series` の形（#672）。
 
@@ -1890,11 +2089,11 @@ def load_price_series(db, *, min_hole_days: int) -> dict:
 
 
 def load_ledger_inputs(db) -> Optional[dict]:
-    """台帳の入力（`compute_ledger` のキーワード `rows` / `official` / `coverage` / `series`）を読む。
+    """台帳の入力（`compute_ledger` のキーワード `rows` / `official` / `coverage` / `series` / `pending`）を読む。
     annual 行が0件なら None。**書き込まない。**
 
     `build_ledger` と、同じ入力で設定だけ変えた台帳を並べて測る読み手（`scripts/measure_split_valuation_bias.py
-    verify-sources`・#751）が共有する。**読み手ごとに入力を揃え直さない**——4つのどれかを読み忘れても
+    verify-sources`・#751）が共有する。**読み手ごとに入力を揃え直さない**——どれかを読み忘れても
     検出はもっともらしい結果を返し、測ったものが本番の係数表と別物になる。
     """
     rows = _load_annual_rows(db)
@@ -1913,6 +2112,9 @@ def load_ledger_inputs(db) -> Optional[dict]:
         # 空白・#672・決定4-7）。**読み忘れると判定は黙って無効になり**、定番比の 15 が E05714 型の
         # 偽陽性を入れる。
         "series": load_price_series(db, min_hole_days=LISTING_GAP_MIN_DAYS),
+        # catchup が残した最新の営業日の `C ÷ AdjC`（#1357・決定4-14）。**読み忘れると、最新の通期より後に分割した
+        # 社の補正が黙って全部外れる**（どの値も妥当な株価指標なのでエラーは出ない）。
+        "pending": load_pending_adjustments(db),
     }
 
 
@@ -1931,7 +2133,7 @@ def build_ledger(db, *, bps_path: Optional[bool] = None,
         return None
     return compute_ledger(inputs["rows"], official=inputs["official"],
                           coverage=inputs["coverage"], series=inputs["series"],
-                          bps_path=bps_path, consistency_crosscheck=consistency_crosscheck,
+                          pending=inputs["pending"], bps_path=bps_path, consistency_crosscheck=consistency_crosscheck,
                           in_period_decompose=in_period_decompose)
 
 
@@ -2078,4 +2280,21 @@ def _log_split_adjustment_stats(n: int, stats: dict) -> int:
              rs.get("n_applied", 0), rs.get("n_registered_companies", 0))
     for r in rs.get("applied") or ():
         log.info("分割補正係数: 登録表のスピンオフ %s", r)
+    # 最新の通期より後の分割（#1357）も**毎晩出す**。0 件へ落ちたら、残した値か台帳の読み込みが壊れている
+    # （2026-12-02 の実測は 101 社）。入れなかった社は理由ごとに数え、保留と修復待ちを見分けられるようにする。
+    pp = stats.get("post_period") or {}
+    if pp.get("as_of") is None:
+        log.warning("分割補正係数（最新の通期より後）: J-Quants の C÷AdjC が残っていない＝1 件も入れていない（#1357）")
+    else:
+        age = (date.today() - date.fromisoformat(pp["as_of"])).days
+        if age > PENDING_ADJ_STALE_DAYS:
+            log.warning("分割補正係数（最新の通期より後）: 残した C÷AdjC が %d 日前（%s）で止まっている＝"
+                        "新しい分割が入らない（#1357）", age, pp["as_of"])
+        log.info("分割補正係数（最新の通期より後）: %d 社を F に入れた（残した日 %s・公式が調整を持つ社 %d・"
+                 "DB の株価が公式と違う単位 %d・入れなかった内訳 %s）", pp.get("n_events", 0), pp["as_of"],
+                 pp.get("n_pending", 0), pp.get("n_unverified", 0), pp.get("skipped"))
+        log.info("分割補正係数（最新の通期より後）: 入れた社 %s",
+                 ", ".join("%s×%.4g" % (e["edinet_code"], e["ratio"]) for e in pp.get("events") or ()) or "なし")
+        for r in pp.get("skipped_list") or ():
+            log.info("分割補正係数（最新の通期より後）: 入れなかった %s", r)
     return n

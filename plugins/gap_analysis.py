@@ -29,7 +29,7 @@ _GAP_FIELDS: tuple[str, ...] = (
     "edinet_code", "sec_code", "company_name", "industry",
     "year", "period_end",
     "gap_ratio", "div_yield", "stock_price", "pl_eps", "bs_bps",
-    "market_cap", "predicted_market_cap",
+    "market_cap", "predicted_market_cap", "split_factor",
 )
 
 _DIV_YIELD_CAP = 30.0
@@ -215,8 +215,10 @@ class GapAnalysisPlugin(AnalysisPlugin):
             bps = float(r.bs_bps) if r.bs_bps else None
             if sp and sp > 0:
                 pred_price = round(sp * (1 + gap / 100.0), 1)
-                implied_per = round(pred_price / eps, 1) if eps and eps > 0 else None
-                implied_pbr = round(pred_price / bps, 2) if bps and bps > 0 else None
+                # 株価は今の単位、1 株指標は決算の時点の単位（VIEW の per / pbr と同じ F で揃える・#1357）。
+                f = r.split_factor or 1.0
+                implied_per = round(pred_price * f / eps, 1) if eps and eps > 0 else None
+                implied_pbr = round(pred_price * f / bps, 2) if bps and bps > 0 else None
             else:
                 pred_price = implied_per = implied_pbr = None
             expected_total_return = round(gap + div_yield, 2)

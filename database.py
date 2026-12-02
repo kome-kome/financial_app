@@ -1895,6 +1895,11 @@ KEY_SCALE_BAND_VERDICTS = "scale_band_verdicts"
 # 読み手も `collector_prices.classify_scale_rejections`（夜間の gap-fill の後）。
 KEY_YAHOO_SCALE_REJECTIONS = "yahoo_scale_rejections"
 
+# J-Quants から受け取った最新の営業日の `C ÷ AdjC`（JSON・#1357・ADR-0055 決定4-14）。その日より後の調整の積
+# なので、12 週遅れの `AdjFactor` を待たずに分割の倍率が分かる。書き手は毎晩の catchup、読み手は台帳
+# （`corporate_actions.load_pending_adjustments`）だけ。
+KEY_JQUANTS_PENDING_ADJ = "jquants_pending_adj"
+
 
 # ── 5. マクロデータ（為替・金利・指数・コモディティ） ──────────────────────
 

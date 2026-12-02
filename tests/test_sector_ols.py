@@ -1116,14 +1116,72 @@ class TestBasisLagAtLoad:
         assert r.market_cap == pytest.approx(1500.0)
         assert r.stock_price == pytest.approx(1500.0)
 
-    def test_factor_alone_leaves_the_inputs_raw(self, db, make_fin):
-        """F は当てない（最新行は F=1・時点再現は目的変数の月末株価へ F を掛けて揃える）。"""
-        db.add(make_fin(issued_shares=1.0e6, dps=120.0, stock_price=1500.0))
+    @pytest.mark.parametrize("year", [None, 2023])
+    def test_factor_restates_per_share_values_to_todays_units(self, db, make_fin, year):
+        """当日回帰では 1 株指標と株数を今の株価の単位へ揃える（#1357）。株価は動かさない。"""
+        db.add(make_fin(issued_shares=1.0e6, dps=120.0, pl_eps=100.0, bs_bps=1000.0, stock_price=1500.0,
+                        market_cap=1500.0))
+        db.commit()
+        self._lag(db, factor=2.0)
+        r = self._one(plugin._load_records(db, year, DEFAULT_FEATURES_PRICE))
+        assert (r.pl_eps, r.bs_bps, r.dps) == (pytest.approx(50.0), pytest.approx(500.0), pytest.approx(60.0))
+        assert (r.issued_shares, r.market_cap) == (pytest.approx(2.0e6), pytest.approx(3000.0))
+        assert r.stock_price == pytest.approx(1500.0)
+
+    def test_factor_does_not_touch_the_master_issued_shares(self, db, make_fin, make_company):
+        """マスタの株数は最新＝もう分割後。F を掛けない。"""
+        db.add(make_company(issued_shares=2.0e6))
+        db.add(make_fin(issued_shares=None, bs_bps=None, bs_total_equity=None, stock_price=1500.0))
         db.commit()
         self._lag(db, factor=2.0)
         r = self._one(plugin._load_records(db, None, DEFAULT_FEATURES_PRICE))
-        assert r.issued_shares == pytest.approx(1.0e6)
-        assert r.dps == pytest.approx(120.0)
+        assert r.issued_shares == pytest.approx(2.0e6)
+
+    @pytest.mark.parametrize("kw", [{"all_years": True}, {"period_end_until": date(2024, 3, 31)}])
+    def test_factor_is_not_applied_on_the_point_in_time_paths(self, db, make_fin, kw):
+        """時点再現（`sector_gap_asof`）は自分で月末株価 × F へ差し替える。ここで掛けると 2 回になる。"""
+        db.add(make_fin(year=2023, period_end=date(2023, 3, 31), issued_shares=1.0e6, stock_price=1500.0,
+                        market_cap=1500.0, pl_eps=100.0, bs_bps=1000.0, dps=20.0))
+        db.commit()
+        self._lag(db, factor=2.0)
+        r = self._one(plugin._load_records(db, None, DEFAULT_FEATURES_PRICE, **kw))
+        assert (r.stock_price, r.market_cap, r.issued_shares) == (1500.0, 1500.0, 1.0e6)
+        assert (r.pl_eps, r.bs_bps, r.dps) == (100.0, 1000.0, 20.0)
+
+    def test_split_after_the_latest_period_equals_a_row_filed_after_the_split(self, db, make_fin):
+        """F=5 が入った社の gap は、決算が分割の後の単位で出ていた場合と一致する（全社の gap も）。
+
+        F を当てないと別の値になる（空振りの確認）。予測時価総額は VIEW の時価総額（株価 × 株数 × F）と同じ単位。
+        """
+        from database import FinancialRecord, RegressionResult
+        self._seed_noisy(db, make_fin)
+
+        def results():
+            asyncio.run(execute_plugin(plugin, {}, db))
+            db.expire_all()
+            return {r.edinet_code: (r.gap_ratio, r.predicted_market_cap) for r in db.query(RegressionResult).all()}
+
+        # 株価だけが 1/5（分割の後）・決算と株数は分割の前。時価総額（株価 × 株数）も 1/5 に見える
+        rec = db.query(FinancialRecord).filter_by(edinet_code="E00007").one()
+        year, mcap = rec.year, rec.market_cap
+        rec.stock_price, rec.market_cap = rec.stock_price / 5.0, mcap / 5.0
+        db.commit()
+        without = results()
+        self._lag(db, "E00007", year, factor=5.0)
+        after = results()
+
+        # 同じ決算が分割の後の単位で出ていた場合（F なし）
+        from database import SplitAdjustmentFactor
+        db.query(SplitAdjustmentFactor).delete()
+        rec = db.query(FinancialRecord).filter_by(edinet_code="E00007").one()
+        rec.issued_shares, rec.market_cap = rec.issued_shares * 5.0, mcap
+        rec.pl_eps, rec.bs_bps, rec.dps = rec.pl_eps / 5.0, rec.bs_bps / 5.0, rec.dps / 5.0
+        db.commit()
+        filed_after = results()
+
+        assert {k: v[0] for k, v in after.items()} == pytest.approx({k: v[0] for k, v in filed_after.items()})
+        assert after["E00007"][1] == pytest.approx(filed_after["E00007"][1], abs=1.0)
+        assert abs(without["E00007"][0] - after["E00007"][0]) > 1.0
 
     @pytest.mark.parametrize("mode", ["latest", "year", "all_years"])
     def test_every_load_path_applies_the_lag(self, db, make_fin, mode):

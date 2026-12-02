@@ -67,7 +67,7 @@ class TestEvents:
 
         rows = [annual("E99998", y, 1000.0, 500.0) for y in (2020, 2021, 2022)]
         rows += [annual("E00001", 2020, 1000.0, 210.0), annual("E00001", 2021, 2000.0, 105.0)]
-        ledger = C.compute_ledger(rows, official={}, coverage={}, series={})
+        ledger = C.compute_ledger(rows, official={}, coverage={}, series={}, pending=None)
 
         events, factors = L.split_events_and_factors(ledger)
         assert [(e.edinet_code, e.kind) for e in events] == [("E00001", "split")]

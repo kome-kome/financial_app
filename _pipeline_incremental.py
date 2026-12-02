@@ -191,6 +191,10 @@ async def main():
                 + ("・公式 AdjFactor イベントの保存に失敗"
                    if "adj_factor_events" in catchup_result
                    and catchup_result["adj_factor_events"] is None else "")
+                # 残した C÷AdjC の日（#1357）。空文字は残す日が無かった晩、None は保存に失敗した晩
+                + (f"・C÷AdjC {catchup_result['pending_adj']}" if catchup_result.get("pending_adj") else "")
+                + ("・C÷AdjC の保存に失敗" if "pending_adj" in catchup_result
+                   and catchup_result["pending_adj"] is None else "")
                 # 403 は契約失効／プラン対象外／URL 不在。**カバレッジ境界ではない**（#462）
                 + ("（全日403＝要確認）" if catchup_result.get("all_forbidden") else ""))
         except Exception as e:

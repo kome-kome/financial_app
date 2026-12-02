@@ -440,7 +440,7 @@ class SectorOLSPlugin(AnalysisPlugin):
         """
         if period_end_until is not None and (year or all_years):
             raise ValueError("period_end_until は year・all_years と同時に使えません")
-        from sqlalchemy import func as _sqla_func
+        from sqlalchemy import func as _sqla_func, literal as _sqla_literal
 
         from database import (Company, FinancialRecord, SplitAdjustmentFactor, latest_year_subq,
                               tradable_filters)
@@ -454,8 +454,18 @@ class SectorOLSPlugin(AnalysisPlugin):
         # 割安側へ寄る（#758）。VIEW を通らないので、VIEW と同じ係数表の遅れをここで当てる
         # （ADR-0055 決定4-12）。向きは VIEW が market_cap（株価 × 株数）と div_yield（配当 ÷ 株価）へ
         # 当てるものと同じで、唯一の源 corporate_actions.BASIS_LAG_COLUMN / COLUMN_DIRECTION との
-        # 一致は tests/test_sector_ols.py::TestBasisLagAtLoad が照合する。**F は当てない**——最新行は
-        # F=1 で、時点再現（sector_gap_asof）は目的変数の月末株価へ F を掛けて基準を揃えている。
+        # 一致は tests/test_sector_ols.py::TestBasisLagAtLoad が照合する。
+        #
+        # **F は当日回帰（既定と `year` 指定）でだけ当てる**（#1357・決定4-14）。株価は今の単位、1 株指標と株数は
+        # 決算の時点の単位なので、最新の通期より後に分割した社（F≠1）は、揃えないと gap_ratio が分割の比だけ割安に
+        # 出る。揃える先は**今の株価の単位**（1 株指標 ÷ F・株数 × F）で、株価は動かさない——株価に F を掛けて
+        # 決算の時点の単位へ揃えると、1 株が数万円の行が回帰に入り、同じ業種のほかの社の gap まで引っ張る
+        # （2026-12-02 実測・101 社を外した回帰との差の中央値: 当てない 3.11・株価 × F 1.84・今の単位 0.50）。
+        # 時点再現（sector_gap_asof）が通る `all_years`・`period_end_until` では当てない——あちらは目的変数を
+        # 「月末株価 × F」へ差し替えるので、ここで当てると 2 回になる。
+        same_day = not all_years and period_end_until is None
+        split_f = (_sqla_func.coalesce(SplitAdjustmentFactor.factor, 1.0) if same_day
+                   else _sqla_literal(1.0))
         shares_lag = _sqla_func.coalesce(SplitAdjustmentFactor.shares_lag, 1.0)
         dps_lag = _sqla_func.coalesce(SplitAdjustmentFactor.dps_lag, 1.0)
         cols = []
@@ -466,13 +476,17 @@ class SectorOLSPlugin(AnalysisPlugin):
                 # 保つ。副産物として NULL 社ごとに companies を引く N+1 が JOIN 1本になる。
                 # 遅れは XBRL の期末値にだけ掛ける——マスタ値は最新の株数、純資産 ÷ BPS（第3経路）は
                 # BPS と同じ基準なので、どちらも遅れていない。
-                cols.append(_sqla_func.coalesce(FinancialRecord.issued_shares * shares_lag,
+                cols.append(_sqla_func.coalesce(FinancialRecord.issued_shares * shares_lag * split_f,
                                                 Company.issued_shares).label("issued_shares"))
             elif f == "dps":
-                cols.append((FinancialRecord.dps / dps_lag).label("dps"))
+                cols.append((FinancialRecord.dps / dps_lag / split_f).label("dps"))
+            elif f in ("pl_eps", "bs_bps"):
+                cols.append((getattr(FinancialRecord, f) / split_f).label(f))
+            elif f == "market_cap":
+                # shares_lag は掛けない。VIEW が predicted_market_cap（予測株価 ÷ 株価 × この値）へ shares_lag を
+                # 掛ける（決定4-11）ので、ここで直すと二重になる。F は VIEW が掛けないのでここで掛ける。
+                cols.append((FinancialRecord.market_cap * split_f).label("market_cap"))
             else:
-                # market_cap は生のまま読む。VIEW が predicted_market_cap（予測株価 ÷ 株価 × この値）へ
-                # shares_lag を掛ける（決定4-11）ので、ここで直すと二重になる。
                 cols.append(getattr(FinancialRecord, f))
 
         def _base_query():

@@ -398,6 +398,7 @@ erDiagram
 > 新しい分割1件で過去全行の値が変わる。検出（第1経路・第2経路とその交差検証・期中と期末後の分解・欠損年またぎの
 > ペアの除外・公式の不在による除外）は企業イベント台帳 `corporate_actions.py`（ADR-0062）が持ち、
 > `jquants_adj_factor_events`（最新年の倍率）・`jquants_adj_factor_coverage`（公式の日次バーを受け取った区間）・
+> `app_settings.jquants_pending_adj`（catchup が残した `C ÷ AdjC`＝最新の通期より後の分割の倍率・#1357）・
 > `stock_price_weekly`（系列の空白）を読む。作り直しは J-Quants を叩かない。各経路の規則と理由は ADR-0055 の
 > 決定4-5・4-7・4-8・4-10・4-13、症状と実測は [GOTCHAS.md](GOTCHAS.md)「per / pbr の分割補正」。
 > **通期のみを露出（`WHERE period_type='annual'`・Issue #219② フェーズA）**: 半期(H1)等の非通期行を
