@@ -401,6 +401,32 @@ class TestCollectJQuantsHistory:
         result = self._run_rows(db, [self._bar("10010", adj_factor=1.0, c=2010.0, adjc=201.0)])
         assert result["pending_adj"] == "" and self._stored(db) is None
 
+    def test_snapshot_refuses_a_day_with_too_few_companies(self):
+        from collector_prices import PENDING_ADJ_MIN_COMPANIES, pending_adj_snapshot
+        closes = {f"E{i:05d}": (100.0, 100.0) for i in range(PENDING_ADJ_MIN_COMPANIES - 1)}
+        assert pending_adj_snapshot("2026-09-09", closes) is None
+        closes["E99999"] = (1000.0, 100.0)
+        assert pending_adj_snapshot("2026-09-09", closes)["ratios"] == {
+            "E99999": {"ratio": 10.0, "adj_close": 100.0}}
+
+    def test_incomplete_latest_day_falls_back_to_the_day_before(self, db, make_company):
+        """最新の日が途中で切れていたら、その前のそろった日を残す（切れた日で置き換えない）。"""
+        self._add_company(db, make_company)
+        db.add(make_company(edinet_code="E00002", sec_code="1002"))
+        db.commit()
+        full = [self._bar("10010", adj_factor=1.0, c=2010.0, adjc=201.0), self._bar("10020", adj_factor=1.0)]
+        cut = [self._bar("10020", adj_factor=1.0, date_str="2024-01-09")]
+        with patch("collector_prices.PENDING_ADJ_MIN_COMPANIES", 2), \
+             patch("collector_prices._jquants_fetch_date", new_callable=AsyncMock, side_effect=[full, cut]), \
+             patch("collector_prices.record_prices_batch", return_value=1), \
+             patch("collector_prices.trim_daily", return_value=0), \
+             patch.dict(os.environ, {"JQUANTS_API_KEY": "test-key"}), \
+             patch("collector_prices.JQUANTS_RATE_SLEEP", 0):
+            result = asyncio.run(collect_stock_price_history_jquants(
+                db, date_from=date(2024, 1, 8), date_to=date(2024, 1, 9)))
+        assert result["pending_adj"] == "2024-01-08"
+        assert list(self._stored(db)["ratios"]) == ["E00001"]
+
     def test_older_day_does_not_overwrite_a_newer_one(self, db, make_company):
         """過去の日付の取り直し（手動の収集）が、新しい日の値を消さない。"""
         from collector_prices import record_pending_adj
