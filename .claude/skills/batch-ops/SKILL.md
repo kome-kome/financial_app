@@ -76,13 +76,13 @@ python -m scripts.macro_beta_gate_history --threshold 1.01  # strict 基準で�
 # **祝日・年末年始（#684）も取り出さない**（トリガは月〜金固定で祝日を知らない）。-Now -Force だけが今日の祝日の見送りを外す。
 # 祝日表 `run_daytime.HOLIDAYS` は内閣府の一覧から毎年足す（10月以降に翌年が無いと CI が落ちる）
 ./run_daytime.ps1 -Queue                 # キューの中身＋暦の予定＋今日の見送り
-./run_daytime.ps1 -Enqueue beta          # 積む（beta / tune:macro_gbdt / tune:macro_dlm / gate:interactions / gate:max-features / gate:macro / gate:ttm / gate:demean / gate:risk-axis / gate:risk-axis-m6 / gate:risk-axis-m2 / gate:risk-axis-m2-mu / gate:macro-m6 / gate:fin-nan / gate:de-exclude / gate:fin-fill / gate:size-neutral / gate:valid-split / gate:subsample / gate:inner-cv-purge / gate:inner-cv-score / measure:de-exclusion / measure:index-event-a / measure:index-event-m / measure:index-event-b / measure:index-event-monitor / measure:index-event-monitor-add / oof:split-bias / bench:rhat-scale / interim / disclosures / refetch:financials）
+./run_daytime.ps1 -Enqueue beta          # 積む（beta / tune:macro_gbdt / tune:macro_dlm / gate:interactions / gate:max-features / gate:macro / gate:ttm / gate:demean / gate:risk-axis / gate:risk-axis-m6 / gate:risk-axis-m2 / gate:risk-axis-m2-mu / gate:macro-m6 / gate:fin-nan / gate:de-exclude / gate:fin-fill / gate:size-neutral / gate:valid-split / gate:subsample / gate:inner-cv-purge / gate:inner-cv-score / measure:de-exclusion / measure:index-event-a / measure:index-event-m / measure:index-event-b / measure:index-event-monitor / measure:index-event-monitor-add / oof:split-bias / bench:rhat-scale / bench:wsl-parity / interim / disclosures / refetch:financials）
 ./run_daytime.ps1 -DryRun                # 実行計画だけ（キューは減らさない）
 ./run_daytime.ps1 -Now                   # 枠を待たず次の回ぶん（休暇等）。**タスク経由＝セッション0で走る**
 ./run_daytime.ps1 -Now -Force            # 並走に敏感な仕事（beta / tune:* / gate:* / oof:*）も叩く。**叩いたら PC を触らない**。祝日は今日だけ見送りを外す
 ./scripts/install_daytime_task.ps1       # 登録（平日 JST 08:00・上限8h）。**登録後に1回手動実行して足跡を入れる**
 
-# WSL2 で回す仕事（Job.runner="wsl"・今は measure:m7-transformer / model:macro_transformer・#1316・ADR-0080）
+# WSL2 で回す仕事（Job.runner="wsl"・2026-12 から jax を使う仕事の全部＝M-7 の 2 本 / beta / bench:*・#1316・#1323・ADR-0080）
 # Windows の jaxlib が Smart App Control に止められても回る。依存の確認は deps_smoke_wsl。作り直しは GOTCHAS.md「ローカルバッチの実行環境」
 $env:WSL_UTF8 = '1'; wsl.exe -l -v       # Ubuntu-24.04 が VERSION 2 で載っているか（WSL_UTF8 が無いと表示が化ける）
 wsl.exe -d Ubuntu-24.04 --exec env PYTENSOR_FLAGS=cxx= sh -c 'exec "$HOME/finapp-venv/bin/python" "$@"' finapp -m scripts.check_heavy_imports   # リポジトリ直下で叩く（wsl.exe は今のフォルダを /mnt/c/... として引き継ぐ）。WSL の venv で jax が読めるか・PyTensor が compile できるか。`PYTENSOR_FLAGS=cxx=` はバッチ（wsl_env）と同じ条件——外すと C 拡張のリンクで落ちる（#1352）

@@ -201,9 +201,24 @@ class Job:
     # jaxlib を止められても回る。WSL の仕事の `argv` は `{python}` で始め、他に `{python}` を置かない（`steps_for_many`
     # が先頭を Linux 側の python へ差し替える）。Windows と Linux では数値の結果がわずかに変わりうるので、過去の
     # 結果と比べる仕事は本来は差を測ってから移す。macro_beta（`beta`・`bench:rhat-scale`）は Windows で jax が
-    # 戻らず測れないまま、ユーザー判断で 2026-12 から移した（#1323）——差は Windows で jax が読める日に測る。
+    # 戻らず測れないまま、ユーザー判断で 2026-12 から移した（#1323）——差は合成パネルの `bench:wsl-parity` で測る。
     runner: str = bc.RUNNER_NATIVE
 
+
+# 合成パネルの格子（`scripts.grid_macro_beta`）の旗のうち、`bench:rhat-scale`（#664）と `bench:wsl-parity`（#1323）が
+# 共有するもの。**書き分けない**——後者は、Windows で回した前者の記録（`.logs/bench_664_scale.jsonl`）と比べるための
+# 仕事なので、片方の設定だけ動くと「同じ条件」でなくなり、しかも例外は出ない。
+# `--us-per-step` は合成 250銘柄・md 8,10 の実測（`.logs/bench_609_gate.jsonl`・draws 400 で 233.2秒 /
+# 1,226,400歩）。見積りは並べ替えと締切判定にだけ使い、実測で較正される。
+RHAT_GRID_ARGV: tuple[str, ...] = (
+    "{python}", "-m", "scripts.grid_macro_beta", "--mode", "synth",
+    "--seed", "0", "1", "2", "--panel-seed", "0",
+    "--chains", "2", "--tune", "800", "--draws", "800",
+    "--depths", "8,10", "--target-accepts", "0.95",
+    "--nuts-sampler", "numpyro", "--init", "adapt_diag",
+    "--us-per-step", "190.2",
+    "--resume", "--view", "scale",
+)
 
 # 下の「**積むのは人**」は「暦（SCHEDULE）が自動では積まない」の意味。計画の承認を得た
 # `/next-issue` のセッションが `--enqueue` してよい（前提が整うまで積まない・積む前に `--queue` を見る。
@@ -219,12 +234,14 @@ JOBS: dict[str, Job] = {
         why="M-1 の入力 macro_beta_loadings（PyMC/NUTS 階層マクロ・ベータ）。"
             "**引数は scripts/run_monthly_beta.py と同一**（片方だけ動かすと、"
             "同じ名前の別物を測ることになる）。`--force` は渡さない＝通常のゲート判定。",
-        measured_min=379.7,      # 2026-09-11 日中枠の実測（並走なし・ゲート通過）。9/7 は並走ありで 419.2分・隔離
+        # 2026-12-02 の月次（WSL2 の初回の本番・3,849銘柄・ゲート通過・発散 0）の END。日中枠ではまだ WSL で回していない。
+        # Windows の実測は 379.7分（2026-09-11 日中枠・並走なし）。9/7 は並走ありで 419.2分・隔離。
+        measured_min=400.9,
         parallel_sensitive=True,  # 発散 0 → 344 の実測そのもの
         needs_deps_smoke=True,
         # 月次（run_monthly_beta）と同じく WSL2 で回す（ユーザー判断 2026-11-30・#1323・ADR-0080）。Windows では
-        # jaxlib が SAC に止められ続けた（2026-11-23〜）。Windows との数値の差は未測定＝12 月から比較の土台が変わる。
-        # 所要（measured_min）は Windows の実測のまま。WSL の初回の END で差し替える。
+        # jaxlib が SAC に止められ続けた（2026-11-23〜）。12 月から比較の土台が変わる。Windows との数値の差は
+        # 合成パネルの `bench:wsl-parity` で測る（判定の条件は ADR-0080 の 2026-12-02 の追記）。
         runner=bc.RUNNER_WSL,
     ),
     "tune:macro_gbdt": Job(
@@ -1021,16 +1038,8 @@ JOBS: dict[str, Job] = {
     # **終わらなければ積み直せば続きから回る**（全セル済みなら即 exit 0）。
     "bench:rhat-scale": Job(
         name="bench_rhat_scale",
-        argv=("{python}", "-m", "scripts.grid_macro_beta", "--mode", "synth",
-              "--n-stock", "250", "500", "1000", "2000",
-              "--seed", "0", "1", "2", "--panel-seed", "0",
-              "--chains", "2", "--tune", "800", "--draws", "800",
-              "--depths", "8,10", "--target-accepts", "0.95",
-              "--nuts-sampler", "numpyro", "--init", "adapt_diag",
-              # 合成 250銘柄・md 8,10 の実測（`.logs/bench_609_gate.jsonl`・draws 400 で 233.2秒 /
-              # 1,226,400歩）。見積りは並べ替えと締切判定にだけ使い、実測で較正される。
-              "--us-per-step", "190.2",
-              "--resume", "--view", "scale", "--out", ".logs/bench_664_scale.jsonl"),
+        argv=RHAT_GRID_ARGV + ("--n-stock", "250", "500", "1000", "2000",
+                               "--out", ".logs/bench_664_scale.jsonl"),
         why="収束ゲート（変数別 r_hat p99）の余裕が銘柄数とともに縮むかを測る（#664）。"
             "合成パネルで 250/500/1000/2000 銘柄 × seed 3つ。#609 の3案を選ぶ前提の実測。"
             "表は `python -m scripts.bench_macro_beta_report --view scale "
@@ -1048,6 +1057,27 @@ JOBS: dict[str, Job] = {
         parallel_sensitive=True,
         needs_deps_smoke=True,     # beta と同じ依存（pymc / numpyro / jax）
         runner=bc.RUNNER_WSL,      # beta と同じ理由（#1323・ADR-0080）。`.logs/bench_664_scale.jsonl` の続きも WSL で足す
+    ),
+
+    # ── macro_beta の Windows と WSL2 の差（#1323・ADR-0080 の 2026-12-02 の追記）──
+    # 上の `bench:rhat-scale` を 2026-09-21 に **Windows で**回した記録のうち、合格した 250・500 銘柄 × seed 3つの
+    # 6 セルを、同じ設定で WSL2 で回す。入力は合成パネル（DB を触らない）なので OS をまたいで同じ配列になる。
+    # **出力先は分ける**（`--resume` の照合に OS は入らない＝同じファイルだと「済み」と見なして 1 セルも回らない）。
+    # 1000・2000 銘柄は Windows でも不合格で、環境の差を読めない。判定の条件は測る前に ADR-0080 へ固定した。
+    "bench:wsl-parity": Job(
+        name="bench_wsl_parity",
+        argv=RHAT_GRID_ARGV + ("--n-stock", "250", "500",
+                               "--out", ".logs/bench_1323_wsl.jsonl"),
+        why="macro_beta を WSL2 で回すと収束が悪くならないかを、Windows の記録（#664）と同じ合成パネルで測る（#1323）。"
+            "表は `python -m scripts.bench_macro_beta_report --view scale --inputs <JSONL>` を Windows の "
+            "`.logs/bench_664_scale.jsonl` と WSL2 の `.logs/bench_1323_wsl.jsonl` で1枚ずつ出す"
+            "（**1回の --inputs に両方を渡さない**＝表は OS を区別せず混ぜる）。",
+        # Windows の同じ 6 セルの実測の合計（`.logs/daytime_20260921.log` の `# cell … done` = 5.7+6.3+5.5+13.0+11.8+11.7）
+        # から置いた見積り。WSL の初回の END で差し替える。
+        measured_min=54.0,
+        parallel_sensitive=True,   # MCMC そのもの。並走で発散が 0 → 344 回に増えた実測がある（#618）
+        needs_deps_smoke=True,
+        runner=bc.RUNNER_WSL,
     ),
 
     # ── 静的プリセットの重みの walk-forward 推定（#625・#546 の前提1・ADR-0059）──
