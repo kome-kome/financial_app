@@ -110,8 +110,8 @@ def steps_for(python: str, force: bool = False) -> tuple[Step, ...]:
     **2026-12 から両ステップとも WSL2 の venv で回す**（ユーザー判断 2026-11-30・#1323・ADR-0080）。
     Windows では jaxlib が SAC に止められ続け（2026-11-23〜）、このままだと 12/2 は `deps_smoke` で落ちて
     `macro_beta_loadings` が 1 か月固着する。Windows と Linux では MCMC の数値（発散の数・r_hat・事後平均）が
-    わずかに変わりうるが、その差は **未測定のまま移した**——Windows で jax が読める日に、同じ入力・同じ seed で
-    1 回ずつ回して測る（#1323）。`python`（Windows 側の実行ファイル）はこのバッチでは使わない（呼び口の形は
+    わずかに変わりうるが、その差は **未測定のまま移した**——合成パネルの `bench:wsl-parity`（日中枠）を、Windows の
+    同じ条件の記録と比べて測る（#1323・判定の条件は ADR-0080 の 2026-12-02 の追記）。`python`（Windows 側の実行ファイル）はこのバッチでは使わない（呼び口の形は
     月次本体・M-1 と揃えておく）。依存の確認は日中枠の WSL の仕事と同じ中身（版の照合 `--pins` 付き）。
     """
     beta_args = [
@@ -140,7 +140,7 @@ def steps_for(python: str, force: bool = False) -> tuple[Step, ...]:
              why="M-1 の入力 macro_beta_loadings（PyMC/NUTS 階層マクロ・ベータ）。"
                  "本番規模の実測 360分で月次本体の窓に入らないためここへ切り出した（#579）。"
                  "収束ゲートに落ちた run は status=quarantined で保全され、"
-                 "exit は非0になる（#609）。2026-12 から WSL2 で回す（Windows との差は未測定・#1323）",
+                 "exit は非0になる（#609）。2026-12 から WSL2 で回す（#1323・ADR-0080）",
              runner=bc.RUNNER_WSL),
     ]
     # 予算は**名前で引く**（Step へ直書きしない）。付け忘れを `window_problem` が CI で落とす。

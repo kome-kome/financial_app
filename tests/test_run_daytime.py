@@ -184,8 +184,8 @@ class TestWslJobs:
     """
 
     M7 = ("measure:m7-transformer", "model:macro_transformer")
-    # macro_beta（ユーザー判断 2026-11-30・#1323）。Windows との数値の差は未測定のまま移した。
-    BETA = ("beta", "bench:rhat-scale")
+    # macro_beta（ユーザー判断 2026-11-30・#1323）。Windows との数値の差は `bench:wsl-parity` で測る。
+    BETA = ("beta", "bench:rhat-scale", "bench:wsl-parity")
 
     @pytest.mark.parametrize("key", M7 + BETA)
     def test_jax_jobs_run_in_wsl(self, key):
@@ -312,12 +312,14 @@ class TestArgumentsMatchTheExistingBatches:
 
 
 class TestRhatScaleSamplesLikeProduction:
-    """規模依存の格子（#664）は**本番の `beta` と同じサンプリング設定**で回す。
+    """合成パネルの格子（#664・#1323）は**本番の `beta` と同じサンプリング設定**で回す。
 
     測りたいのは本番の収束ゲートの余裕が規模で縮むか。tune・draws・軌道長・target_accept の
     どれかが違えば `r_hat` の分布そのものが変わり、本番のゲートの話ではなくなる——しかも
     例外は出ず、もっともらしい p99 が並ぶ。旗の名前はドライバ側で違うので値で突き合わせる。
     """
+
+    GRIDS = ("bench:rhat-scale", "bench:wsl-parity")
 
     # (beta の旗, 格子の旗)
     PAIRS = (("--draws", "--draws"), ("--tune", "--tune"), ("--chains", "--chains"),
@@ -327,22 +329,25 @@ class TestRhatScaleSamplesLikeProduction:
     def _value(self, argv, flag):
         return argv[argv.index(flag) + 1]
 
+    @pytest.mark.parametrize("key", GRIDS)
     @pytest.mark.parametrize("beta_flag,grid_flag", PAIRS)
-    def test_sampling_config_matches_beta(self, beta_flag, grid_flag):
+    def test_sampling_config_matches_beta(self, beta_flag, grid_flag, key):
         beta = rd.JOBS["beta"].argv
-        grid = rd.JOBS["bench:rhat-scale"].argv
+        grid = rd.JOBS[key].argv
         assert self._value(grid, grid_flag) == self._value(beta, beta_flag)
 
-    def test_grid_takes_single_values_where_beta_does(self):
+    @pytest.mark.parametrize("key", GRIDS)
+    def test_grid_takes_single_values_where_beta_does(self, key):
         """格子の旗は複数値を取れる。本番と揃えるなら1値だけ（2値目があれば別の条件を足している）。"""
-        grid = list(rd.JOBS["bench:rhat-scale"].argv)
+        grid = list(rd.JOBS[key].argv)
         for _, flag in self.PAIRS:
             nxt = grid[grid.index(flag) + 2]
             assert nxt.startswith("--"), f"{flag} に2つ目の値がある: {nxt}"
 
-    def test_measures_only_the_sampler_seed(self):
+    @pytest.mark.parametrize("key", GRIDS)
+    def test_measures_only_the_sampler_seed(self, key):
         """反復は chain の乱数だけを振る（パネル固定）＝本番の run 間差と同じ種類の揺れ。"""
-        argv = rd.JOBS["bench:rhat-scale"].argv
+        argv = rd.JOBS[key].argv
         assert "--panel-seed" in argv
         assert "--resume" in argv          # 積み直しで続きから回る前提
         assert argv[argv.index("--mode") + 1] == "synth"
@@ -350,6 +355,36 @@ class TestRhatScaleSamplesLikeProduction:
     def test_scale_job_gets_the_dependency_smoke_first(self):
         names = [s.name for s in rd.steps_for("py", "bench:rhat-scale")]
         assert names == [rd.DEPS_SMOKE_WSL, "bench_rhat_scale"]      # WSL で回す（#1323）
+
+    @staticmethod
+    def _cells_and_out(key):
+        """格子の argv を (セルの集合, 出力先, それ以外の旗) へ割る。"""
+        argv = list(rd.JOBS[key].argv)
+
+        def take(flag):
+            at = argv.index(flag)
+            end = next((i for i in range(at + 1, len(argv)) if argv[i].startswith("--")), len(argv))
+            values = tuple(argv[at + 1:end])
+            del argv[at:end]
+            return values
+
+        n_stock, seed, out = take("--n-stock"), take("--seed"), take("--out")
+        return {(n, s) for n in n_stock for s in seed}, out, argv
+
+    def test_parity_cells_all_have_a_windows_record(self):
+        """#1323: 比べる相手（Windows で回した `bench:rhat-scale` の記録）がある条件だけを回す。"""
+        here, _, flags = self._cells_and_out("bench:wsl-parity")
+        there, _, base = self._cells_and_out("bench:rhat-scale")
+        assert here < there
+        assert flags == base
+        # 1000・2000 銘柄は Windows でも不合格（#664）＝環境の差を読めない。
+        assert {n for n, _ in here} == {"250", "500"}
+
+    def test_parity_writes_to_its_own_file(self):
+        """`--resume` の照合に OS は入らない。同じ出力先だと「済み」と見なして 1 セルも回らず、成功で終わる。"""
+        _, here, _ = self._cells_and_out("bench:wsl-parity")
+        _, there, _ = self._cells_and_out("bench:rhat-scale")
+        assert len(here) == len(there) == 1 and here != there
 
 
 class TestJobsBuildTheirOwnInputs:
@@ -1022,7 +1057,8 @@ class TestParallelSensitivity:
                                      "measure:oof-replay", "measure:oof-replay-bands",
                                      "measure:oof-replay-portfolio", "measure:oof-replay-ties",
                                      "measure:label-audit", "measure:selection-optimism",
-                                     "measure:delisting-redesign", "measure:live-oos", "bench:rhat-scale"])
+                                     "measure:delisting-redesign", "measure:live-oos", "bench:rhat-scale",
+                                     "bench:wsl-parity"])
     def test_computations_are_sensitive(self, key):
         """MCMC も探索も昇格ゲートも、数値の揺れが**採否や重みそのもの**を変える。"""
         assert rd.JOBS[key].parallel_sensitive is True
