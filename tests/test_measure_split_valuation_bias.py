@@ -442,7 +442,7 @@ class TestVerifySources:
         """E02086 の実値。照合を入れると整合度で認めた 1 件が足され、既存は動かない。"""
         from tests.test_corporate_actions import TestConsistencyCrossCheck as T, real_rows
         rows = real_rows("E02086", T.BUFFALO)
-        kw = dict(official=T.BUFFALO_OFFICIAL, coverage={}, series={})
+        kw = dict(official=T.BUFFALO_OFFICIAL, coverage={}, series={}, pending=None)
         off = C.compute_ledger(rows, consistency_crosscheck=False, **kw)
         on = C.compute_ledger(rows, consistency_crosscheck=True, **kw)
         d = M.ledger_diff(off, on)
@@ -557,7 +557,7 @@ class TestVerifyInPeriod:
     def _ledgers(ec="E35140"):
         from tests.test_corporate_actions import TestInPeriodDecomposition as T, real_rows
         rows = real_rows(ec, getattr(T, ec))
-        kw = dict(official={}, coverage={}, series={})
+        kw = dict(official={}, coverage={}, series={}, pending=None)
         return (C.compute_ledger(rows, in_period_decompose=False, **kw),
                 C.compute_ledger(rows, in_period_decompose=True, **kw))
 
@@ -639,7 +639,7 @@ class TestConsistencyAxisReadsInPeriodPairs:
     def _ledgers(ec):
         from tests.test_corporate_actions import TestInPeriodDecomposition as T, real_rows
         rows = real_rows(ec, getattr(T, ec))
-        kw = dict(official={}, coverage={}, series={})
+        kw = dict(official={}, coverage={}, series={}, pending=None)
         return (C.compute_ledger(rows, consistency_crosscheck=False, **kw),
                 C.compute_ledger(rows, consistency_crosscheck=True, **kw))
 

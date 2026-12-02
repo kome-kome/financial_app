@@ -1116,14 +1116,59 @@ class TestBasisLagAtLoad:
         assert r.market_cap == pytest.approx(1500.0)
         assert r.stock_price == pytest.approx(1500.0)
 
-    def test_factor_alone_leaves_the_inputs_raw(self, db, make_fin):
-        """F は当てない（最新行は F=1・時点再現は目的変数の月末株価へ F を掛けて揃える）。"""
-        db.add(make_fin(issued_shares=1.0e6, dps=120.0, stock_price=1500.0))
+    def test_factor_moves_only_the_price_and_the_market_cap(self, db, make_fin):
+        """当日回帰では F を株価と market_cap にだけ掛ける（#1357）。1 株指標と株数は決算の時点の単位のまま。"""
+        db.add(make_fin(issued_shares=1.0e6, dps=120.0, stock_price=1500.0, market_cap=1500.0))
         db.commit()
         self._lag(db, factor=2.0)
         r = self._one(plugin._load_records(db, None, DEFAULT_FEATURES_PRICE))
         assert r.issued_shares == pytest.approx(1.0e6)
         assert r.dps == pytest.approx(120.0)
+        assert (r.stock_price, r.market_cap, r.split_factor) == (
+            pytest.approx(3000.0), pytest.approx(3000.0), pytest.approx(2.0))
+
+    @pytest.mark.parametrize("kw", [{"all_years": True}, {"period_end_until": date(2024, 3, 31)}])
+    def test_factor_is_not_applied_on_the_point_in_time_paths(self, db, make_fin, kw):
+        """時点再現（`sector_gap_asof`）は自分で月末株価 × F へ差し替える。ここで掛けると 2 回になる。"""
+        db.add(make_fin(year=2023, period_end=date(2023, 3, 31), issued_shares=1.0e6, stock_price=1500.0,
+                        market_cap=1500.0))
+        db.commit()
+        self._lag(db, factor=2.0)
+        r = self._one(plugin._load_records(db, None, DEFAULT_FEATURES_PRICE, **kw))
+        assert (r.stock_price, r.market_cap, r.split_factor) == (1500.0, 1500.0, 1.0)
+
+    def test_split_after_the_latest_period_does_not_change_the_gap(self, db, make_fin):
+        """株価だけが 1/5 になり F=5 が入った社の gap は、分割していなかった場合と一致する。
+
+        F を掛けないと別の値になる（空振りの確認）。予測時価総額は VIEW の時価総額（株価 × 株数 × F）と同じ単位。
+        """
+        from database import FinancialRecord, RegressionResult
+        self._seed_noisy(db, make_fin)
+
+        def gap_and_mcap():
+            asyncio.run(execute_plugin(plugin, {}, db))
+            r = db.query(RegressionResult).filter_by(edinet_code="E00007").one()
+            db.refresh(r)
+            return r.gap_ratio, r.predicted_market_cap
+
+        before = gap_and_mcap()
+        rec = db.query(FinancialRecord).filter_by(edinet_code="E00007").one()
+        rec.stock_price, rec.market_cap = rec.stock_price / 5.0, rec.market_cap / 5.0
+        db.commit()
+        without = gap_and_mcap()
+        assert abs(without[0] - before[0]) > 1.0
+        self._lag(db, "E00007", rec.year, factor=5.0)
+        after = gap_and_mcap()
+        assert after[0] == pytest.approx(before[0], abs=0.02)
+        assert after[1] == pytest.approx(before[1], rel=1e-3)
+
+    def test_displayed_prices_are_in_todays_units(self, db, make_fin):
+        """画面の実績・予測は今の株価の単位（F で割り戻す）。"""
+        from types import SimpleNamespace
+        r = SimpleNamespace(edinet_code="E00001", sec_code="1001", company_name="x", industry="y", year=2023,
+                            period_end=date(2023, 3, 31), stock_price=5000.0, market_cap=5000.0, split_factor=5.0)
+        (pred,) = plugin._persist_and_rank(db, "y", [([1.0], 5000.0, r)], [10000.0], "ols")
+        assert (pred["actual"], pred["predicted"], pred["gap_ratio"]) == (1000.0, 2000.0, 100.0)
 
     @pytest.mark.parametrize("mode", ["latest", "year", "all_years"])
     def test_every_load_path_applies_the_lag(self, db, make_fin, mode):

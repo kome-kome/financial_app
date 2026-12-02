@@ -1355,7 +1355,8 @@ def _cmd_verify_sources(args) -> int:
         db.commit()
         if inputs is None:
             raise SystemExit("annual 行がありません")
-        kw = dict(official=inputs["official"], coverage=inputs["coverage"], series=inputs["series"])
+        kw = dict(official=inputs["official"], coverage=inputs["coverage"], series=inputs["series"],
+                  pending=inputs["pending"])
         if args.axis == "in-period":
             return _verify_in_period(args, db, inputs, kw)
         off = compute_ledger(inputs["rows"], consistency_crosscheck=False, **kw)

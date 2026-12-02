@@ -440,22 +440,29 @@ class SectorOLSPlugin(AnalysisPlugin):
         """
         if period_end_until is not None and (year or all_years):
             raise ValueError("period_end_until は year・all_years と同時に使えません")
-        from sqlalchemy import func as _sqla_func
+        from sqlalchemy import func as _sqla_func, literal as _sqla_literal
 
         from database import (Company, FinancialRecord, SplitAdjustmentFactor, latest_year_subq,
                               tradable_filters)
 
         # 転送は sector_load_fields(features) の列だけ（#482）。戻りは ORM インスタンス
         # ではなく _SectorRec なので、絞っていない列を後から読むと AttributeError で露見する。
-        fields = sector_load_fields(features)
+        fields = sector_load_fields(features) + ("split_factor",)
         rec_cls = namedtuple("_SectorRec", fields)
         # 期末後分割の年の行は、株価と1株指標が分割後の基準なのに、期末の発行済株式数と（多くの社で）
         # 1株配当が分割前のまま残る（#753）。そのままだと ps_* と dps が分割比ぶん大きく、gap_ratio が
         # 割安側へ寄る（#758）。VIEW を通らないので、VIEW と同じ係数表の遅れをここで当てる
         # （ADR-0055 決定4-12）。向きは VIEW が market_cap（株価 × 株数）と div_yield（配当 ÷ 株価）へ
         # 当てるものと同じで、唯一の源 corporate_actions.BASIS_LAG_COLUMN / COLUMN_DIRECTION との
-        # 一致は tests/test_sector_ols.py::TestBasisLagAtLoad が照合する。**F は当てない**——最新行は
-        # F=1 で、時点再現（sector_gap_asof）は目的変数の月末株価へ F を掛けて基準を揃えている。
+        # 一致は tests/test_sector_ols.py::TestBasisLagAtLoad が照合する。
+        #
+        # **F は当日回帰（既定と `year` 指定）でだけ、株価と market_cap に掛ける**（#1357・決定4-14）。株価は今の
+        # 単位、1 株指標と株数は決算の時点の単位なので、最新の通期より後に分割した社（F≠1）は、掛けないと
+        # gap_ratio が分割の比だけ割安に出る。時点再現（sector_gap_asof）が通る `all_years`・`period_end_until` では
+        # 掛けない——あちらは目的変数を「月末株価 × F」へ差し替えるので、ここで掛けると 2 回になる。
+        same_day = not all_years and period_end_until is None
+        split_f = (_sqla_func.coalesce(SplitAdjustmentFactor.factor, 1.0) if same_day
+                   else _sqla_literal(1.0))
         shares_lag = _sqla_func.coalesce(SplitAdjustmentFactor.shares_lag, 1.0)
         dps_lag = _sqla_func.coalesce(SplitAdjustmentFactor.dps_lag, 1.0)
         cols = []
@@ -470,9 +477,13 @@ class SectorOLSPlugin(AnalysisPlugin):
                                                 Company.issued_shares).label("issued_shares"))
             elif f == "dps":
                 cols.append((FinancialRecord.dps / dps_lag).label("dps"))
+            elif f in ("stock_price", "market_cap"):
+                # market_cap に shares_lag は掛けない。VIEW が predicted_market_cap（予測株価 ÷ 株価 × この値）へ
+                # shares_lag を掛ける（決定4-11）ので、ここで直すと二重になる。F は VIEW が掛けないのでここで掛ける。
+                cols.append((getattr(FinancialRecord, f) * split_f).label(f))
+            elif f == "split_factor":
+                cols.append(split_f.label("split_factor"))
             else:
-                # market_cap は生のまま読む。VIEW が predicted_market_cap（予測株価 ÷ 株価 × この値）へ
-                # shares_lag を掛ける（決定4-11）ので、ここで直すと二重になる。
                 cols.append(getattr(FinancialRecord, f))
 
         def _base_query():
@@ -728,8 +739,9 @@ class SectorOLSPlugin(AnalysisPlugin):
                 "company_name": r.company_name,
                 "industry":     sector,
                 "year":         r.year,
-                "actual":       round(actual, 0),
-                "predicted":    round(predicted, 0),
+                # 回帰は決算の時点の 1 株の単位（株価 × F）で回すので、画面には今の株価の単位へ割り戻して出す（#1357）。
+                "actual":       round(actual / r.split_factor, 0),
+                "predicted":    round(predicted / r.split_factor, 0),
                 "gap_ratio":    gap,
                 "sector_rank":  None,
                 "sector_total": len(samples),

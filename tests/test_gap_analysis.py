@@ -177,6 +177,16 @@ class TestTotalReturnColumns:
         assert row["implied_per"] == pytest.approx(24.0)
         assert row["implied_pbr"] == pytest.approx(1.5)
 
+    def test_implied_multiples_use_the_split_factor(self, db, make_metric):
+        """株価は今の単位、1 株指標は決算の時点の単位。最新の通期より後に分割した社は F で揃える（#1357）。"""
+        db.add(make_metric(edinet_code="E00001", gap_ratio=20.0, stock_price=100.0, pl_eps=50.0,
+                           bs_bps=600.0, split_factor=10.0))
+        db.commit()
+        row = plugin.execute(_typed({}), db)["results"][0]
+        assert row["pred_price"] == pytest.approx(120.0)
+        assert row["implied_per"] == pytest.approx(24.0)
+        assert row["implied_pbr"] == pytest.approx(2.0)
+
     def test_div_yield_cap_treats_outlier_as_zero(self, db, make_metric):
         # 異常な配当利回り（>30%）は 0 とみなす
         db.add(make_metric(edinet_code="E00001", gap_ratio=10.0,

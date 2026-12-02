@@ -373,6 +373,51 @@ class TestCollectJQuantsHistory:
         assert result["upserted"] == 1
         assert result["adj_factor_events"] is None
 
+    # ── 残す `C ÷ AdjC`（#1357） ──
+    def _stored(self, db):
+        import json
+
+        from database import KEY_JQUANTS_PENDING_ADJ, get_setting
+        raw = get_setting(db, KEY_JQUANTS_PENDING_ADJ)
+        return None if raw is None else json.loads(raw)
+
+    def test_ratio_of_the_latest_day_is_kept(self, db, make_company):
+        """食い違う行は価格としては書かない（#620）が、比は残す。食い違わない社は持たない。"""
+        self._add_company(db, make_company)
+        db.add(make_company(edinet_code="E00002", sec_code="1002"))
+        db.commit()
+        with patch("collector_prices.PENDING_ADJ_MIN_COMPANIES", 2):
+            result = self._run_rows(db, [self._bar("10010", adj_factor=1.0, c=2010.0, adjc=201.0),
+                                         self._bar("10020", adj_factor=1.0),
+                                         self._bar("10025", adj_factor=1.0, c=900.0, adjc=90.0)])   # 優先株
+        assert result["scale_mismatch"] == 2 and result["pending_adj"] == "2024-01-08"
+        doc = self._stored(db)
+        assert (doc["as_of"], doc["n_companies"]) == ("2024-01-08", 2)
+        assert doc["ratios"] == {"E00001": {"ratio": pytest.approx(10.0), "adj_close": 201.0}}
+
+    def test_incomplete_day_is_not_kept(self, db, make_company):
+        """社数の足りない日（応答が途中で切れた日）を残すと、載らなかった社の分割が「無かった」になる。"""
+        self._add_company(db, make_company)
+        result = self._run_rows(db, [self._bar("10010", adj_factor=1.0, c=2010.0, adjc=201.0)])
+        assert result["pending_adj"] == "" and self._stored(db) is None
+
+    def test_older_day_does_not_overwrite_a_newer_one(self, db, make_company):
+        """過去の日付の取り直し（手動の収集）が、新しい日の値を消さない。"""
+        from collector_prices import record_pending_adj
+        assert record_pending_adj(db, {"version": 1, "as_of": "2026-09-09", "n_companies": 1, "ratios": {}})
+        assert not record_pending_adj(db, {"version": 1, "as_of": "2026-09-08", "n_companies": 1, "ratios": {}})
+        assert self._stored(db)["as_of"] == "2026-09-09"
+
+    def test_failed_write_does_not_hide_the_price_result(self, db, make_company):
+        from sqlalchemy.exc import OperationalError
+
+        self._add_company(db, make_company)
+        with patch("collector_prices.PENDING_ADJ_MIN_COMPANIES", 1), \
+             patch("collector_prices.record_pending_adj",
+                   side_effect=OperationalError("stmt", {}, Exception("boom"))):
+            result = self._run_rows(db, [self._bar("10010", adj_factor=1.0)])
+        assert result["upserted"] == 1 and result["pending_adj"] is None
+
     def test_cancel_check_stops_jquants(self, db, make_company):
         """cancel_check が True を返すと処理が中断され cancelled: True が返る。"""
         self._add_company(db, make_company)
