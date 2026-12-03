@@ -2028,8 +2028,9 @@ def load_pending_adjustments(db) -> Optional[PendingAdjustments]:
     """catchup が残した `C ÷ AdjC`（`app_settings`・#1357）を、DB の株価と照らして読む。**J-Quants を叩かない。**
 
     残した日の DB の終値が公式 `AdjC`（登録済みスピンオフは換算する・#568）と同じ単位かを社ごとに確かめ、違う社と
-    その日の株価が無い社は `unverified` に分ける。まだ 1 度も残していなければ None。**壊れていたら送出する**——
-    空扱いにすると「読めない」が「分割は無かった」に化ける。
+    その日の株価が無い社は `unverified` に分ける。残した日に取引の無い社は、値の日（`price_date`）の終値で確かめる
+    （#1359・比は「残した日より後」の分にそろえてあるので、使う側は日付を区別しなくてよい）。まだ 1 度も残して
+    いなければ None。**壊れていたら送出する**——空扱いにすると「読めない」が「分割は無かった」に化ける。
     """
     import json
 
@@ -2042,14 +2043,16 @@ def load_pending_adjustments(db) -> Optional[PendingAdjustments]:
     as_of, stored = doc.get("as_of"), doc.get("ratios")
     if not as_of or not isinstance(stored, dict):
         raise ValueError(f"app_settings.{KEY_JQUANTS_PENDING_ADJ} の書式が不正（as_of / ratios が無い）")
-    closes = dict(db.query(StockPriceDaily.edinet_code, StockPriceDaily.close)
-                  .filter(StockPriceDaily.trade_date == as_of,
-                          StockPriceDaily.edinet_code.in_(sorted(stored))).all()) if stored else {}
+    price_day = {ec: str(v.get("price_date") or as_of) for ec, v in stored.items()}
+    closes = {(ec, str(d)[:10]): c for ec, d, c in
+              db.query(StockPriceDaily.edinet_code, StockPriceDaily.trade_date, StockPriceDaily.close)
+              .filter(StockPriceDaily.trade_date.in_(sorted(set(price_day.values()))),
+                      StockPriceDaily.edinet_code.in_(sorted(stored))).all()} if stored else {}
     ratios: dict = {}
     unverified: dict = {}
     for ec, v in stored.items():
-        ratio, adj = float(v["ratio"]), float(v["adj_close"]) * spinoff_factor(ec, as_of)
-        close = closes.get(ec)
+        ratio, adj = float(v["ratio"]), float(v["adj_close"]) * spinoff_factor(ec, price_day[ec])
+        close = closes.get((ec, price_day[ec]))
         same = close is not None and adj > 0 and abs(float(close) / adj - 1.0) <= PENDING_PRICE_TOL
         (ratios if same else unverified)[ec] = ratio
     return PendingAdjustments(as_of=str(as_of), ratios=ratios, unverified=unverified)

@@ -993,6 +993,58 @@ class TestPostPeriodReachesTheTable:
         rebuild_split_adjustment_factors(db)
         assert self._factors(db) == {}
 
+    # ── 前の日の値で埋めた社（#1359） ──
+    @pytest.mark.parametrize("on_day, on_as_of, kept", [(200.0, 2000.0, True), (2000.0, 200.0, False),
+                                                        (None, 200.0, False)])
+    def test_filled_company_is_checked_on_the_day_of_its_value(self, db, make_fin, on_day, on_as_of, kept):
+        """株価の照合は、残した日でなく、その社の値の日の株価で行う。"""
+        from database import StockPriceDaily
+        _seed_split_company(db, make_fin)
+        self._seed(db, make_fin)
+        self._price(db, on_as_of)
+        if on_day is not None:
+            db.add(StockPriceDaily(edinet_code="E00003", trade_date="2026-09-08", close=on_day))
+            db.commit()
+        self._store(db, {"E00003": {"ratio": 10.0, "adj_close": 200.0, "price_date": "2026-09-08"}})
+        rebuild_split_adjustment_factors(db)
+        assert bool(self._factors(db)) is kept
+
+    def test_each_company_is_checked_against_its_own_price_and_day(self, db, make_fin):
+        """埋めた社と埋めていない社が混ざる晩も、社ごとに自分の値の日の自分の株価で照らす。"""
+        from corporate_actions import load_pending_adjustments
+        from database import StockPriceDaily
+        for ec, day, close in (("E00003", "2026-09-08", 200.0), ("E00003", self.AS_OF, 999.0),
+                               ("E00004", "2026-09-08", 999.0), ("E00004", self.AS_OF, 300.0),
+                               ("E00005", "2026-09-08", 200.0), ("E00005", self.AS_OF, 999.0)):
+            db.add(StockPriceDaily(edinet_code=ec, trade_date=day, close=close))
+        db.commit()
+        self._store(db, {"E00003": {"ratio": 10.0, "adj_close": 200.0, "price_date": "2026-09-08"},
+                         "E00004": {"ratio": 2.0, "adj_close": 300.0},
+                         "E00005": {"ratio": 3.0, "adj_close": 200.0}})
+        pending = load_pending_adjustments(db)
+        assert pending.as_of == self.AS_OF
+        assert pending.ratios == {"E00003": 10.0, "E00004": 2.0} and pending.unverified == {"E00005": 3.0}
+
+    @pytest.mark.parametrize("event_day", ["2026-09-09", "2026-09-29"])
+    def test_split_is_counted_once_when_the_latest_day_has_no_trade(self, db, make_fin, event_day):
+        """値の日と残した日の間の分割も、残した日より後の分割も、ちょうど 1 回だけ掛かる。"""
+        from collector_prices import pending_adj_snapshot, record_pending_adj
+        from database import StockPriceDaily
+        _seed_split_company(db, make_fin)
+        self._seed(db, make_fin)
+        db.add(StockPriceDaily(edinet_code="E00003", trade_date="2026-09-08", close=200.0))
+        if event_day <= self.AS_OF:           # 公式の期日は、残した日までしか届かない
+            db.add(JQuantsAdjFactorEvent(edinet_code="E00003", event_date=event_day, adj_factor=0.1, jq_code="10030"))
+        db.commit()
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr("collector_prices.PENDING_ADJ_MIN_COMPANIES", 1)
+            doc = pending_adj_snapshot([("2026-09-08", {"E00003": (2000.0, 200.0), "E00009": (5.0, 5.0)}),
+                                        (self.AS_OF, {"E00009": (5.0, 5.0)})],
+                                       load_jquants_adj_factor_events(db))
+        assert record_pending_adj(db, doc)
+        rebuild_split_adjustment_factors(db)
+        assert self._factors(db) == {2025: pytest.approx(10.0), 2026: pytest.approx(10.0)}
+
     def test_nothing_stored_is_logged_as_a_warning(self, db, make_fin, caplog):
         _seed_split_company(db, make_fin)
         with caplog.at_level("WARNING", logger="collector"):
