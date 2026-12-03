@@ -715,10 +715,10 @@ JOBS: dict[str, Job] = {
         name="live_oos",
         argv=("{python}", "-m", "scripts.measure_live_oos",
               "--prereg", "docs/prereg/live-oos.md",
-              "--prereg-sha", "d7b9c5cfef752eb7429da30d690c794e24b64ddcd2dfd04beaccb3fb8a34daec"),
+              "--prereg-sha", "e240812e406ba9fb00ab7ee6fef88dfb98395db7277470464c880b6b576354fd"),
         why="prediction_snapshots の写しを、写した日以前の最後の週次足を起点にした 52 週（13 週）先の答えで採点し、"
-            "M-6 と M-2（写した時点の本番の設定）の上位10社超過を対にして比べる（#1157）。判定は共通の成熟した写しの"
-            "最初の 36 本だけ・alpha 0.05・平均ブロック長 12。DB へは書かない。凍結値が合わなければ exit 2、写しか"
+            "M-6 と M-2（写した時点の本番の設定）の上位10社超過を対にして比べる（#1157）。判定は写した日が 2027-01-01 以降の"
+            "共通の成熟した写しの最初の 36 本だけ（#1360）・alpha 0.05・平均ブロック長 12。DB へは書かない。凍結値が合わなければ exit 2、写しか"
             "週次株価が空なら exit 3。結果は scripts/.cache/live_oos.json。",
         # 見積り: 写しの読み込み（月約 1.6 万行）と週次株価（キャッシュ経由）＋採点 4 版。学習は無い。
         # **次の実走で差し替える。**

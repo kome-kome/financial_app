@@ -21,7 +21,7 @@ OOF の比較は、設定を選んだ期と同じ過去の期で採点してい�
 - **成熟**: 写した日 + 週数が、計測した日と全社の最新の足の両方以前の写しだけを採点する
 - **主審**: 52 週・起点は写した日・上場廃止した社（`ended`）は最後の正の終値で手仕舞った答えで足す（#1195・
   ADR-0075。OOF の比較と学習は足さない）。M-6 と M-2 の共通域で `oof_backtest` の上位10社超過の
-  写し別系列を取り、両方に値がある写しを日付順に並べた**最初の `N_JUDGE` 本だけ**で
+  写し別系列を取り、写した日が `JUDGE_FROM` 以降で両方に値がある写しを日付順に並べた**最初の `N_JUDGE` 本だけ**で
   `paired_ic_significance`（平均ブロック長 `AVG_BLOCK`）。足りなければ判定しない（`accumulating`）
 - **参考**: 各源自身の母集団の指標、上位層の売り側spread（`in_layer_short_side`）、上場廃止した社を外した版
   （`delisted_excluded`）、起点を `data_asof` にした版、13 週の版（`data_asof` と 13 週の版も上場廃止した社を足す）
@@ -75,6 +75,9 @@ TOP_K = OPERATIONAL_TOP_K             # 上位10社（ADR-0070）
 MAIN_WEEKS = HORIZON_WEEKS            # 52 週＝学習の答えと同じ
 CHECK_WEEKS = 13                      # 中間点検（判定に使わない）
 N_JUDGE = 36                          # 判定に使う共通の写しの本数（日付順の最初の 36 本だけ）
+# 判定に使う写しの最初の日（#1360）。それより前の 3 本は、株式分割の直後の社が割安に見える表から作った（#1336・
+# 補正 #1357 は 2026-12-03 の夜間から）。参考の数字と中間点検には残す＝外すのは `decide` の中だけ。
+JUDGE_FROM = "2027-01-01"
 AVG_BLOCK = LABEL_HORIZON_MONTHS      # 月次の写しの 52 週の答えは隣の 11 か月と重なる→平均ブロック長 12
 
 START_SNAPSHOT = "snapshot"           # 起点＝写した日（主審）
@@ -310,14 +313,16 @@ def _verdict(sig: Optional[dict]) -> str:
 
 
 def decide(series_a: dict, series_b: dict) -> dict:
-    """事前登録 §4 の判定。両方に値がある写しを日付順に並べた最初の `N_JUDGE` 本だけで、M-6 − M-2 の
-    上位10社超過を対にして検定する（両側・α 0.05・平均ブロック長 12）。足りなければ検定しない。
+    """事前登録 §4 の判定。写した日が `JUDGE_FROM` 以降で両方に値がある写しを日付順に並べた最初の `N_JUDGE`
+    本だけで、M-6 − M-2 の上位10社超過を対にして検定する（両側・α 0.05・平均ブロック長 12）。足りなければ検定しない。
 
     最初の `N_JUDGE` 本に固定するので、そろった後はいつ回しても同じ判定になる（有意になった回だけを拾えない）。
     """
-    common = sorted(set(series_a) & set(series_b))
+    both = sorted(set(series_a) & set(series_b))
+    common = [sd for sd in both if sd >= JUDGE_FROM]
     rule = {"alpha": ALPHA, "top_k": TOP_K, "n_judge": N_JUDGE, "avg_block": AVG_BLOCK,
-            "pair": [_short(s) for s in PAIR], "n_common": len(common)}
+            "pair": [_short(s) for s in PAIR], "judge_from": JUDGE_FROM, "n_common": len(common),
+            "not_judged": [sd for sd in both if sd < JUDGE_FROM]}
     if len(common) < N_JUDGE:
         return {**rule, "judged_on": [], "sig": None, "verdict": None, "decision": "accumulating"}
     used = common[:N_JUDGE]
@@ -432,9 +437,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "答えの起点は写した日（同じ写しの同じ社はどの源でも同じ答え）。data_asof 起点の版は参考",
             "上場廃止した社は最後の正の終値で手仕舞った答えで主審に入れる（#1195・ADR-0075）。外した版は delisted_excluded",
             "判定は共通の成熟した写しの日付順の最初の 36 本だけで出す。それより前の実走は accumulating",
+            f"写した日が {JUDGE_FROM} より前の写しは、分割で歪んだ表から作ったので判定に使わない（#1360）。参考には残す",
         ],
         "rule": {"pair": [_short(s) for s in PAIR], "alpha": ALPHA, "top_k": TOP_K, "n_judge": N_JUDGE,
-                 "avg_block": AVG_BLOCK, "main_weeks": MAIN_WEEKS, "check_weeks": CHECK_WEEKS,
+                 "judge_from": JUDGE_FROM, "avg_block": AVG_BLOCK, "main_weeks": MAIN_WEEKS, "check_weeks": CHECK_WEEKS,
                  "ended_margin_days": ENDED_MARGIN_DAYS,
                  "variants": [list(v) for v in VARIANTS]},
         **rep,
