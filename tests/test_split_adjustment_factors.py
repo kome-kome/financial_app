@@ -1009,6 +1009,22 @@ class TestPostPeriodReachesTheTable:
         rebuild_split_adjustment_factors(db)
         assert bool(self._factors(db)) is kept
 
+    def test_each_company_is_checked_against_its_own_price_and_day(self, db, make_fin):
+        """埋めた社と埋めていない社が混ざる晩も、社ごとに自分の値の日の自分の株価で照らす。"""
+        from corporate_actions import load_pending_adjustments
+        from database import StockPriceDaily
+        for ec, day, close in (("E00003", "2026-09-08", 200.0), ("E00003", self.AS_OF, 999.0),
+                               ("E00004", "2026-09-08", 999.0), ("E00004", self.AS_OF, 300.0),
+                               ("E00005", "2026-09-08", 200.0), ("E00005", self.AS_OF, 999.0)):
+            db.add(StockPriceDaily(edinet_code=ec, trade_date=day, close=close))
+        db.commit()
+        self._store(db, {"E00003": {"ratio": 10.0, "adj_close": 200.0, "price_date": "2026-09-08"},
+                         "E00004": {"ratio": 2.0, "adj_close": 300.0},
+                         "E00005": {"ratio": 3.0, "adj_close": 200.0}})
+        pending = load_pending_adjustments(db)
+        assert pending.as_of == self.AS_OF
+        assert pending.ratios == {"E00003": 10.0, "E00004": 2.0} and pending.unverified == {"E00005": 3.0}
+
     @pytest.mark.parametrize("event_day", ["2026-09-09", "2026-09-29"])
     def test_split_is_counted_once_when_the_latest_day_has_no_trade(self, db, make_fin, event_day):
         """値の日と残した日の間の分割も、残した日より後の分割も、ちょうど 1 回だけ掛かる。"""
