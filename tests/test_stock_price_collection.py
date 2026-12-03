@@ -404,10 +404,97 @@ class TestCollectJQuantsHistory:
     def test_snapshot_refuses_a_day_with_too_few_companies(self):
         from collector_prices import PENDING_ADJ_MIN_COMPANIES, pending_adj_snapshot
         closes = {f"E{i:05d}": (100.0, 100.0) for i in range(PENDING_ADJ_MIN_COMPANIES - 1)}
-        assert pending_adj_snapshot("2026-09-09", closes) is None
+        assert pending_adj_snapshot([("2026-09-09", closes)], {}) is None
+        assert pending_adj_snapshot([], {}) is None
         closes["E99999"] = (1000.0, 100.0)
-        assert pending_adj_snapshot("2026-09-09", closes)["ratios"] == {
+        assert pending_adj_snapshot([("2026-09-09", closes)], {})["ratios"] == {
             "E99999": {"ratio": 10.0, "adj_close": 100.0}}
+
+    # ── 最新の日に取引の無い社（#1359） ──
+    @staticmethod
+    def _snapshot(*days, official=None):
+        from collector_prices import pending_adj_snapshot
+        with patch("collector_prices.PENDING_ADJ_MIN_COMPANIES", 1):
+            return pending_adj_snapshot([(d, {"E99998": (50.0, 50.0), **c}) for d, c in days], official or {})
+
+    def test_company_without_a_trade_uses_the_day_before(self):
+        """取引の無い日は公式の終値が無い。その晩だけ補正が外れないよう、前の日の値で埋める。"""
+        doc = self._snapshot(("2026-09-07", {"E00001": (3000.0, 300.0)}), ("2026-09-08", {"E00001": (2000.0, 200.0)}),
+                             ("2026-09-09", {}))
+        assert doc["as_of"] == "2026-09-09" and doc["n_companies"] == 1
+        assert doc["ratios"] == {"E00001": {"ratio": 10.0, "adj_close": 200.0, "price_date": "2026-09-08"}}
+
+    def test_the_latest_day_wins_over_the_day_before(self):
+        doc = self._snapshot(("2026-09-08", {"E00001": (2000.0, 200.0), "E00002": (900.0, 300.0)}),
+                             ("2026-09-09", {"E00001": (1900.0, 380.0), "E00002": (310.0, 310.0)}))
+        assert doc["ratios"] == {"E00001": {"ratio": 5.0, "adj_close": 380.0}}
+
+    @pytest.mark.parametrize("events, kept", [
+        ([("2026-09-09", 0.1)], None),              # 間に分割＝公式の期日から 1 回だけ掛かる。残さない
+        ([("2026-09-09", 0.5)], 5.0),               # 間の 1 つだけ割り戻し、その後の分割は残す
+        ([("2026-09-08", 0.5)], 10.0),              # 値の日と同じ日の権利落ち＝その値はもう分割後
+        ([("2026-09-10", 0.5)], 10.0),              # 残した日より後＝まだ残っている
+        ([("2026-09-09", 0.5), ("2026-09-09", 0.4)], 2.0),
+        ([("2026-09-09", 0.0)], 10.0),              # 壊れた係数は使わない
+    ])
+    def test_split_between_the_two_days_is_taken_out(self, events, kept):
+        """残す比は必ず「残した日より後」の分にそろえる。そろえないと同じ分割を 2 回掛ける。"""
+        doc = self._snapshot(("2026-09-08", {"E00001": (2000.0, 200.0)}), ("2026-09-09", {}),
+                             official={"E00001": events, "E00002": [("2026-09-09", 0.1)]})
+        got = doc["ratios"].get("E00001")
+        assert got is None if kept is None else got["ratio"] == pytest.approx(kept)
+
+    def test_unadjusted_company_is_not_filled(self):
+        doc = self._snapshot(("2026-09-08", {"E00001": (2000.0, 2000.0)}), ("2026-09-09", {}))
+        assert doc["ratios"] == {}
+
+    def _run_days(self, db, pages, first, last):
+        with patch("collector_prices.PENDING_ADJ_MIN_COMPANIES", 1), \
+             patch("collector_prices._jquants_fetch_date", new_callable=AsyncMock, side_effect=pages), \
+             patch("collector_prices.record_prices_batch", return_value=1), \
+             patch("collector_prices.trim_daily", return_value=0), \
+             patch.dict(os.environ, {"JQUANTS_API_KEY": "test-key"}), \
+             patch("collector_prices.JQUANTS_RATE_SLEEP", 0):
+            return asyncio.run(collect_stock_price_history_jquants(
+                db, date_from=date.fromisoformat(first), date_to=date.fromisoformat(last)))
+
+    @pytest.mark.parametrize("n_days, kept", [(5, ["E00001"]), (6, [])])
+    def test_only_the_last_days_of_the_same_run_are_used(self, db, make_company, caplog, n_days, kept):
+        """前の日の値は、同じ晩に受け取った直近 5 営業日に限る（古い値や上場廃止の社を残さない）。"""
+        self._add_company(db, make_company)
+        db.add(make_company(edinet_code="E00002", sec_code="1002"))
+        db.commit()
+        days = ["2024-01-08", "2024-01-09", "2024-01-10", "2024-01-11", "2024-01-12", "2024-01-15"][:n_days]
+        pages = [[self._bar("10010", adj_factor=1.0, c=None if i else 2010.0, adjc=None if i else 201.0, date_str=d),
+                  self._bar("10020", adj_factor=1.0, date_str=d)] for i, d in enumerate(days)]
+        with caplog.at_level("INFO", logger="collector"):
+            result = self._run_days(db, pages, days[0], days[-1])
+        assert result["pending_adj"] == days[-1]
+        assert list(self._stored(db)["ratios"]) == kept
+        assert ("E00001@2024-01-08" in caplog.text) is bool(kept)
+
+    def test_split_first_seen_tonight_is_taken_out(self, db, make_company):
+        """間の分割の記録が今夜の応答で初めて届いた場合も割り戻す（記録を先に書いてから残す）。"""
+        self._add_company(db, make_company)
+        db.add(make_company(edinet_code="E00002", sec_code="1002"))
+        db.commit()
+        pages = [[self._bar("10010", adj_factor=1.0, c=2010.0, adjc=201.0), self._bar("10020", adj_factor=1.0)],
+                 [self._bar("10010", adj_factor=0.1, c=None, adjc=None, date_str="2024-01-09"),
+                  self._bar("10020", adj_factor=1.0, date_str="2024-01-09")]]
+        self._run_days(db, pages, "2024-01-08", "2024-01-09")
+        assert load_jquants_adj_factor_events(db) == {"E00001": [("2024-01-09", 0.1)]}
+        assert self._stored(db)["ratios"] == {}
+
+    def test_event_read_failure_keeps_the_previous_value(self, db, make_company):
+        """記録を読めなければ割り戻せない。残さず None で返す（前に残した値のまま・価格収集の結果は返す）。"""
+        from sqlalchemy.exc import OperationalError
+
+        self._add_company(db, make_company)
+        with patch("collector_prices.PENDING_ADJ_MIN_COMPANIES", 1), \
+             patch("collector_prices.load_jquants_adj_factor_events",
+                   side_effect=OperationalError("stmt", {}, Exception("boom"))):
+            result = self._run_rows(db, [self._bar("10010", adj_factor=1.0)])
+        assert result["upserted"] == 1 and result["pending_adj"] is None and self._stored(db) is None
 
     def test_incomplete_latest_day_falls_back_to_the_day_before(self, db, make_company):
         """最新の日が途中で切れていたら、その前のそろった日を残す（切れた日で置き換えない）。"""

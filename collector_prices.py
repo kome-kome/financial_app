@@ -6,7 +6,7 @@ import io
 import asyncio
 import json
 import os
-from collections import defaultdict
+from collections import defaultdict, deque
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional, Callable
@@ -48,26 +48,48 @@ from collector_utils import (
 )
 # 企業イベントの知識（公式 AdjFactor の判定・登録済みスピンオフ）は台帳が唯一の源（#746・ADR-0062）。
 from corporate_actions import (WITHHELD_OFFICIAL_ADJUSTMENTS, adj_factor_event, before_spinoff_ex_date,
-                               snap_to_canonical, spinoff_factor)
+                               load_jquants_adj_factor_events, snap_to_canonical, spinoff_factor)
 
 
 # `C ÷ AdjC` を残す日に要る、普通株の社数の下限（#1357）。東証の普通株は約 3,700 社で、応答はページに分かれる。
 # 途中で切れた日を残すと、載らなかった社の分割が「無かった」ことになる（エラーは出ない）。
 PENDING_ADJ_MIN_COMPANIES = 3000
+# 最新の日に値の無い社（取引の無い日は公式の終値が無い）を埋めるときに見る営業日の数（最新の日を含む・#1359）。
+# 夜間の catchup が 1 回に受け取る日数の範囲で決めた＝API 呼び出しは増えない。
+PENDING_ADJ_DAYS = 5
 
 
-def pending_adj_snapshot(as_of: str, closes: dict) -> Optional[dict]:
-    """1 営業日ぶんの `{edinet_code: (C, AdjC)}` を、残す形へ直す（#1357・純関数）。社数が足りない日は None。
+def pending_adj_snapshot(days, official: dict) -> Optional[dict]:
+    """受け取った営業日の `(日付, {edinet_code: (C, AdjC)})`（昇順）を、残す形へ直す（#1357・純関数）。
+
+    残す日は最後の日。その日の社数が足りなければ None。
 
     `C ÷ AdjC` は「その日より後の調整の積」（株数比の向き: 1:2 分割なら 2.0）。エンバーゴ（直近 12 週）の中の
     分割も入っているのは、`AdjC` だけは過去の行へ遅れなく遡って反映されるため（2026-12-02 の実測: 9/9 の行で
     名前の分かっている 10 社すべてが知られている比と一致・#1336）。食い違わない社は持たない。
+
+    最後の日に値の無い社は、その前の日の値で埋める（#1359）。埋めないと、取引の無い日に当たった晩だけ補正が
+    外れて翌晩に戻る（失敗としては現れない）。**比は必ず「残す日より後」の分にそろえる**——値の日と残す日の間の
+    調整は、台帳が期日つきの公式（`official`）から掛けるので、ここで割り戻さないと同じ分割を 2 回掛ける。
+    `official` は台帳と同じ表（`load_jquants_adj_factor_events`）を渡す。`AdjC` と DB の株価を照らすのは値の日
+    なので、その日を `price_date` に残す。
     """
-    if len(closes) < PENDING_ADJ_MIN_COMPANIES:
+    if not days or len(days[-1][1]) < PENDING_ADJ_MIN_COMPANIES:
         return None
-    ratios = {ec: {"ratio": c / a, "adj_close": a}
-              for ec, (c, a) in sorted(closes.items()) if not same_price_scale(c, a)}
-    return {"version": 1, "as_of": as_of, "n_companies": len(closes), "ratios": ratios}
+    as_of, latest = days[-1]
+    ratios = {ec: {"ratio": c / a, "adj_close": a} for ec, (c, a) in latest.items() if not same_price_scale(c, a)}
+    seen = set(latest)
+    for day, closes in reversed(days[:-1]):
+        for ec, (c, a) in closes.items():
+            if ec in seen:
+                continue
+            seen.add(ec)
+            for d, f in official.get(ec, ()):
+                if day < d <= as_of and f > 0:
+                    c *= f
+            if not same_price_scale(c, a):
+                ratios[ec] = {"ratio": c / a, "adj_close": a, "price_date": day}
+    return {"version": 2, "as_of": as_of, "n_companies": len(latest), "ratios": dict(sorted(ratios.items()))}
 
 
 def record_pending_adj(db, snapshot: dict) -> bool:
@@ -397,9 +419,9 @@ async def collect_stock_price_history_jquants(
     # 公式 `AdjFactor` のイベント（#661）。{(edinet_code, 日付): (AdjFactor, 5桁コード)}。
     # 応答には全銘柄ぶん載っているのに捨てていた値で、分割補正の第2経路が最新年の倍率に使う。
     adj_events: dict = {}
-    # 受け取った最新の営業日の `(日付, {edinet_code: (C, AdjC)})`（#1357）。持つのは 1 日ぶんだけ
-    # （手動の全期間の収集で 2 年ぶんを溜めない）。`dates` は昇順なので、足りた日で置き換えていく。
-    pending_day: dict = {}
+    # 受け取った営業日の `(日付, {edinet_code: (C, AdjC)})`（#1357）。持つのは直近の数日ぶんだけ（手動の全期間の
+    # 収集で 2 年ぶんを溜めない）。`dates` は昇順なので最後が最新。社数の足りた日だけを入れる。
+    pending_days: deque = deque(maxlen=PENDING_ADJ_DAYS)
 
     async def _jquants_batch_gen(session):
         completed = 0
@@ -568,7 +590,7 @@ async def collect_stock_price_history_jquants(
                     continue
 
             if len(day_closes) >= PENDING_ADJ_MIN_COMPANIES:
-                pending_day.update(as_of=date_str, closes=day_closes)
+                pending_days.append((date_str, day_closes))
 
             # 同一 edinet_code に複数の J-Quants コードが対応する場合（優先株等）に
             # ON CONFLICT DO UPDATE の CardinalityViolation を防ぐため重複排除。
@@ -686,17 +708,20 @@ async def collect_stock_price_history_jquants(
     # 受け取った最新の営業日の `C ÷ AdjC` を残す（#1357）。扱いは上の AdjFactor と同じ——書けなかった晩は前に
     # 残した値のまま台帳が動く（新しい分割が 1 晩遅れて入るだけ）。失敗は None で返し「残す日が無かった」と分ける。
     pending_adj: Optional[str] = ""
-    snapshot = pending_adj_snapshot(pending_day["as_of"], pending_day["closes"]) if pending_day else None
-    if snapshot is not None:
+    if pending_days:
         try:
-            pending_adj = snapshot["as_of"] if record_pending_adj(db, snapshot) else ""
+            # 間の分割を割り戻すので、今夜の公式イベントを書いた後に読む（#1359）。
+            snapshot = pending_adj_snapshot(list(pending_days), load_jquants_adj_factor_events(db))
+            pending_adj = snapshot["as_of"] if snapshot and record_pending_adj(db, snapshot) else ""
             if pending_adj:
+                filled = [f"{ec}@{v['price_date']}" for ec, v in snapshot["ratios"].items() if "price_date" in v]
                 log.info(f"J-Quants: {snapshot['as_of']} の C÷AdjC を残した（{snapshot['n_companies']}社のうち"
-                         f"食い違い {len(snapshot['ratios'])}社＝その日より後に調整がある・#1357）")
+                         f"食い違い {len(snapshot['ratios'])}社＝その日より後に調整がある・#1357"
+                         f"・取引が無く前の日の値で埋めた社 {', '.join(filled) or 'なし'}・#1359）")
         except (SQLAlchemyError, ValueError) as e:
             db.rollback()
             pending_adj = None
-            log.error(f"J-Quants: {snapshot['as_of']} の C÷AdjC を保存できなかった"
+            log.error(f"J-Quants: {pending_days[-1][0]} の C÷AdjC を保存できなかった"
                       f"（分割直後の補正は前に残した値のまま・#1357）: {e}")
 
     if cancelled:
