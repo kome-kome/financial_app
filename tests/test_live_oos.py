@@ -235,7 +235,12 @@ class TestAnswersAndDomain:
 # ── 判定 ────────────────────────────────────────────────────────────────────────
 
 def _months(n: int) -> list[str]:
-    return [f"{2026 + (9 + k) // 12}-{(9 + k) % 12 + 1:02d}-01" for k in range(n)]
+    """判定に使う写し（2027-01 から）の日付。"""
+    return [f"{2027 + k // 12}-{k % 12 + 1:02d}-01" for k in range(n)]
+
+
+# 株式分割の補正（#1357）より前の表から作った写し。判定には使わない（#1360）。
+DISTORTED = ["2026-10-21", "2026-11-01", "2026-12-01"]
 
 
 def _series(level: float, n: int, seed: int, wiggle: float = 0.02) -> dict:
@@ -265,6 +270,43 @@ class TestDecide:
         assert d48["judged_on"] == _months(36)
         assert d48["decision"] == d36["decision"] == "m6_better"
         assert d48["sig"]["mean"] == d36["sig"]["mean"]
+
+    def test_snapshots_before_the_split_fix_are_not_judged(self):
+        """歪んだ 3 本は、どれだけ偏っていても判定を動かさず、本数にも数えない（#1360）。"""
+        a, b = _series(0.10, 36, 1), _series(0.0, 36, 2)
+        clean = X.decide(a, b)
+        for p in DISTORTED:
+            a[p], b[p] = -5.0, 5.0
+        d = X.decide(a, b)
+        assert d["judged_on"] == _months(36) and d["n_common"] == 36
+        assert d["decision"] == clean["decision"] == "m6_better" and d["sig"]["mean"] == clean["sig"]["mean"]
+        assert d["judge_from"] == "2027-01-01" and d["not_judged"] == DISTORTED
+
+    def test_distorted_snapshots_do_not_fill_up_the_36(self):
+        a, b = _series(0.10, 33, 1), _series(0.0, 33, 2)
+        for p in DISTORTED:
+            a[p], b[p] = 0.10, 0.0
+        d = X.decide(a, b)
+        assert d["decision"] == "accumulating" and d["n_common"] == 33
+
+    def test_the_first_judged_day_is_included(self):
+        """境目の日（2027-01-01）の写しは数える。前の日は数えない。"""
+        a = {"2026-12-31": 0.1, "2027-01-01": 0.1}
+        d = X.decide(a, dict.fromkeys(a, 0.0))
+        assert d["n_common"] == 1 and d["not_judged"] == ["2026-12-31"]
+
+    def test_the_prereg_text_has_the_same_first_day(self):
+        body, _ = prereg.split_document(prereg.read_document(X.PREREG))
+        assert f"写した日が {X.JUDGE_FROM} 以降" in body
+
+    def test_reference_numbers_keep_the_distorted_snapshots(self):
+        """参考の数字（源ごと・共通域）には、2027-01 より前の写しが今までどおり並ぶ。"""
+        rep = X.run(_rows(), _prices(), "2028-01-01")
+        assert SD1 < X.JUDGE_FROM and SD2 < X.JUDGE_FROM
+        main = rep["variants"][X.MAIN]
+        assert main["matured_snapshots"] == [SD1, SD2] and main["pair"]["n_common_snapshots"] == 2
+        assert set(main["pair"]["top_k_excess_by_snapshot"][X.M6]) == {SD1, SD2}
+        assert rep["prereg_decision"]["n_common"] == 0 and rep["prereg_decision"]["not_judged"] == [SD1, SD2]
 
     def test_uses_the_overlap_block_length(self):
         d = X.decide(_series(0.10, 36, 1), _series(0.0, 36, 2))
