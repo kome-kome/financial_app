@@ -104,3 +104,21 @@ jax・pymc・pytensor の版と「C コンパイル無し」の条件が record 
 `mb_20261202T053729Z` が `live`）。r_hat の p99 は `alpha` 1.0174・`beta` 1.0098 が 9 月からの健全な 5 回で最も良く、
 `mu_universe` 1.0459 が最も悪い（余裕 0.0041）。月ごとに入力も選ばれる因子も変わるので、これだけでは環境の差と読めない。
 月をまたいだ感応度の変化の表（参考）は #1323 の 2026-12-02 のコメントにある。
+
+## 追記（2026-12-05・#1372）: M-2 の説明値は XGBoost 組み込みで出し、numba を本番の依存から外す
+
+2026-12-05 07:44 に SAC が numba の `_dynfunc.cp313-win_amd64.pyd` を止め、M-2 の予測そのものが出せなくなった
+（M-2 は説明値のために shap を読み、shap は numba を必須依存として読む・#1371）。M-2 の仕事は Windows で回すので、
+WSL2 へ移す手（この ADR の決定）は当てはまらない。そこで**止められる部品への依存を減らす**:
+
+- M-2 が shap で計算していたのは、背景データなしの `TreeExplainer`＝木の経路に沿った TreeSHAP だけで、XGBoost は同じ
+  計算を組み込みで持つ（`Booster.predict(pred_contribs=True)` / `pred_interactions=True`）。2026-12-05 に WSL で
+  `shap.TreeExplainer` と比べ、寄与・交互作用・グローバル重要度とも差は 0 だった（shap 0.52.0・xgboost 3.3.0・3,000 行・
+  特徴量 20 個・単調性制約と欠損あり）。μ̂ は変わらない
+- shap と slicer を `requirements.txt` から外し、numba・llvmlite・cloudpickle・tqdm は pymc / pytensor / numpyro の
+  推移的依存として同じ版のまま `requirements-inference.txt` へ移した。Render のビルドからも numba・llvmlite が抜ける
+- 照合は `tests/test_macro_gbdt.py::TestTreeShapNative`（shap を使わず、木の表から部分集合を総当たりして Shapley 値を
+  出す独立した基準）と、shap が import できない状態で `execute` が完走することのテストが持つ
+
+退けた案: SAC をオフにする（この ADR の決定どおり。2026-04 以降は戻せるが、オフの間は全部のソフトで評判の判定が外れる）／
+M-2 も WSL2 で回す（夜間の `scores` と日中枠の M-2 の計測を全部 WSL へ移す手間に対して、shap を外せば足りる）。

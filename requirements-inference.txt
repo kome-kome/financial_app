@@ -27,3 +27,12 @@ pymc==5.28.5
 jax==0.10.2
 jaxlib==0.10.2
 numpyro==0.21.0
+
+# pymc / pytensor / numpyro の推移的依存の固定（#1372 で requirements.txt から移した）。
+# 以前は shap（M-2 の説明値）の依存として requirements.txt に置いていた。M-2 は XGBoost 組み込みの
+# TreeSHAP へ移り、本番（Render）と M-2 は numba を読まなくなった。版は移す前と同じ。
+# numba は JIT コンパイラで、Windows では Smart App Control に止められることがある（docs/GOTCHAS.md）。
+cloudpickle==3.1.2
+llvmlite==0.47.0
+numba==0.65.1
+tqdm==4.68.3
