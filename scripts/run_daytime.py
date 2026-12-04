@@ -1124,10 +1124,8 @@ JOBS: dict[str, Job] = {
         argv=("{python}", "-m", "scripts.refresh_producer", "--model", "macro_transformer"),
         why="M-7 を既定の設定で回し、分析画面の保存済み μ̂（macro_transformer_scores）を作り直す（#1317）。"
             "比較用で、朝の推奨・売り判定には使わない。保存は nightly_scores.VERIFIERS で確かめる。",
-        # 見積り（未実測）: パネル構築（M-6 と同じ）＋ CV 約 20 fold ×（early stopping ＋ 全行で学習し直し）＋
-        # 最終学習。計算量からの見積りは 35〜100 分。4 倍ほどの余裕を見て 240 にした（2 件目は付かない）。
-        # **初回の実走ログの `END model_macro_transformer: exit=0 (N.N分)` で差し替える。**
-        measured_min=240.0,
+        # 実測: 2026-12-04 の 18.3 分（-Now -Force で日中枠の外から起動・WSL2・並走なし・exit 0）。見積りの 240 分から差し替えた。
+        measured_min=18.3,
         # 学習は数値のわずかな揺れで μ̂ の順位が入れ替わりうる（所要ではなく保存する値が変わる）
         parallel_sensitive=True,
         needs_deps_smoke=True,     # jax を使う（Smart App Control の遮断を学習の前に検出する）
