@@ -237,7 +237,7 @@ _RANDOM_STATE = 42
 
 # ── SHAP 解釈性強化（signed SHAP＋交互作用・Issue #371）────────────────────────
 _INTERACT_TOP_K   = 15     # グローバル交互作用の上位ペア表示件数
-_INTERACT_MAX_ROWS = 800   # shap_interaction_values は O(n·F²) メモリ＋TreeSHAP O(n·T·D²) で
+_INTERACT_MAX_ROWS = 800   # 交互作用（pred_interactions）は O(n·F²) メモリ＋TreeSHAP O(n·T·D²) で
                            # 全社（数千）だと重い。断面を等間隔サブサンプルして上限を課す
                            # （グローバル平均 |交互作用| の順位付けには十分。決定的スライス）。
 
@@ -336,6 +336,34 @@ def _make_xgb_fit_predict(xgb_params: dict, best_iterations: list, *,
 
 
 # ── SHAP 解釈性ヘルパー（Issue #371）──────────────────────────────────────────
+#
+# 寄与と交互作用は XGBoost 組み込みの TreeSHAP（`Booster.predict(pred_contribs=True)` /
+# `pred_interactions=True`）で出す（#1372）。以前は shap パッケージの `TreeExplainer`（背景データ
+# なし＝木の経路に沿った tree_path_dependent）を使っていたが、計算は同じで、shap は numba（JIT）を
+# 必須依存として読む。Smart App Control が numba の DLL を止めた日（2026-12-05）に、説明値だけでなく
+# M-2 の予測そのものが出せなくなった。**shap を本番の経路へ戻さない。**
+# 一致は tests/test_macro_gbdt.py の総当たりの Shapley 値（shap を使わない独立した基準）が照合する。
+
+def _xgb_dmatrix(X: np.ndarray):
+    """学習時と同じ欠損の扱い（NaN＝欠損・XGBoost がネイティブ処理）で DMatrix を作る。"""
+    import xgboost as xgb
+    return xgb.DMatrix(np.asarray(X, dtype=float), missing=np.nan)
+
+
+def _tree_shap(model, X: np.ndarray) -> np.ndarray:
+    """TreeSHAP の寄与 (n, F)。XGBoost の `pred_contribs` の末尾の bias 列を落とす。
+
+    行和＋bias はモデルの生の出力（`output_margin=True`）に一致する（局所精度）。
+    """
+    contribs = model.get_booster().predict(_xgb_dmatrix(X), pred_contribs=True)
+    return np.asarray(contribs, dtype=float)[:, :-1]
+
+
+def _tree_shap_interactions(model, X: np.ndarray) -> np.ndarray:
+    """TreeSHAP の交互作用 (n, F, F)。XGBoost の `pred_interactions` の bias の行と列を落とす。"""
+    inter = model.get_booster().predict(_xgb_dmatrix(X), pred_interactions=True)
+    return np.asarray(inter, dtype=float)[:, :-1, :-1]
+
 
 def _signed_global_shap(shap_matrix: np.ndarray, X_current: np.ndarray,
                         feat_names: list) -> tuple[dict, dict]:
@@ -365,15 +393,15 @@ def _signed_global_shap(shap_matrix: np.ndarray, X_current: np.ndarray,
     return signed, direction
 
 
-def _global_interactions(explainer, X_int: np.ndarray, feat_names: list) -> list:
+def _global_interactions(model, X_int: np.ndarray, feat_names: list) -> list:
     """グローバル SHAP 交互作用の上位ペア（Issue #371）。
 
-    shap_interaction_values → (m, F, F)。対称行列の off-diagonal |交互作用| の断面平均で
-    ペア強度を測り（ペア総効果 = [i,j]+[j,i]）、上位 _INTERACT_TOP_K を返す。対角（主効果）
-    は除外。TreeSHAP が交互作用を出せない場合は握って空リストへ degrade。
+    TreeSHAP の交互作用（`_tree_shap_interactions`）→ (m, F, F)。対称行列の off-diagonal
+    |交互作用| の断面平均でペア強度を測り（ペア総効果 = [i,j]+[j,i]）、上位 _INTERACT_TOP_K を
+    返す。対角（主効果）は除外。交互作用を出せない場合は握って空リストへ degrade。
     """
     try:
-        inter = np.asarray(explainer.shap_interaction_values(X_int), dtype=float)
+        inter = _tree_shap_interactions(model, X_int)
     except Exception:
         return []
     if inter.ndim != 3 or inter.shape[1] != len(feat_names):
@@ -801,8 +829,6 @@ class MacroGbdtPlugin(AnalysisPlugin):
             pass   # 永続化失敗（読取専用DB等）は分析表示を妨げない・producer は次回実行で再生成
 
     def execute(self, params: dict, db: Any) -> dict:
-        import shap
-
         lambda_risk  = params["lambda_risk"]
         risk_axis    = params["risk_axis"]
         if risk_axis not in ("r2", "r_macro"):
@@ -1024,10 +1050,7 @@ class MacroGbdtPlugin(AnalysisPlugin):
         mu_preds = final_model.predict(X_current).tolist()
 
         # ── SHAP（グローバル＋per-stock）────────────────────────────────────
-        explainer = shap.TreeExplainer(final_model)
-        shap_matrix = np.asarray(
-            explainer.shap_values(X_current), dtype=float
-        )  # (n_companies, n_features)
+        shap_matrix = _tree_shap(final_model, X_current)  # (n_companies, n_features)・#1372
 
         global_shap = {
             name: round(float(np.abs(shap_matrix[:, i]).mean()), 6)
@@ -1047,7 +1070,7 @@ class MacroGbdtPlugin(AnalysisPlugin):
                 X_int = X_current[idx]
             else:
                 X_int = X_current
-            feature_interactions = _global_interactions(explainer, X_int, model_feat_names)
+            feature_interactions = _global_interactions(final_model, X_int, model_feat_names)
         else:
             feature_interactions = []
         shap_interactions_available = bool(feature_interactions)

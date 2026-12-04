@@ -211,7 +211,7 @@ producer は共有 `macro_beta`（`read_producer_scores` は `macro_snapshots.ge
 - **学習行の並びに依らない学習（#987）**: early stopping の検証集合は末尾の月を丸ごと取り（`_VALID_SPLIT = "months"`・`walk_forward_cv_monthly(pass_train_groups=True)`）、XGBoost の行の抽出は止める（`_SUBSAMPLE = 1.0`）。どちらも 1 つ欠けると社の順で最終モデルの木の本数が動く（並び確認の幅: 両方 1・検証集合を行で取ると 53・抽出 0.8 だと 91）。列の抽出（`colsample_bytree`）は種で動くので、種への依存は残る。候補 `xgb_m2` の既定（`_VALID_SPLIT_DEFAULT` `rows`・`_SUBSAMPLE_DEFAULT` 0.8）は追随しない。
 - **`lambda_risk`（既定 0・#1112 で 1.0 から変更）・`risk_axis`（既定 `r2`・#816 で `r_macro` から変更）・`r3_gate` は表示だけのパラメータ**で、受け取って返すだけ（画面 `_riskReturnView` が全社を U = μ − λR で並べ替える・探索空間にも売り推奨にも入らない＝保存済みの調整値に巻き戻されない）。**2段階で測った**: #814 で旧既定（`r_macro@1.0`）を分母に測り（ADR-0050 の 2026-10-05・その2 追記・入口 `momentum_gate --risk-axis --models xgb_m2 --lambdas 0.1,0.3,1.0 --risk-scale raw`・日中枠 `gate:risk-axis-m2`）、旧既定は7条件で rank-IC 最低（−0.048）・`r2@0.3` / `r2@1.0` は旧既定より両指標で有意に良い。#816 で候補 `r2@1.0` を `mu_only` を分母に測り（2026-10-06 追記・`--lambdas 1.0 --risk-base mu_only`・日中枠 `gate:risk-axis-m2-mu`）、両指標とも有意差なし＝横軸の既定を R2 へ。`gate:risk-axis-m2` の分母は既定に追随するので、#1112 で λ の既定を 0 にした後は `mu_only`。#1112 は本番の設定の上位10社超過リターンで U（R2・λ=1.0）が μ̂ の順より有意に悪かった（−20.9%・p=0.001・ADR-0069 の 2026-11-06）。画面の注記は `analysis.js::_mgLambdaNoteHTML`。
 
-依存先: `plugins/utils.py`, `macro_snapshots.py`, xgboost, shap
+依存先: `plugins/utils.py`, `macro_snapshots.py`, xgboost（説明値の TreeSHAP も XGBoost 組み込み・shap パッケージは読まない・#1372）
 
 ## `plugins/macro_dlm.py`
 
@@ -249,7 +249,7 @@ producer は共有 `macro_beta`（`read_producer_scores` は `macro_snapshots.ge
 
 予測は順位スコア（リターン単位でない）ため **producer なし**（`produced_output=False`/`read_producer_scores={}`/永続化 no-op）・**OOF 比較専用**（sell_ranking 統合は見送り）。model_comparison に M-5 として並び M-2(MSE) と純比較。
 
-依存先: `plugins/macro_gbdt.py`, `plugins/utils.py`, xgboost, shap
+依存先: `plugins/macro_gbdt.py`, `plugins/utils.py`, xgboost
 
 ## `plugins/macro_enet.py`
 

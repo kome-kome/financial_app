@@ -898,7 +898,7 @@ class TestObjectiveOnlyMode:
         with patch("plugins.macro_gbdt.load_data", return_value=(prices_by_co, fin_by_co, companies)), \
              patch("plugins.macro_gbdt.preload_macro", return_value={}), \
              patch("plugins.macro_gbdt.get_producer_scores", return_value={}), \
-             patch("shap.TreeExplainer") as mock_shap, \
+             patch("plugins.macro_gbdt._tree_shap") as mock_shap, \
              database.tuning_objective_only():
             result = plugin.execute(params, db)
 
@@ -1963,3 +1963,143 @@ class TestUntradableHidden:
         assert {r["edinet_code"] for r in persisted} == set(companies)
         assert result["untradable_excluded"] == {"delisted": 1, "stale": 1, "fallback": False}
         assert result["n_companies"] == len(companies)
+
+
+# ── TreeSHAP は XGBoost 組み込みで出す（#1372）───────────────────────────────
+
+class TestTreeShapNative:
+    """説明値を shap パッケージ無しで出す（#1372）。
+
+    shap は numba（JIT）を必須依存として読み、Smart App Control が numba の DLL を止めた日
+    （2026-12-05）に M-2 の予測そのものが出せなくなった。組み込みの `pred_contribs` /
+    `pred_interactions` は、背景データなしの `shap.TreeExplainer`（tree_path_dependent）と同じ計算。
+
+    独立した基準: 木を `trees_to_dataframe()` で読み、経路に沿った条件付き期待値（分岐に使う
+    特徴量が部分集合に無ければ、子の被覆で重み付け平均）から、部分集合を総当たりして Shapley 値を
+    出す。shap も XGBoost の TreeSHAP も使わないので、組み込みの値を外から確かめられる。
+    """
+
+    @staticmethod
+    def _model(n_features=4, n_rows=200, seed=0, with_nan=True):
+        import xgboost as xgb
+        rng = np.random.default_rng(seed)
+        X = rng.normal(size=(n_rows, n_features))
+        # 主効果と交互作用（f0×f2）を両方持たせる。欠損は既定の分岐方向（Missing）を通す。
+        y = 2.0 * X[:, 0] - X[:, 1] + X[:, 0] * X[:, 2] + rng.normal(scale=0.1, size=n_rows)
+        if with_nan:
+            X[rng.random(size=X.shape) < 0.1] = np.nan
+        model = xgb.XGBRegressor(n_estimators=6, max_depth=3, learning_rate=0.3,
+                                 tree_method="hist", random_state=0)
+        model.fit(X, y)
+        return model, X
+
+    @staticmethod
+    def _brute_force_shapley(model, x: np.ndarray) -> np.ndarray:
+        """1 行 x の Shapley 値（tree_path_dependent）を部分集合の総当たりで出す。"""
+        import itertools
+        df = model.get_booster().trees_to_dataframe()
+        trees = {t: {row.ID: row for row in g.itertuples(index=False)} for t, g in df.groupby("Tree")}
+        n = len(x)
+
+        def expval(nodes, node_id, S):
+            node = nodes[node_id]
+            if node.Feature == "Leaf":
+                return float(node.Gain)
+            f = int(str(node.Feature)[1:])
+            if f in S:
+                v = x[f]
+                if np.isnan(v):
+                    nxt = node.Missing
+                elif np.float32(v) < np.float32(node.Split):
+                    nxt = node.Yes
+                else:
+                    nxt = node.No
+                return expval(nodes, nxt, S)
+            cy, cn = float(nodes[node.Yes].Cover), float(nodes[node.No].Cover)
+            return (cy * expval(nodes, node.Yes, S) + cn * expval(nodes, node.No, S)) / (cy + cn)
+
+        def value(S):
+            return sum(expval(nodes, f"{t}-0", S) for t, nodes in trees.items())
+
+        phi = np.zeros(n)
+        for i in range(n):
+            others = [j for j in range(n) if j != i]
+            for k in range(len(others) + 1):
+                w = math.factorial(k) * math.factorial(n - k - 1) / math.factorial(n)
+                for S in itertools.combinations(others, k):
+                    phi[i] += w * (value(set(S) | {i}) - value(set(S)))
+        return phi
+
+    def test_contribs_match_brute_force_shapley(self):
+        """組み込みの寄与が、総当たりの Shapley 値（独立した基準）と一致する。欠損の行も含む。"""
+        from plugins.macro_gbdt import _tree_shap
+        model, X = self._model()
+        rows = [i for i in range(len(X)) if np.isnan(X[i]).any()][:3] + [0, 1, 2]
+        got = _tree_shap(model, X[rows])
+        assert got.shape == (len(rows), X.shape[1])
+        for r, row in enumerate(rows):
+            want = self._brute_force_shapley(model, X[row])
+            np.testing.assert_allclose(got[r], want, rtol=1e-4, atol=1e-5)
+        # 空振りしない: 寄与が全部 0 なら一致は何も確かめていない
+        assert np.abs(got).max() > 0.1
+
+    def test_contribs_drop_only_the_bias_column(self):
+        """寄与は pred_contribs の末尾（bias）だけを落とし、行和＋bias は生の出力に一致する（局所精度）。"""
+        import xgboost as xgb
+        from plugins.macro_gbdt import _tree_shap
+        model, X = self._model()
+        booster = model.get_booster()
+        dm = xgb.DMatrix(X, missing=np.nan)
+        full = booster.predict(dm, pred_contribs=True)
+        np.testing.assert_allclose(_tree_shap(model, X), full[:, :-1], rtol=1e-6, atol=1e-7)
+        np.testing.assert_allclose(full.sum(axis=1), booster.predict(dm, output_margin=True),
+                                   rtol=1e-4, atol=1e-4)
+        np.testing.assert_allclose(full.sum(axis=1), model.predict(X), rtol=1e-4, atol=1e-4)
+
+    def test_interactions_are_consistent_with_contribs(self):
+        """交互作用は (n, F, F)・対称で、bias を含む行和が寄与に一致する。"""
+        import xgboost as xgb
+        from plugins.macro_gbdt import _tree_shap, _tree_shap_interactions
+        model, X = self._model()
+        inter = _tree_shap_interactions(model, X)
+        F = X.shape[1]
+        assert inter.shape == (len(X), F, F)
+        np.testing.assert_allclose(inter, inter.transpose(0, 2, 1), atol=1e-5)
+        full = model.get_booster().predict(xgb.DMatrix(X, missing=np.nan), pred_interactions=True)
+        np.testing.assert_allclose(inter, full[:, :-1, :-1], rtol=1e-6, atol=1e-7)
+        np.testing.assert_allclose(full[:, :-1, :].sum(axis=2), _tree_shap(model, X),
+                                   rtol=1e-4, atol=1e-4)
+        # 合成データは f0×f2 の交互作用を持つ＝非対角が 0 でない
+        assert np.abs(inter[:, 0, 2]).mean() > 0
+
+    def test_global_interactions_lists_the_planted_pair(self):
+        """_global_interactions は組み込みの交互作用から上位ペアを返し、仕込んだ f0×f2 を拾う。"""
+        from plugins.macro_gbdt import _global_interactions
+        model, X = self._model(with_nan=False, n_rows=400)
+        pairs = _global_interactions(model, X, ["a", "b", "c", "d"])
+        assert pairs, "交互作用のペアが空"
+        assert {pairs[0]["a"], pairs[0]["b"]} == {"a", "c"}
+
+    def test_execute_runs_without_the_shap_package(self, monkeypatch):
+        """shap が import できない環境でも execute は完走し、全社の寄与と交互作用を返す。
+
+        `sys.modules["shap"] = None` は `import shap` を ImportError にする＝SAC が numba を
+        止めた日と同じ状況。shap を本番の経路へ戻すとここで落ちる。
+        """
+        import sys
+        monkeypatch.setitem(sys.modules, "shap", None)
+        monkeypatch.setitem(sys.modules, "numba", None)
+        smoke = TestExecuteSmoke()
+        db, prices_by_co, fin_by_co, companies = smoke._make_db()
+        params = smoke._make_params(use_macro=False)
+
+        with patch("plugins.macro_gbdt.load_data", return_value=(prices_by_co, fin_by_co, companies)), \
+             patch("plugins.macro_gbdt.preload_macro", return_value={}), \
+             patch("plugins.macro_gbdt.get_producer_scores", return_value={}):
+            result = plugin.execute(params, db)
+
+        assert result["results"]
+        for item in result["results"]:
+            assert item["shap"], f"{item['edinet_code']} の寄与が空"
+        assert result["feature_coefs"]
+        assert result["shap_interactions_available"] is bool(result["feature_interactions"])

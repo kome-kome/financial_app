@@ -1259,8 +1259,13 @@ SHAP（SHapley Additive exPlanations）は個々の特徴量がモデルの予�
 - **グローバル重要度 mean|SHAP|**（`feature_coefs`）: 全銘柄にわたる絶対値平均（非負・後方互換）
 - **signed SHAP**（`feature_coefs_signed`・#371）: `mean|SHAP| × 学習方向符号`。棒長で重要度、左右で方向を同時に読める（M-1 の標準化係数バーと同じ見え方に整合）。UI の M-2 グローバルバーはこれを表示
 - **学習方向 corr**（`feature_shap_dir`・#371）: 各特徴量の値とその SHAP 寄与の相関 corr∈[-1,1]。木が実際に付けた単調方向の**事後**診断で、`monotone_constraints`（§11.4.1）の事前符号とのクロスチェックに使える（例: `roe` の事前 +1 に対し corr が負なら要調査）
-- **SHAP 交互作用**（`feature_interactions`・#371）: `shap_interaction_values`（TreeSHAP・(n,F,F)）の off-diagonal 断面平均で特徴量ペアの交互作用強度を測り、上位ペアを返す。**M-2 が交差項なしで自動学習する `fin×macro` 非線形構造の中身**を可視化する。計算コスト O(n·F²) のため断面を最大 `_INTERACT_MAX_ROWS`（既定 800 社）へ等間隔サブサンプル。`shap_interactions` パラメータ（既定 ON）で OFF 可
+- **SHAP 交互作用**（`feature_interactions`・#371）: TreeSHAP の交互作用値（`pred_interactions`・(n,F,F)）の off-diagonal 断面平均で特徴量ペアの交互作用強度を測り、上位ペアを返す。**M-2 が交差項なしで自動学習する `fin×macro` 非線形構造の中身**を可視化する。計算コスト O(n·F²) のため断面を最大 `_INTERACT_MAX_ROWS`（既定 800 社）へ等間隔サブサンプル。`shap_interactions` パラメータ（既定 ON）で OFF 可
 - **per-stock SHAP**: 各銘柄の特徴量寄与内訳。`results[i].shap` に丸め値を添付。UI の行クリックで展開
+
+計算は XGBoost 組み込みの TreeSHAP（`Booster.predict(pred_contribs=True)` / `pred_interactions=True`・木の経路に沿った
+tree_path_dependent）で行う（#1372）。shap パッケージは読まない——shap は numba（JIT）を必須依存として読み、Windows の
+Smart App Control が numba を止めた日に M-2 の予測そのものが出せなくなった。2026-12-05 に `shap.TreeExplainer`（背景データ
+なし）と比べ、寄与・交互作用とも差は 0 だった（shap 0.52.0・xgboost 3.3.0）。
 
 ### 11.6 出力契約
 
