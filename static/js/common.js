@@ -323,7 +323,8 @@ const SCHED_LEVEL = {
 
 // 遅れた行は赤い文字に加えて文言でも示す（色だけでは見分けられない人・白黒の印刷・#1263）。
 // 行の status（batch_freshness.BATCH_LEVEL の左辺）から引く。日時が無く「未実行」と出る行には足さない。
-const SCHED_ROW_WORD = { stale: '遅れ', missing: '記録なし', unreadable: '読めず' };
+// unconfirmed（#1376）は watchdog 自身の行だけ: 走ったが通知経路（gh）が使えず、その晩の起票が止まっていた。
+const SCHED_ROW_WORD = { stale: '遅れ', missing: '記録なし', unreadable: '読めず', unconfirmed: '通知止まり' };
 
 function schedRowValue(r) {
   if (r.level === 'fresh') return esc(r.last_run || '未実行');
