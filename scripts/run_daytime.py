@@ -1027,6 +1027,23 @@ JOBS: dict[str, Job] = {
         # （#618・macro_beta で発散が 0 → 344 回）。
         parallel_sensitive=True,
     ),
+    # 最新の通期より後の分割（#1357）の前後の OOF（#1361）。`oof:split-bias` と同じ道具の別の軸。
+    "oof:split-post-period": Job(
+        name="oof_split_post_period",
+        argv=("{python}", "-m", "scripts.measure_split_bias_oof",
+              "--axis", "post-period", "--models", "macro_gbdt,macro_enet"),
+        why="#1357（最新の通期より後の分割を F に入れた）の前後で、M-6・既定の M-2・本番の設定の M-2 の OOF"
+            "（rank-IC・上位10社超過）を同じ期で並べ、前と後のそれぞれで M-6 − M-2 の対比較の判定が入れ替わるかを"
+            "見る（#1361・ADR-0069/0070 の判断の材料が補正前の表だった）。「後」は今の係数表のまま、「前」は"
+            "post_period=False の台帳で作り直し、終わったら開始時の表へ戻して 1 行ずつ照合する（違えば exit 3）。"
+            "対照が動いていなければ exit 2。結果は scripts/.cache/measure_split_post_period_oof.json。",
+        # 見積り: 9/17 の `oof:split-bias` の実測 8.6 分（モデル比較 1 回約 4 分 × 2）に、本番の設定の M-2 の行
+        # （1 回約 2 分 × 2）と係数表の控え・戻しを足した値。**次の実走で差し替える。**
+        measured_min=20.0,
+        # 測った値そのものが成果物（並走で揺れると判断ごと誤る・#618）。読み込みの途中に夜間の書き込みが
+        # 入ると入力が変わるのも、他の計測と同じ。
+        parallel_sensitive=True,
+    ),
 
     # ── 収束ゲートの余裕の規模依存（#664・ADR-0002 #612 節）────────────────────
     # #609 の3案（alpha だけ別閾値／MCSE／p95）は「銘柄数が増えると p99 の余裕が縮む」を

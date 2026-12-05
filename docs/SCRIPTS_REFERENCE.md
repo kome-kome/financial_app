@@ -207,6 +207,8 @@ M-1 strict（`macro_nan_ok=False`）が学習窓を律速しているかの実�
 
 分割補正の第2経路（#656）を入れる前後で OOF rank-IC を測り比べる（ADR-0055 決定7）。係数表を `bps_path=False` / `True` で往復させ、そのたびに `model_comparison.run_comparison` を呼ぶだけで**測る手続きを持たない**（ADR-0041）。**1プロセスで前後を回すのは、補正前の断面がもう DB に残っていないから**（VIEW が係数表を LEFT JOIN して当てている）。係数表は必ず True の状態で終える。`run_daytime.py` の `JOBS` へ登録し、**#659 で第2経路の既定が ON になったのでキューへ積んだ**（2026-09-12。それまで積まなかったのは、既定 OFF の間は本番に無い設定の rank-IC を測ることになるため）。2026-09-17 の実走（8.6分）は M-6 −0.0190・M-2 −0.0215 で、同じ期どうしでは 17 期中 16 / 15 期で下がった。期別の対応差と符号検定も出し、`--summarize <json>` で保存済みの結果を測り直さずに集計し直せる
 
+**`--axis post-period`（#1361）**: 最新の通期より後の分割（#1357）の前後を比べる（日中枠 `oof:split-post-period`）。「後」は**今の係数表のまま**測り（夜間の作り方と食い違わないよう作り直さない）、「前」は `compute_ledger(**load_ledger_inputs(db), post_period=False)` の台帳で作り直して測り、**`finally` で開始時の表へ戻して 1 行ずつ照合する**（違えば exit 3。プロセスごと死んだら 17:20 の夜間が作り直す）。本番の設定の M-2 の行（`include_production=True`）も並べ、行のキーは本番の設定の行に `*` を付けて分ける（同じ名前で既定の行を上書きしないため）。rank-IC と上位10社超過（`top_k_excess_return_by_period["10"]`）の前後と期別の対応差に加え、前と後のそれぞれで M-6 − M-2・M-6 − M-2\* の対比較の判定（`model_stats.paired_ic_significance`・両側 α 0.05・+ / 0 / -）を出し、**判定が入れ替わった組**を `flips` に書く。対照が動いていなければ exit 2（開始時に post_period の行が無い・「前」に残った・どのモデルの期別の値も前後で同じ）。結果は `scripts/.cache/measure_split_post_period_oof.json`
+
 種別: 検証（実験） ／ 依存先: corporate_actions.rebuild_split_adjustment_factors, model_comparison.run_comparison
 
 ## `scripts/measure_split_leak.py`
