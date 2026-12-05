@@ -207,7 +207,7 @@ class TestStatsBatchFootprint:
     def _healthy(**over):
         base = {"nightly_last_run": 1.0, "nightly_last_success": 1.0,
                 "monthly_last_run": 25 * 24, "monthly_last_success": 90 * 24,
-                "watchdog_last_run": 20.0}
+                "watchdog_last_run": 20.0, "watchdog_last_success": 19.9}
         base.update(over)
         return base
 

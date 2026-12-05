@@ -72,6 +72,7 @@ def settings(monkeypatch, tmp_path):
         run_render_sync.KEY_LAST_RUN: _iso(12.0),     # 毎日（閾値 24 + 1 = 25時間）
         run_render_sync.KEY_LAST_SUCCESS: _iso(12.0),
         cbf.KEY_LAST_RUN: _iso(24.0),
+        cbf.KEY_LAST_SUCCESS: _iso(23.9),             # 前の晩は通知経路まで使えた（#1376）
     }
     monkeypatch.setattr(bf, "_get_setting", lambda db, key: store.get(key))
     monkeypatch.setattr(cbf, "_upsert_setting",
@@ -1398,3 +1399,107 @@ class TestNightlyLogWiring:
     def test_the_seam_points_at_the_real_log_dir_by_default(self):
         from scripts.check_nightly_collect import LOG_DIR
         assert cbf._nightly_log_dir() == LOG_DIR
+
+
+# ── 通知経路が使えなかった晩を翌朝の画面に出す（#1376）──────────────────────────
+
+class TestWatchdogSuccessFootprint:
+    """watchdog の行だけ、最後の実行が成功の足跡を残したかまで見る。起票はしない（朝の画面だけ）。"""
+
+    def _self_row(self, snap):
+        return next(r for r in snap["rows"] if r["watched"].key_run == cbf.KEY_LAST_RUN)
+
+    def test_success_after_the_last_run_is_ok(self, settings):
+        assert self._self_row(_snap(settings))["status"] == "ok"
+
+    def test_success_older_than_the_last_run_is_unconfirmed(self, settings):
+        settings[cbf.KEY_LAST_SUCCESS] = _iso(48.0)    # 前の晩は exit 3（成功を書かなかった）
+        assert self._self_row(_snap(settings))["status"] == "unconfirmed"
+
+    def test_no_success_yet_is_unconfirmed_not_ok(self, settings):
+        """一度も無い（入れた直後・初回から通知経路が死んでいる）を ok と読まない。"""
+        del settings[cbf.KEY_LAST_SUCCESS]
+        assert self._self_row(_snap(settings))["status"] == "unconfirmed"
+        settings[cbf.KEY_LAST_SUCCESS] = "壊れた値"
+        assert self._self_row(_snap(settings))["status"] == "unconfirmed"
+
+    def test_late_run_is_still_stale_first(self, settings):
+        """走っていない（遅れ）方が重い。成功の足跡より先に見る。"""
+        settings[cbf.KEY_LAST_RUN] = _iso(30.0)
+        settings[cbf.KEY_LAST_SUCCESS] = _iso(50.0)
+        assert self._self_row(_snap(settings))["status"] == "stale"
+
+    def test_other_rows_still_look_only_at_last_run(self, settings):
+        """夜間・月次は `*_last_run` だけを見る約束（`monthly_last_success` は設計上ずっと古い）。"""
+        snap = _snap(settings)
+        monthly = next(r for r in snap["rows"] if r["watched"].key_run == run_monthly.KEY_LAST_RUN)
+        assert monthly["success_age_h"] > monthly["run_age_h"]
+        assert monthly["status"] == "ok"
+        assert [w.label for w in cbf.WATCHED if w.success_follows_run] == ["watchdog 自身"]
+
+    def test_unconfirmed_is_a_warning_on_the_screen_but_not_the_verdict(self, settings):
+        settings[cbf.KEY_LAST_SUCCESS] = _iso(48.0)
+        summary = bf.summarize(_snap(settings))
+        row = next(r for r in summary["rows"] if r["label"] == "watchdog 自身")
+        assert (row["status"], row["level"]) == ("unconfirmed", "warn")
+        assert summary["level"] == "fresh"              # 総合判定は夜間バッチだけ
+
+    def test_unconfirmed_is_not_filed_and_counts_as_ran(self, settings):
+        """ユーザー判断（2026-12-05）: 起票しない。「走っていなかった」の起票は閉じてよい。"""
+        settings[cbf.KEY_LAST_SUCCESS] = _iso(48.0)
+        snap = _snap(settings)
+        assert not [p for p in cbf.problems(snap) if p["title"] == SELF.issue_title]
+        assert SELF.issue_title in {r["title"] for r in cbf.recoveries(snap)}
+
+    def test_report_marks_the_blind_night(self, settings):
+        settings[cbf.KEY_LAST_SUCCESS] = _iso(48.0)
+        text = "\n".join(cbf.format_report(_snap(settings)))
+        assert "通知経路が使えなかった" in text
+        text.encode("cp932")
+
+    def test_a_clean_night_writes_success_after_run(self, settings, monkeypatch):
+        monkeypatch.setattr(cbf, "notify", lambda *a, **k: [])
+        settings[cbf.KEY_LAST_SUCCESS] = _iso(48.0)
+        assert cbf.main(["--now", NOW.isoformat()]) == 0
+        assert settings[cbf.KEY_LAST_SUCCESS] != _iso(48.0)
+        assert bf._parse(settings[cbf.KEY_LAST_SUCCESS]) >= bf._parse(settings[cbf.KEY_LAST_RUN])
+
+    def test_dead_gh_night_does_not_write_success(self, settings, monkeypatch):
+        settings[cbf.KEY_LAST_SUCCESS] = _iso(23.9)
+        monkeypatch.setattr(cbf, "check_gh", lambda **_k: "gh auth status が 20秒で返らない")
+        assert cbf.main(["--now", NOW.isoformat()]) == cbf.EXIT_NOTIFY_FAILED
+        assert settings[cbf.KEY_LAST_SUCCESS] == _iso(23.9)
+        # 翌晩の判定では、今夜の実行の足跡の方が新しい＝unconfirmed に見える
+        assert self._self_row(_snap(settings, now=NOW + timedelta(hours=24)))["status"] == "unconfirmed"
+
+    def test_failed_issue_writes_do_not_write_success(self, settings, monkeypatch):
+        settings[run_nightly.KEY_LAST_RUN] = _iso(48.0)    # 起票が要る晩
+        monkeypatch.setattr(cbf, "notify", lambda *a, **k: ["gh を起動できない: なし"])
+        before = settings[cbf.KEY_LAST_SUCCESS]
+        assert cbf.main(["--now", NOW.isoformat()]) == cbf.EXIT_NOTIFY_FAILED
+        assert settings[cbf.KEY_LAST_SUCCESS] == before
+
+    def test_an_unhealthy_but_notified_night_still_writes_success(self, settings, monkeypatch):
+        """起票できた晩（exit 2）は通知経路が使えた＝成功の足跡を書く。"""
+        settings[run_nightly.KEY_LAST_RUN] = _iso(48.0)
+        monkeypatch.setattr(cbf, "notify", lambda *a, **k: [])
+        before = settings[cbf.KEY_LAST_SUCCESS]
+        assert cbf.main(["--now", NOW.isoformat()]) == cbf.EXIT_UNHEALTHY
+        assert settings[cbf.KEY_LAST_SUCCESS] != before
+
+    def test_dry_run_and_no_footprint_leave_success_alone(self, settings, monkeypatch):
+        monkeypatch.setattr(cbf, "notify", lambda *a, **k: [])
+        before = settings[cbf.KEY_LAST_SUCCESS]
+        cbf.main(["--now", NOW.isoformat(), "--dry-run"])
+        cbf.main(["--now", NOW.isoformat(), "--no-footprint"])
+        assert settings[cbf.KEY_LAST_SUCCESS] == before
+
+    def test_db_error_night_does_not_write_success(self, settings, monkeypatch):
+        def boom():
+            raise RuntimeError("接続できない")
+
+        monkeypatch.setattr(cbf, "_open_session", boom)
+        monkeypatch.setattr(cbf, "notify", lambda *a, **k: [])
+        before = settings[cbf.KEY_LAST_SUCCESS]
+        cbf.main(["--now", NOW.isoformat()])
+        assert settings[cbf.KEY_LAST_SUCCESS] == before

@@ -376,7 +376,7 @@ class TestBatchBlock:
         """全部健全な足跡（時間前）。個別に上書きして異常系を作る。"""
         base = {"nightly_last_run": 1.0, "nightly_last_success": 1.0,
                 "monthly_last_run": 25 * 24, "monthly_last_success": 90 * 24,
-                "watchdog_last_run": 20.0}
+                "watchdog_last_run": 20.0, "watchdog_last_success": 19.9}
         base.update(over)
         return base
 
@@ -429,6 +429,13 @@ class TestBatchBlock:
         assert self_row["status"] == "missing"
         assert self_row["level"] == "fresh"
         assert f["batch"]["level"] == "fresh"
+
+    def test_a_blind_watchdog_night_shows_as_a_warning_row(self, monkeypatch):
+        """前の晩の watchdog が通知経路を使えなかった（成功の足跡が実行より古い）→ 行は「注意」・総合は変えない（#1376）。"""
+        f = self._freshness(monkeypatch, self._healthy(watchdog_last_success=44.0))
+        self_row = next(r for r in f["batch"]["rows"] if r["label"] == "watchdog 自身")
+        assert (self_row["status"], self_row["level"]) == ("unconfirmed", "warn")
+        assert f["batch"]["level"] == "fresh"           # 総合判定へ効くのは夜間バッチの行だけ
 
     def test_a_broken_lookup_keeps_the_page_alive(self, monkeypatch):
         """判定不能でも 200 で返す（`_macro_block` と同じ作法＝朝の表示を止めない）。"""
