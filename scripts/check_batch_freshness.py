@@ -143,7 +143,8 @@ from scripts._textwidth import pad                           # noqa: E402
 # `FINAPP_DB_TARGET` を書き換える**ので、API プロセスからは import させない——接続先の
 # 食い違いは #508 と同型で静かに壊れる。ここは起票・CLI・ログだけを担う。
 from batch_freshness import (                                # noqa: E402,F401
-    INDEX_REVIEW_GRACE_DAYS, KEY_LAST_RUN, PRODUCERS, SELF_WINDOW_MIN, WATCHED, Produced, Watched,
+    INDEX_REVIEW_GRACE_DAYS, KEY_LAST_RUN, KEY_LAST_SUCCESS, PRODUCERS, SELF_WINDOW_MIN, WATCHED,
+    Produced, Watched,
     _parse, collect, collect_index_reviews, collect_producers, db_label, producer_status_of, status_of,
 )
 # 夜間ログの判定（#767）。ファイルを読むだけで DB にもネットワークにも触らない。
@@ -164,8 +165,10 @@ GH_TIMEOUT_SEC = 20.0
 # 打ち切りに当たったときだけ、この間を置いて1回だけ打ち直す（#1136）。打ち切った3晩は
 # いずれも python の起動自体が 29秒〜5分遅れていた＝PC 全体が一時的に重かった。
 # 固まった1回目に付き合って打ち切りを延ばすより、新しい gh を起動し直す方が詰まりに強い。
-# 最悪でも 20+10+20=50秒で、窓（15分）を食わない。
-GH_RETRY_PAUSE_SEC = 10.0
+# 間は 120秒（#1376・ユーザー判断 2026-12-05）。10秒の間では 11/05〜12/04 の 30 晩で打ち直しが通った晩が
+# 0 で、止まった 11/17 も起動が約 3分遅れていた＝重い時間は数分続く。最悪でも 20+120+20=160秒で、
+# 窓（15分）の半分に届かない（tests/test_check_batch_freshness.py が照合する）。
+GH_RETRY_PAUSE_SEC = 120.0
 GH_RETRY_NOTE = f"1回目は{GH_TIMEOUT_SEC:.0f}秒で返らず、再試行で通った"
 
 
@@ -329,6 +332,11 @@ def problems(snap: dict) -> list[dict]:
         w, status = row["watched"], row["status"]
         if status == "ok":
             continue
+        if status == "unconfirmed":
+            # 前の晩の watchdog が通知経路を使えなかった（#1376）。**起票しない**——朝の画面だけに出す
+            # （ユーザー判断 2026-12-05: 30 晩に 1 晩ほどの一過性の停止で Issue を増やさない）。この行の
+            # issue_title「watchdog 自身が走っていなかった」で起票すると、走っていたのに誤った題になる。
+            continue
         if status == "missing":
             if not w.missing_is_problem:
                 continue
@@ -379,8 +387,9 @@ def recoveries(snap: dict) -> list[dict]:
     found = [{"title": DB_ERROR_TITLE, "row": None}]
     for row in snap["rows"]:
         w, status = row["watched"], row["status"]
-        # 自分の初回 missing は正常（problems() と同じ扱い）。
-        if status == "ok" or (status == "missing" and not w.missing_is_problem):
+        # 自分の初回 missing は正常（problems() と同じ扱い）。`unconfirmed`（#1376）は「走った」は言えるので、
+        # 「走っていなかった」の起票を閉じてよい（通知経路が使えた回にだけ閉じに行く＝下の gh_dead の分岐）。
+        if status in ("ok", "unconfirmed") or (status == "missing" and not w.missing_is_problem):
             found.append({"title": w.issue_title, "row": row})
     for row in snap.get("producers") or []:
         if row["status"] == "ok":
@@ -421,9 +430,11 @@ def format_report(snap: dict) -> list[str]:
     for row in snap["rows"]:
         w = row["watched"]
         success = "-" if w.key_success is None else _fmt_age(row["success_age_h"])
+        note = ("  <- 最後の実行は通知経路が使えなかった（起票が止まっていた・#1376）"
+                if row.get("status") == "unconfirmed" else "")
         lines.append(
             f"{_pad(w.label, 16)}: 実行 {_pad(_fmt_age(row['run_age_h']), 12)}"
-            f"成功 {_pad(success, 12)}[閾値 {w.stale_h:.1f}時間]")
+            f"成功 {_pad(success, 12)}[閾値 {w.stale_h:.1f}時間]{note}")
     producers = snap.get("producers") or []
     if producers:
         lines.append("-- 成果物の鮮度（走った結果として値が前進したか） --")
@@ -825,6 +836,25 @@ def record_self(db) -> Optional[str]:
     return None
 
 
+def record_success(open_session=None) -> Optional[str]:
+    """通知経路まで使えた晩の成功の足跡（#1376）。**判定と起票が全部終わった後に書く**。
+
+    `record_self` と同じく読んだ後に書くので、今夜の判定が見るのは前の晩までの足跡。前の晩が
+    exit 3 なら今夜の watchdog の行は `unconfirmed` に見え（起票はしない）、今夜が通れば翌朝から ok に戻る。
+    セッションは `main` の判定とは別に開く（判定のセッションは gh を確かめる前に閉じている）。
+    """
+    db = None
+    try:
+        db = (open_session or _open_session)()
+        _upsert_setting(db, KEY_LAST_SUCCESS, bc.utc_now_iso())
+    except Exception as e:      # noqa: BLE001 — 足跡の失敗で watchdog を落とさない
+        return f"watchdog の成功の足跡を残せなかった: {e}"
+    finally:
+        if db is not None:
+            db.close()
+    return None
+
+
 def _open_session():
     from database import SessionLocal
     return SessionLocal()
@@ -948,6 +978,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             errors += close_recovered(recovered, snap, say=say, run=subprocess.run)
         for error in errors:
             say(f"[warn] {error}")
+        # 通知経路まで使えた晩だけ成功の足跡を書く（#1376）。起票・追記・自動クローズのどれかが失敗した晩
+        # （exit 3）と DB を読めなかった晩は書かない＝翌朝の画面の watchdog の行が「注意」になる。
+        if not (args.dry_run or args.no_footprint or snap["db_error"] or errors):
+            success_error = record_success()
+            if success_error:
+                say(f"[warn] {success_error}")
 
         if not found and not errors:
             say("[鮮度] OK")

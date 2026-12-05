@@ -61,6 +61,9 @@ from scripts import (run_backup, run_daytime, run_monthly,  # noqa: E402
 
 # watchdog 自身の足跡。監視対象と同じ表に置く（見る場所を分けない）。
 KEY_LAST_RUN = "watchdog_last_run"
+# 通知経路（`gh`）まで使えて、起票・追記・自動クローズがどれも失敗しなかった晩だけ書く（#1376）。
+# `watchdog_last_run` より古ければ、最後の晩は「走ったが目をつぶっていた」（exit 3）＝朝の画面に出す。
+KEY_LAST_SUCCESS = "watchdog_last_success"
 
 # watchdog の ExecutionTimeLimit（分）。`install_watchdog_task.ps1` と CI が照合し、同時に
 # 自己監視の閾値（24h + これ）の源にもなる。**24h より十分小さいこと**が要点で、
@@ -80,6 +83,11 @@ class Watched:
     task_name: str
     log_prefix: str
     missing_is_problem: bool = True
+    # 最後の実行が成功の足跡を残したかまで見るか（#1376・watchdog 自身だけ）。**ほかの行へ広げない**——
+    # 夜間・月次は「走ったか」（`*_last_run`）だけを見る約束で（`scripts/check_batch_freshness.py` の冒頭）、
+    # `monthly_last_success` は設計上ずっと古い。watchdog は自分の失敗（通知経路が死んだ晩）を起票できない
+    # ので、成功の足跡で翌朝の画面に出すしか観測点が無い。
+    success_follows_run: bool = False
 
     @property
     def stale_h(self) -> float:
@@ -183,7 +191,8 @@ WATCHED: tuple[Watched, ...] = (
     Watched(
         label="watchdog 自身",
         key_run=KEY_LAST_RUN,
-        key_success=None,
+        key_success=KEY_LAST_SUCCESS,
+        success_follows_run=True,
         cadence_h=24.0,
         window_min=SELF_WINDOW_MIN,
         issue_title="[ops] watchdog 自身が走っていなかった",
@@ -210,17 +219,28 @@ def _age_hours(then: Optional[datetime], now: datetime) -> Optional[float]:
 
 
 def status_of(row: dict) -> str:
-    """ok / missing / unreadable / stale のどれか。
+    """ok / missing / unreadable / stale / unconfirmed のどれか。
 
     **「まだ一度も走っていない」と「止まった」を同じ顔にしない**（`check_egress_health.py`
     の「消費ゼロと計測停止は台帳の上で同じ顔をする」と同型）。どちらも異常だが原因が違う
     ——前者はタスク登録を疑い、後者は実行環境の破損を疑う。
+
+    `unconfirmed`（#1376）は `success_follows_run` の行（watchdog 自身）だけ: 最後の実行は間に合って
+    いるが、成功の足跡がそれより古い（または無い・読めない）＝**走ったが通知経路が使えず、その晩の起票が
+    止まっていた**。成功の足跡が一度も無い（入れた直後）も `unconfirmed` に倒す——無いのを ok と読むと、
+    初回から通知経路が死んでいる watchdog が永久に正常に見える。
     """
     if row["run_raw"] is None:
         return "missing"
     if row["run_age_h"] is None:
         return "unreadable"
-    return "ok" if row["run_age_h"] <= row["watched"].stale_h else "stale"
+    if row["run_age_h"] > row["watched"].stale_h:
+        return "stale"
+    if row["watched"].success_follows_run:
+        success_age = row.get("success_age_h")
+        if success_age is None or success_age > row["run_age_h"]:
+            return "unconfirmed"
+    return "ok"
 
 
 def _get_setting(db, key: str) -> Optional[str]:
@@ -244,7 +264,10 @@ def db_label() -> str:
 # 足跡の status を画面の語彙へ。**「まだ一度も走っていない」と「止まった」を同じ顔に
 # しない**のは判定側と同じで、ここが決めるのは色だけ。
 BATCH_LEVEL = {"ok": "fresh", "stale": "alert",
-               "missing": "alert", "unreadable": "alert"}
+               "missing": "alert", "unreadable": "alert",
+               # 走ってはいる（遅れではない）ので alert の「古い」ではなく warn の「注意」。朝の画面は
+               # 「watchdog 自身: <時刻>（注意）」、ダッシュボードは「（要確認）」と出す（#1376・JS は変えない）。
+               "unconfirmed": "warn"}
 
 
 def summarize(snap: dict, fmt_time=None) -> dict:
