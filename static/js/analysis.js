@@ -730,6 +730,48 @@ async function fillHoldingsFromLedger() {
   showNotif(`記録の保有 ${holdings.length} 銘柄を入れました`, 'success');
 }
 
+// SBI 証券の「保有証券一覧」CSV をファイルから入力欄へ入れる。読み取り・照合はサーバー（sbi_holdings.py）。
+// 書き出しは Shift_JIS。UTF-8 で保存し直したファイルも読めるよう、UTF-8 として壊れていなければそちらを使う。
+function pickHoldingsCsv() {
+  const f = document.getElementById('sell-csv-file');
+  f.value = '';   // 同じファイルを選び直しても change を起こす
+  f.click();
+}
+
+function _decodeCsv(buf) {
+  try { return new TextDecoder('utf-8', {fatal: true}).decode(buf); }
+  catch (e) { return new TextDecoder('shift_jis').decode(buf); }
+}
+
+async function loadHoldingsCsv() {
+  const file = this.files && this.files[0];
+  if (!file) return;
+  let text;
+  try { text = _decodeCsv(await file.arrayBuffer()); }
+  catch (e) { showNotif('CSV を読めませんでした: ' + _errDetail(e)); return; }
+  const ta = document.getElementById('param-sell_ranking-holdings');
+  if (ta.value.trim() && ta.value.trim() !== text.trim()) {
+    const ok = await confirmDialog({
+      title: '入力欄の内容を、CSV の中身で置き換えます',
+      lines: [`ファイル: ${file.name}`, {text: '今の入力欄の内容は消えます', strong: true}],
+      okLabel: '置き換える',
+    });
+    if (!ok) return;
+  }
+  ta.value = text;
+  try { localStorage.setItem(SELL_HOLDINGS_KEY, text); } catch (e) {}
+  showNotif(`${file.name} を入れました。「売り候補を判定」を押してください`, 'success');
+}
+
+// 方針後の色（並び・札は変えない表示の層。plugins/sell_ranking.py の POLICY_*）
+const SELL_POLICY_STYLE = {sell: '--val-down', keep: '--status-info', none: '--text-muted'};
+// 口座の短い名前（plugins/sell_ranking.py の accounts[].account・sbi_holdings.ACCOUNT_*）
+const SELL_ACCOUNT_SHORT = {
+  taxable: '特定', general: '一般', nisa_growth: '成長', nisa_tsumitate: 'つみたて', old_nisa: '旧NISA',
+};
+const _sellAccounts = r => (r.accounts || []).map(a =>
+  `${SELL_ACCOUNT_SHORT[a.account] || a.account} ${Number(a.quantity).toLocaleString()}`).join(' / ');
+
 // トークン名だけを保持し、実色は使用時に cssVar() で解決する（テーマ切替に追従させるため）。
 const SELL_ACTION_STYLE = {
   'SELL':    ['--val-down', '売却'],
@@ -743,10 +785,18 @@ const SELL_TREND_STYLE = {
 function renderSellRanking(d) {
   sellResults = d.results || [];
   const noData = d.n_no_data ? ` / データ不足 ${d.n_no_data}` : '';
+  const bySbi = d.input_format === 'sbi';
+  const policySell = bySbi ? `・方針後の売却候補 ${d.n_policy_sell || 0}` : '';
   document.getElementById('sell-result-title').textContent =
-    `判定結果：${d.count}社（売却 ${d.n_sell} / 保有継続 ${d.n_hold}${noData}）`;
+    `判定結果：${d.count}社（売却 ${d.n_sell} / 保有継続 ${d.n_hold}${noData}${policySell}）`;
 
   const notes = [];
+  // 方針後の列（SBI の CSV のとき）: 札は変えず、NISA と優待株を保有に倒した結果を横に出す
+  if (bySbi)
+    notes.push('<span style="color:var(--text-muted)">※ 方針後: NISA の株は保有、特定口座の優待株は保有、特定口座の優待なしだけを売却候補にしています（判定と並びは変えていません）。'
+      + `優待の出どころ: ${esc(d.yutai_source || '不明')}</span>`);
+  if (d.skipped_funds && d.skipped_funds.length)
+    notes.push(`<span style="color:var(--text-muted)">※ 投資信託は証券コードが無いため並べていません（${d.skipped_funds.length} 本）</span>`);
   // 並びに使った予測（ADR-0076）。M-6 へ倒した回は理由を注意の色で出す（並びの根拠を黙って変えない）。
   const byS2 = d.sell_key_source === SELL_KEY_S2;
   if (d.sell_key_fallback)
@@ -791,9 +841,15 @@ function renderSellRanking(d) {
     // 損益: 取得単価が無ければ '-'
     const pnl = r.pnl_pct == null ? '<span style="color:var(--text-muted)">-</span>'
       : `<span class="${r.pnl_pct >= 0 ? 'gap-positive' : 'gap-negative'}">${r.pnl_pct >= 0 ? '+' : ''}${Number(r.pnl_pct).toFixed(1)}%</span>`;
+    const pColor = cssVar(SELL_POLICY_STYLE[r.policy_kind] || '--text-muted');
+    const policy = r.policy_kind === 'sell'
+      ? `<span class="tag" style="background:${pColor}22;color:${pColor};font-weight:700;white-space:nowrap">${esc(r.policy_action)}</span>`
+      : `<span style="color:${pColor};white-space:nowrap">${esc(r.policy_action || '-')}</span>`;
     return `<tr>
       <td style="font-weight:700;color:var(--text)">${Number(r.rank)}</td>
       <td><span class="tag" style="background:${aColor}22;color:${aColor};font-weight:700;white-space:nowrap">${esc(aLabel)}</span></td>
+      <td>${policy}</td>
+      <td style="color:var(--text-secondary);font-size:11px;white-space:nowrap">${esc(_sellAccounts(r) || '-')}${r.yutai === 'あり' ? ' <span class="tag tag-amber" title="優待あり">優待</span>' : ''}</td>
       <td style="color:${cssVar('--status-info')};font-weight:600">${esc(r.sec_code || '-')}</td>
       <td>${r.edinet_code ? `<a href="/company/${esc(r.edinet_code)}" class="co-link" target="_blank" rel="noopener" style="font-weight:600">${esc(r.company_name)}</a>` : esc(r.company_name)}${indexEventBadge(r.index_event)}</td>
       <td style="color:var(--text-secondary);font-size:11px">${esc(r.industry || '-')}</td>
@@ -810,9 +866,9 @@ function renderSellRanking(d) {
 
 function exportSellRankingCSV() {
   if (!sellResults.length) return;
-  const h = '順位,判定,証券コード,企業名,業種,下振れの見込み(下側20%点・S2),期待リターンμ̂(M-6),トレンド,13週リターン%,52週高値からの下落%,取得単価,現値,損益%\n';
+  const h = '順位,判定,方針後,口座,優待,証券コード,企業名,業種,下振れの見込み(下側20%点・S2),期待リターンμ̂(M-6),トレンド,13週リターン%,52週高値からの下落%,取得単価,現値,損益%\n';
   const b = sellResults.map(r => [
-    r.rank, r.action, r.sec_code, r.company_name, r.industry,
+    r.rank, r.action, r.policy_action ?? '', _sellAccounts(r), r.yutai ?? '', r.sec_code, r.company_name, r.industry,
     r.q20 ?? '', r.mu ?? '', r.trend, r.ret_13w ?? '', r.drawdown_52w ?? '',
     r.avg_cost ?? '', r.last_close ?? '', r.pnl_pct ?? ''
   ].join(',')).join('\n');

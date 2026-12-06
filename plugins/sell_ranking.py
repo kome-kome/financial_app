@@ -21,12 +21,22 @@ Render（閲覧用の断面）には S2 の行が無いので、そこでは常�
 割高警戒型・業績悪化重視）と観点ウェイト、μ の出所の切替（M-1・M-3）、売りスコアの絶対閾値と
 「一部売却」、価格トレンドによる札の補正、R3 足切り。価格トレンド（13週リターン・52週高値からの下落）と
 損益、S2 で並べた回の M-6 の μ̂ は**参考として表示するだけ**で、並びにも札にも使わない。
+
+入力欄は従来の 1 行形式のほか、SBI 証券の「保有証券一覧」CSV をそのまま受け付ける（読み取りは `sbi_holdings`）。
+CSV のときは口座（特定・NISA 等）が分かるので、利用者の方針を「方針後」の列に出す: NISA の株は期間を見ず保有、
+特定口座の優待株は保有、特定口座の優待なしだけを売却候補にする。**方針の列は表示の層で、並び・札・下位 1/5 の
+母集団は変えない**（測った決まりは ADR-0071・ADR-0076 のまま。方針で母集団を絞る形は測っていない）。
+優待の有無は `.portfolio/yutai.csv`（`.gitignore`・Render には無い）を読み、無ければ全銘柄「不明」にする。
 """
 import re
 from collections import namedtuple
+from pathlib import Path
 from typing import Any
 
 from portfolio_ledger import normalize_sec_code
+from sbi_holdings import (ACCOUNT_NAMES, ACCOUNT_ORDER, KIND_STOCK, TAXABLE_ACCOUNTS,
+                          YUTAI_UNKNOWN, YUTAI_YES, HoldingsCsvError, looks_like_sbi_holdings,
+                          parse_holdings_csv_text, parse_yutai_csv)
 
 from .base import AnalysisPlugin
 
@@ -63,6 +73,13 @@ _WeeklyBar = namedtuple("_WeeklyBar", "week_start close_last")
 _TREND_UP   = 0.10    # +10% 以上 → 上昇
 _TREND_DOWN = -0.10   # −10% 以下 → 下落
 _MIN_WEEKS_FOR_TREND = 8   # 週次データがこれ未満なら trend=不明
+
+# 優待一覧（利用者が手で書く・UTF-8・`scripts/holdings_report.py` と同じファイル）。リポジトリへは入れない。
+YUTAI_PATH = Path(__file__).resolve().parents[1] / ".portfolio" / "yutai.csv"
+
+# 「方針後」の種類（画面が色を変える）。並びと札（action）は変えない。
+POLICY_SELL, POLICY_KEEP, POLICY_NONE = "sell", "keep", "none"
+INPUT_LINES, INPUT_SBI = "lines", "sbi"
 
 
 def parse_holdings(text: str) -> tuple[list[dict], list[str]]:
@@ -109,8 +126,101 @@ def parse_holdings(text: str) -> tuple[list[dict], list[str]]:
                 avg_cost = float(num)
             except ValueError:
                 pass   # 不明トークンは無視（コードは有効なので行自体は採用）
-        parsed.append({"sec_code": code, "avg_cost": avg_cost, "buy_date": buy_date})
+        parsed.append({"sec_code": code, "avg_cost": avg_cost, "buy_date": buy_date, "accounts": None})
     return parsed, invalid
+
+
+def parse_sbi_holdings(text: str) -> tuple[list[dict], list[str]]:
+    """SBI の「保有証券一覧」CSV（デコード済みの文字列）を、証券コードごとの保有にまとめる。
+
+    同じコードが複数の口座にあれば 1 行にまとめ、`accounts=[{account, account_name, quantity}]`（口座の並びは
+    `ACCOUNT_ORDER`）を持たせる。取得単価は 取得金額の合計 ÷ 株数の合計。投資信託は証券コードが無く並べられない
+    ので、名前を 2 つ目の戻り値へ回す。形が違う・合計が合わないときは `HoldingsCsvError`（ValueError）。
+
+    Returns: (parsed, skipped_funds)
+    """
+    ph = parse_holdings_csv_text(text)
+    by_code: dict[str, dict] = {}
+    skipped_funds: list[str] = []
+    for h in ph.holdings:
+        if h.kind != KIND_STOCK:
+            if h.name not in skipped_funds:
+                skipped_funds.append(h.name)
+            continue
+        e = by_code.setdefault(h.code, {"qty": {}, "cost": 0, "shares": 0.0})
+        e["qty"][h.account] = e["qty"].get(h.account, 0.0) + h.quantity
+        e["cost"] += h.cost
+        e["shares"] += h.quantity
+    parsed = []
+    for code, e in by_code.items():
+        accounts = [{"account": a, "account_name": ACCOUNT_NAMES[a], "quantity": e["qty"][a]}
+                    for a in ACCOUNT_ORDER if a in e["qty"]]
+        avg_cost = round(e["cost"] / e["shares"], 2) if e["shares"] > 0 else None
+        parsed.append({"sec_code": code, "avg_cost": avg_cost, "buy_date": None, "accounts": accounts})
+    return parsed, skipped_funds
+
+
+def read_holdings_input(text: str) -> dict:
+    """入力欄の文字列を形式で見分けて読む。SBI の CSV なら口座つき、そうでなければ従来の 1 行形式。
+
+    Returns: {"holdings", "invalid", "skipped_funds", "input_format"}
+    Raises: ValueError（SBI の CSV と見えたのに読めない・照合に合わない。黙って 1 行形式へ倒さない）
+    """
+    if looks_like_sbi_holdings(text):
+        try:
+            holdings, skipped = parse_sbi_holdings(text)
+        except HoldingsCsvError as e:
+            raise ValueError(f"保有証券一覧の CSV を読めませんでした: {e}") from None
+        return {"holdings": holdings, "invalid": [], "skipped_funds": skipped, "input_format": INPUT_SBI}
+    holdings, invalid = parse_holdings(text)
+    return {"holdings": holdings, "invalid": invalid, "skipped_funds": [], "input_format": INPUT_LINES}
+
+
+def load_yutai(path: Path | None = None) -> tuple[dict[str, str], str]:
+    """優待一覧を {証券コード: あり/なし/不明} で返す。無い・読めないときは空と理由（全銘柄「不明」になる）。
+
+    既定の置き場は呼ぶたびに `YUTAI_PATH` を見る（テストが差し替えられるよう、既定引数へ焼き付けない）。
+    """
+    path = YUTAI_PATH if path is None else path
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}, "優待一覧（.portfolio/yutai.csv）が無いため、優待はすべて「不明」"
+    except OSError as e:
+        return {}, f"優待一覧を読めないため、優待はすべて「不明」（{type(e).__name__}）"
+    try:
+        return {c: y.status for c, y in parse_yutai_csv(text).items()}, "優待一覧（.portfolio/yutai.csv）"
+    except HoldingsCsvError as e:
+        return {}, f"優待一覧の形が違うため、優待はすべて「不明」（{e}）"
+
+
+def _qty(q: float) -> str:
+    return f"{q:,.0f}" if float(q).is_integer() else f"{q:,}"
+
+
+def policy_action(action: str, accounts: list[dict] | None, yutai: str) -> tuple[str, str, float | None]:
+    """モデルの札（action）に利用者の方針を重ねた「方針後」を返す。札そのものは変えない。
+
+    方針: NISA の株は期間を見ず保有／特定・一般口座の優待株は保有／特定・一般口座の優待なしは売買自由。
+      - 札が売却でない → その札のまま（種類 none）
+      - 口座が分からない（1 行形式の入力） → 「売却（口座不明）」
+      - 特定・一般口座に株があり優待が「あり」でない → 「売却候補（特定 N 株）」。優待が不明なら「・優待未確認」を添える
+      - 特定・一般口座の株が優待あり → 「保有（優待）」
+      - NISA の株だけ → 「保有（NISA）」
+    Returns: (表示, 種類 sell/keep/none, 売れる株数 or None)
+    """
+    if action != "SELL":
+        return ("保有継続" if action == "HOLD" else action), POLICY_NONE, None
+    if accounts is None:
+        return "売却（口座不明）", POLICY_SELL, None
+    taxable = sum(a["quantity"] for a in accounts if a["account"] in TAXABLE_ACCOUNTS)
+    if taxable > 0 and yutai != YUTAI_YES:
+        note = "・優待未確認" if yutai == YUTAI_UNKNOWN else ""
+        return f"売却候補（特定 {_qty(taxable)} 株{note}）", POLICY_SELL, taxable
+    if taxable > 0:
+        return "保有（優待）", POLICY_KEEP, 0.0
+    # 課税口座に株が無い＝NISA（新NISA・旧NISA）だけ（CSV の口座は課税口座か NISA のどちらか）
+    return "保有（NISA）", POLICY_KEEP, 0.0
 
 
 def _compute_trend(weekly_rows: list) -> dict:
@@ -224,9 +334,9 @@ class SellRankingPlugin(AnalysisPlugin):
             "holdings": {
                 "type": "textarea",
                 "dtype": "str",
-                "label": "保有銘柄（1行ずつ: 証券コード[, @取得単価][, 購入日]）",
+                "label": "保有銘柄（1行ずつ: 証券コード[, @取得単価][, 購入日]、または SBI 証券の保有証券一覧 CSV）",
                 "default": "",
-                "description": "例: 7203, @1500, 2024-03-10 / 6758 @12000 / 9984",
+                "description": "例: 7203, @1500, 2024-03-10 / 6758 @12000 / 9984。CSV はそのまま貼れば口座と方針後の列が出ます",
             },
         }
 
@@ -238,12 +348,16 @@ class SellRankingPlugin(AnalysisPlugin):
         from plugins import get_plugin
         from plugins.utils import current_macro_snapshot
 
-        holdings, invalid = parse_holdings(params["holdings"])
+        inp = read_holdings_input(params["holdings"])
+        holdings, invalid = inp["holdings"], inp["invalid"]
+        input_meta = {"input_format": inp["input_format"], "skipped_funds": inp["skipped_funds"]}
         if not holdings:
-            return {"count": 0, "n_sell": 0, "n_hold": 0, "n_no_data": 0,
+            return {"count": 0, "n_sell": 0, "n_hold": 0, "n_no_data": 0, "n_policy_sell": 0,
                     "results": [], "not_found": [], "invalid": invalid,
                     "mu_source": MU_SOURCE, "mu_available": False, "mu_asof": None,
-                    "sell_key_source": MU_SOURCE, "sell_key_fallback": None}
+                    "sell_key_source": MU_SOURCE, "sell_key_fallback": None,
+                    "yutai_source": None, **input_meta}
+        yutai_by_code, yutai_source = load_yutai()
 
         # ── μ̂（M-6 の producer）──────────────────────────────────────────────
         producer = get_plugin(MU_SOURCE)
@@ -316,6 +430,9 @@ class SellRankingPlugin(AnalysisPlugin):
                 # 明示的に知らせる（Issue #315・ゾンビ化した保有への気付き）。
                 "is_active":     r.is_active is not False,
                 "delisted_date": r.delisted_date.isoformat() if r.delisted_date else None,
+                # 口座（SBI の CSV のときだけ・1 行形式は None）と優待の有無（方針後の列に使う）
+                "accounts":      h["accounts"],
+                "yutai":         yutai_by_code.get(r.sec_code, YUTAI_UNKNOWN),
             }
 
         # 並びのキー: 既定は S2（ADR-0076）。表と日付を確かめ、だめなら保有全体を μ̂ で並べる（#1202）
@@ -335,6 +452,9 @@ class SellRankingPlugin(AnalysisPlugin):
         for rank, item in enumerate(scored, 1):
             item["rank"] = rank
             item["action"] = actions[item["sec_code"]]
+            # 方針後（表示の層）。札・並びは上で決めたまま変えない
+            label, kind, sellable = policy_action(item["action"], item["accounts"], item["yutai"])
+            item["policy_action"], item["policy_kind"], item["sellable_qty"] = label, kind, sellable
 
         # TOPIX 移行措置・新規採用の事実の注記（#1013）。判定と順位を決めた後に付けるだけ。
         # 保有だけでは比率の分母にならないので、分母は今投資できる全社（tradable・最新年度）。
@@ -355,6 +475,10 @@ class SellRankingPlugin(AnalysisPlugin):
             "n_sell":        sum(1 for s in scored if s["action"] == "SELL"),
             "n_hold":        sum(1 for s in scored if s["action"] == "HOLD"),
             "n_no_data":     sum(1 for s in scored if s["action"] == "データ不足"),
+            # 方針後に売却候補として残った件数（札の n_sell とは別に数える）
+            "n_policy_sell": sum(1 for s in scored if s["policy_kind"] == POLICY_SELL),
+            "yutai_source":  yutai_source,
+            **input_meta,
             "mu_source":     MU_SOURCE,
             "mu_available":  mu_available,
             "mu_asof":       mu_asof,

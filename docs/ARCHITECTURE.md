@@ -1279,6 +1279,7 @@ graph TB
 | `corporate_actions.py` | バックエンド | 企業イベント台帳（ADR-0062）。分割・併合・スピンオフの登録表と分割補正係数 F の検出器の唯一の源で、F の表と TTM へ同じものを渡す。[詳細](MODULE_REFERENCE.md#corporate_actionspy) | database.py |
 | `index_event_study.py` | バックエンド | 指数イベントのイベントスタディの部品。事前登録 `docs/prereg/index-event-2026.md` の測り方を純関数にしたもの。[詳細](MODULE_REFERENCE.md#index_event_studypy) | numpy, pandas（database・scripts は import しない・テストで固定） |
 | `index_event_notes.py` | バックエンド | 推奨・売り・企業詳細の応答へ、TOPIX の移行措置・新規採用の印と注記を付ける。[詳細](MODULE_REFERENCE.md#index_event_notespy) | index_events.py |
+| `sbi_holdings.py` | バックエンド | SBI 証券の保有証券一覧 CSV と優待一覧を読む純関数（合計照合つき）。`scripts/holdings_report.py` と売り候補ランキングの入力欄が共有する。[詳細](MODULE_REFERENCE.md#sbi_holdingspy) | portfolio_ledger.py |
 | `portfolio_ledger.py` | バックエンド | 売買の記録（`trade_ledger`）から保有・損益・対 TOPIX の期間リターンを導出する（#1222）。記録は追記のみ。[詳細](MODULE_REFERENCE.md#portfolio_ledgerpy) | database.py（遅延 import） |
 | `index_events.py` | バックエンド | 指数イベント台帳（ADR-0068）。TOPIX の移行措置・新規採用を公表日 as-of で時点再現する。[詳細](MODULE_REFERENCE.md#index_eventspy) | 標準ライブラリのみ（I/O は database・panel は pandas を遅延 import） |
 | `ttm_composite.py` | バックエンド | TTM 行（直近12か月）の合成（ADR-0051）。夜間に `ttm_financial_records` を全置換する。[詳細](MODULE_REFERENCE.md#ttm_compositepy) | corporate_actions.py, database.py, collector_prices.py |
@@ -1344,7 +1345,7 @@ graph TB
 | [`scripts/egress_report.py`](SCRIPTS_REFERENCE.md#scriptsegress_reportpy) | ユーティリティ | `db_egress` の台帳ロールアップ（Issue #478）。 | — |
 | [`scripts/_cache.py`](SCRIPTS_REFERENCE.md#scripts_cachepy) | ユーティリティ | `scripts/` 検証系の共通 pickle キャッシュ（Issue #355）。 | — |
 | [`scripts/import_index_list.py`](SCRIPTS_REFERENCE.md#scriptsimport_index_listpy) | ユーティリティ | 指数イベント台帳の一覧 PDF（`.index_lists/raw/`）を `sec_code,kind` の正規化 CSV にする（#1003・ADR-0068）。元資料の sha256・節の通し番号・件数・市場区分・正規化 CSV の sha256 を登録表と照合し、不一致は終了コード 2。`python -I` で実行する | index_events.py, pdftotext（Git for Windows 同梱） |
-| [`scripts/holdings_report.py`](SCRIPTS_REFERENCE.md#scriptsholdings_reportpy) | ユーティリティ | 保有証券一覧 CSV（cp932）を口座の種類（特定口座・新NISA・旧NISA）ごとに分析し、HTML のレポートを `.portfolio/reports/` に書く（売買の助言は出さない）。任意で譲渡損益の明細（今年の確定損益との損益通算）と旧NISA の買付年の表（銘柄ごとの終わる日）を読む。合計行と明細の和を照合し、不一致は終了コード 2。DB は読むだけ。`python -I` で実行する | portfolio_ledger.py, database.py（遅延 import） |
+| [`scripts/holdings_report.py`](SCRIPTS_REFERENCE.md#scriptsholdings_reportpy) | ユーティリティ | 保有証券一覧 CSV（cp932）を口座の種類（特定口座・新NISA・旧NISA）ごとに分析し、HTML のレポートを `.portfolio/reports/` に書く（売買の助言は出さない）。CSV と優待一覧の読み取りは `sbi_holdings.py`。任意で譲渡損益の明細（今年の確定損益との損益通算）と旧NISA の買付年の表（銘柄ごとの終わる日）を読む。合計行と明細の和を照合し、不一致は終了コード 2。DB は読むだけ。`python -I` で実行する | sbi_holdings.py, portfolio_ledger.py, database.py（遅延 import） |
 | [`scripts/prereg.py`](SCRIPTS_REFERENCE.md#scriptspreregpy) | ユーティリティ | 事前登録文書（`docs/prereg/`）の凍結と照合（#1007）。計測道具は `--prereg` / `--prereg-sha` を必須にし、不一致なら終了コード 2。 | nightly_scores.py |
 | [`scripts/measure_embargo_impact.py`](SCRIPTS_REFERENCE.md#scriptsmeasure_embargo_impactpy) | 検証（実験） | purge/embargo 導入の IC への影響実測（Issue #363/#375・ADR-0014。旧 IC 0.33 が 52週先ラベルの前方リーク由来と判明した根拠スクリプト）。 | plugins/macro_snapshots.py, scripts/_cache.py |
 | [`scripts/measure_strict_binding.py`](SCRIPTS_REFERENCE.md#scriptsmeasure_strict_bindingpy) | 検証（実験） | M-1 strict（`macro_nan_ok=False`）が学習窓を律速しているかの実測診断（ADR-0016 追試・Issue #411）。 | plugins/macro_snapshots.py, scripts/candidate_bakeoff.py, scripts/_cache.py |
