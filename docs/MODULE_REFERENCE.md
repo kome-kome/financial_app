@@ -31,6 +31,7 @@
 | [`index_event_study.py`](#index_event_studypy) | バックエンド |
 | [`index_event_notes.py`](#index_event_notespy) | バックエンド |
 | [`portfolio_ledger.py`](#portfolio_ledgerpy) | バックエンド |
+| [`sbi_holdings.py`](#sbi_holdingspy) | バックエンド |
 | [`index_events.py`](#index_eventspy) | バックエンド |
 | [`ttm_composite.py`](#ttm_compositepy) | バックエンド |
 | [`sysmem.py`](#sysmempy) | バックエンド |
@@ -214,6 +215,12 @@ DBテーブル定義・upsert。主要テーブル（Company / FinancialRecord /
 **売買の記録からの保有・損益・期間リターン**（#1222）。運用の成功指標（[VISION.md](VISION.md)）を測る層で、予測ではなく**実際に持った銘柄**の成績を出す。純関数ブロック（`validate_entry` / `prepare_entry` / `effective_entries` / `to_current_scale` / `positions` / `performance` / `split_warnings`・database を import しない）と、読むだけの DB ブロック（`load_*` / `summary`）に分かれる。記録（`trade_ledger`）は追記のみで、訂正は取消の行（`side=void`）を足す。保有の表は持たず毎回導出する。**株価の水準**: DB の株価は分割があると過去の値も今の水準へ直るが、記録は当時の生の値なので、分割を 1 行（`side=split`）として書いてもらい、その行より前の売買を今の水準へ直してから計算する。公式の係数（`jquants_adj_factor_events`）は**補正には使わず**、保有中の銘柄に分割の記録があるのに行が無いときの警告にだけ使う（係数の表が覆っていない所で黙って間違うのを避ける）。**期間リターン**は週ごとの時間加重（その週の買いは週の初め・売りは週の終わりとみなす＝買い増しを増減と読まず、買値・売値までの値動きも落とさない）で、比べる相手は `macro_data` の `TOPIX`（1306.T・配当なし）を**同じ週だけ**つなぐ。全履歴があるのは週次の株価だけなので、週の途中の下落は見えない。書く口は `routers/collect.py`（閲覧専用の環境で 403）、読む口は `routers/portfolio.py`。**画面は分析画面の「保有を見直す」タブ**（`templates/analysis.html` の「売買の記録」「保有と運用成績」・`static/js/analysis.js` の同名の節）で、タブを開いたときに読み、記録の保有を売り候補の入力欄へ写せる。取消は画面内の確認を通す。配線は `tests/test_portfolio_screen.py` が照合する。Render の断面には行が無い（空の結果を返す）。週次のバックアップには含める（`SYNC_PLAN`）
 
 種別: バックエンド ／ 依存先: database.py（遅延 import）
+
+## `sbi_holdings.py`
+
+**証券会社（SBI 証券）の「保有証券一覧」CSV と優待一覧の読み取り**。`scripts/holdings_report.py`（口座別レポート）と `plugins/sell_ranking.py`（売り候補の入力欄）が共有する純関数（database を import しない）。本番コードから `scripts/` を import しないので、読み取りだけをここへ置いた（`holdings_report` は名前を再エクスポートする）。`parse_holdings_csv`（cp932 のバイト列）と `parse_holdings_csv_text`（貼り付けられた文字列）は同じ照合を通す: 区分の見出しが既知・列名の行が既知の並び・明細ごとに 評価額−取得金額=評価損益・区分ごとに明細の和=合計の行。合わなければ `HoldingsCsvError`（ValueError）。`looks_like_sbi_holdings` は先頭の非空行が「保有証券一覧」か区分の見出しかで、入力欄の文字列を従来の 1 行形式と見分ける。`parse_yutai_csv` は `.portfolio/yutai.csv`（UTF-8・`.gitignore`）を読む。**実際の保有をコード・テスト・文書へ書き写さない**（public）
+
+種別: バックエンド ／ 依存先: portfolio_ledger.py
 
 ## `index_events.py`
 

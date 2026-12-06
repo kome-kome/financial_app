@@ -119,7 +119,7 @@ class TestParseHoldings:
 
     def test_cost_and_date(self):
         parsed, invalid = parse_holdings("7203, @1500, 2024-03-10")
-        assert parsed[0] == {"sec_code": "7203", "avg_cost": 1500.0, "buy_date": "2024-03-10"}
+        assert parsed[0] == {"sec_code": "7203", "avg_cost": 1500.0, "buy_date": "2024-03-10", "accounts": None}
         assert invalid == []
 
     def test_cost_without_at_and_whitespace_sep(self):
@@ -449,3 +449,193 @@ class TestSellKeySource:
         res = _run({"holdings": "1001\n1002\n1003\n1004\n1005"}, db)
         assert res["results"][0]["sec_code"] == "1001"
         assert res["sell_key_source"] == MU_SOURCE and "2026-07-22" in res["sell_key_fallback"]
+
+
+# ── SBI の保有証券一覧 CSV を入力欄へ貼る・方針後の列 ─────────────────────────
+# 形は tests/test_holdings_report.py の検体（実際の書き出しから写した形）にそろえた。値はすべて作り物。
+# 1001 は特定 100 株と成長投資枠 300 株、1004 は旧NISA だけ、投信 1 本は並べられないので外す。
+
+_SBI = """
+保有証券一覧
+
+株式（特定預り）合計
+
+評価額合計,評価損益合計
+300000,+0
+
+株式（特定預り）
+
+銘柄コード,銘柄名称,保有株数,売却注文中,取得単価,現在値,取得金額,評価額,評価損益
+"1001","架空一",100,,1000,1100,100000,110000,+10000
+"1002","架空二",200,,500,450,100000,90000,-10000
+"1005","架空五",100,,1000,1000,100000,100000,+0
+
+株式（NISA預り（成長投資枠））合計
+
+評価額合計,評価損益合計
+540000,+70000
+
+株式（NISA預り（成長投資枠））
+
+銘柄コード,銘柄名称,保有株数,売却注文中,取得単価,現在値,取得金額,評価額,評価損益
+"1001","架空一",300,,900,1100,270000,330000,+60000
+"1003","架空三",100,,2000,2100,200000,210000,+10000
+
+株式（旧NISA預り）合計
+
+評価額合計,評価損益合計
+100000,+0
+
+株式（旧NISA預り）
+
+銘柄コード,銘柄名称,保有株数,売却注文中,取得単価,現在値,取得金額,評価額,評価損益
+"1004","架空四",100,,1000,1000,100000,100000,+0
+
+投資信託（金額/NISA預り（成長投資枠））合計
+
+評価額合計,評価損益合計
+1100,+100
+
+投資信託（金額/NISA預り（成長投資枠））
+
+ファンド名,保有口数,売却注文中,取得単価,基準価額,取得金額,評価額,評価損益,分配金受取方法
+"架空ファンド",1000口,,10000,11000,1000,1100,+100,再投資
+
+"""
+# 実際の書き出しは株式の明細の行末に空白が 1 つ付く
+SBI_SAMPLE = "\n".join(line + " " if re.match(r'^"[0-9][0-9A-Z]{3}",', line) else line
+                       for line in _SBI.split("\n"))
+
+_YUTAI_HEAD = "code,name,has_yutai,min_shares,record_months,content,est_value_yen,source_url,checked_on,confirmed\n"
+
+
+@pytest.fixture(autouse=True)
+def _no_real_yutai(tmp_path, monkeypatch):
+    """手元の .portfolio/yutai.csv（実際の保有に関わる）を読まない。既定は「一覧が無い」。"""
+    monkeypatch.setattr(sr, "YUTAI_PATH", tmp_path / "no_such_yutai.csv")
+
+
+def _write_yutai(tmp_path, monkeypatch, rows: str):
+    p = tmp_path / "yutai.csv"
+    p.write_text("﻿" + _YUTAI_HEAD + rows, encoding="utf-8")
+    monkeypatch.setattr(sr, "YUTAI_PATH", p)
+
+
+class TestSbiInput:
+    def test_detects_the_format(self):
+        from sbi_holdings import looks_like_sbi_holdings
+        assert looks_like_sbi_holdings(SBI_SAMPLE)
+        assert looks_like_sbi_holdings("﻿株式（特定預り）合計\n")
+        assert not looks_like_sbi_holdings("7203, @1500\n9984")
+        assert not looks_like_sbi_holdings("")
+
+    def test_groups_accounts_by_code_and_drops_funds(self):
+        inp = sr.read_holdings_input(SBI_SAMPLE)
+        assert inp["input_format"] == sr.INPUT_SBI and inp["invalid"] == []
+        assert inp["skipped_funds"] == ["架空ファンド"]
+        by = {h["sec_code"]: h for h in inp["holdings"]}
+        assert set(by) == {"1001", "1002", "1003", "1004", "1005"}
+        assert [(a["account"], a["quantity"]) for a in by["1001"]["accounts"]] == [
+            ("taxable", 100.0), ("nisa_growth", 300.0)]
+        # 取得単価は 取得金額の合計 ÷ 株数の合計 = (100000 + 270000) / 400
+        assert by["1001"]["avg_cost"] == pytest.approx(925.0)
+        assert [a["account"] for a in by["1004"]["accounts"]] == ["old_nisa"]
+
+    def test_mismatched_total_is_rejected_not_read_as_lines(self):
+        broken = SBI_SAMPLE.replace("300000,+0", "300001,+0", 1)
+        with pytest.raises(ValueError, match="保有証券一覧の CSV を読めませんでした"):
+            sr.read_holdings_input(broken)
+
+    def test_lines_format_still_works(self):
+        inp = sr.read_holdings_input("7203, @1500\n9984")
+        assert inp["input_format"] == sr.INPUT_LINES
+        assert [h["sec_code"] for h in inp["holdings"]] == ["7203", "9984"]
+        assert all(h["accounts"] is None for h in inp["holdings"])
+
+    def test_text_and_bytes_parsers_agree(self):
+        from sbi_holdings import parse_holdings_csv, parse_holdings_csv_text
+        assert parse_holdings_csv(SBI_SAMPLE.encode("cp932")) == parse_holdings_csv_text(SBI_SAMPLE)
+
+
+def _acc(**qty):
+    return [{"account": a, "account_name": a, "quantity": q} for a, q in qty.items()]
+
+
+class TestPolicyAction:
+    def test_not_sell_keeps_the_action(self):
+        assert sr.policy_action("HOLD", _acc(taxable=100), "なし") == ("保有継続", sr.POLICY_NONE, None)
+        assert sr.policy_action("データ不足", None, "不明")[1] == sr.POLICY_NONE
+
+    def test_unknown_accounts(self):
+        assert sr.policy_action("SELL", None, "なし") == ("売却（口座不明）", sr.POLICY_SELL, None)
+
+    def test_taxable_without_yutai_is_a_candidate(self):
+        assert sr.policy_action("SELL", _acc(taxable=200), "なし") == (
+            "売却候補（特定 200 株）", sr.POLICY_SELL, 200)
+
+    def test_taxable_with_unknown_yutai_is_flagged(self):
+        label, kind, qty = sr.policy_action("SELL", _acc(taxable=100), "不明")
+        assert kind == sr.POLICY_SELL and "優待未確認" in label and qty == 100
+
+    def test_taxable_with_yutai_is_kept(self):
+        assert sr.policy_action("SELL", _acc(taxable=100), "あり") == ("保有（優待）", sr.POLICY_KEEP, 0.0)
+
+    def test_nisa_only_is_kept_regardless_of_period(self):
+        for acc in (_acc(nisa_growth=100), _acc(old_nisa=100), _acc(nisa_tsumitate=3.5)):
+            assert sr.policy_action("SELL", acc, "なし") == ("保有（NISA）", sr.POLICY_KEEP, 0.0)
+
+    def test_mixed_sells_only_the_taxable_part(self):
+        label, kind, qty = sr.policy_action("SELL", _acc(taxable=100, nisa_growth=300), "なし")
+        assert (label, kind, qty) == ("売却候補（特定 100 株）", sr.POLICY_SELL, 100)
+
+
+class TestLoadYutai:
+    def test_missing_file_means_unknown(self):
+        got, source = sr.load_yutai()
+        assert got == {} and "不明" in source
+
+    def test_reads_status(self, tmp_path, monkeypatch):
+        _write_yutai(tmp_path, monkeypatch, "1001,架空一,あり,,,,,,,\n1002,架空二,なし,,,,,,,\n")
+        got, source = sr.load_yutai()
+        assert got == {"1001": "あり", "1002": "なし"} and "yutai.csv" in source
+
+    def test_broken_file_means_unknown(self, tmp_path, monkeypatch):
+        _write_yutai(tmp_path, monkeypatch, "1001,架空一,たぶん,,,,,,,\n")
+        got, source = sr.load_yutai()
+        assert got == {} and "形が違う" in source
+
+
+class TestExecuteWithSbiCsv:
+    def test_policy_column_does_not_change_the_ranking(self, db, make_metric, tmp_path, monkeypatch):
+        db.add_all(_universe(make_metric, 5))
+        db.commit()
+        _seed_m6(db, {f"E{i:04d}": 0.01 * i for i in range(1, 6)})   # 1001 が最も低い
+        _write_yutai(tmp_path, monkeypatch, "1001,架空一,なし,,,,,,,\n")
+        res = _run({"holdings": SBI_SAMPLE}, db)
+        assert [r["sec_code"] for r in res["results"]] == ["1001", "1002", "1003", "1004", "1005"]
+        assert [r["action"] for r in res["results"]] == ["SELL"] + ["HOLD"] * 4
+        top = res["results"][0]
+        assert top["policy_action"] == "売却候補（特定 100 株）" and top["sellable_qty"] == 100
+        assert top["avg_cost"] == pytest.approx(925.0)
+        assert res["n_sell"] == 1 and res["n_policy_sell"] == 1
+        assert res["input_format"] == "sbi" and res["skipped_funds"] == ["架空ファンド"]
+        assert "yutai.csv" in res["yutai_source"]
+        # 優待一覧に無い銘柄は「不明」
+        assert {r["sec_code"]: r["yutai"] for r in res["results"]}["1002"] == "不明"
+
+    def test_nisa_only_sell_is_kept_by_policy(self, db, make_metric):
+        db.add_all(_universe(make_metric, 5))
+        db.commit()
+        _seed_m6(db, {"E0004": -0.5, **{f"E{i:04d}": 0.01 * i for i in (1, 2, 3, 5)}})
+        res = _run({"holdings": SBI_SAMPLE}, db)
+        top = res["results"][0]
+        assert top["sec_code"] == "1004" and top["action"] == "SELL"
+        assert top["policy_action"] == "保有（NISA）" and top["policy_kind"] == sr.POLICY_KEEP
+        assert res["n_sell"] == 1 and res["n_policy_sell"] == 0
+
+    def test_lines_input_marks_accounts_unknown(self, db, make_metric):
+        db.add_all(_universe(make_metric, 5))
+        db.commit()
+        _seed_m6(db, {f"E{i:04d}": 0.01 * i for i in range(1, 6)})
+        res = _run({"holdings": "1001\n1002\n1003\n1004\n1005"}, db)
+        assert res["input_format"] == "lines" and res["results"][0]["policy_action"] == "売却（口座不明）"

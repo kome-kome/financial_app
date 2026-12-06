@@ -515,10 +515,15 @@ details.rerun[open]>summary{margin-bottom:8px}
     <h2 class="section-title">保有銘柄を入力</h2>
     <div class="info-box" style="margin-bottom:14px">
       書式: <code>証券コード[, @取得単価][, 購入日]</code>（証券コードだけでも可）　例: <code>7203, @1500, 2024-03-10</code> / <code>6758 @12000</code> / <code>9984</code><br>
+      <strong>SBI 証券の「保有証券一覧」CSV</strong> は、「CSV を読み込む」でファイルを選ぶか、中身をそのまま貼れば読めます。口座（特定・NISA）が分かるので、判定結果に「方針後」の列が出ます。<br>
       取得単価を入れると損益も表示します。入力内容はこのブラウザに自動保存されます。
     </div>
-    <button class="btn btn-secondary btn-sm hidden" id="btn-ledger-fill" data-click="fillHoldingsFromLedger" style="margin-bottom:10px">売買の記録の保有を入れる</button>
-    <textarea id="param-sell_ranking-holdings" rows="6" placeholder="7203, @1500, 2024-03-10&#10;6758 @12000&#10;9984"
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      <button class="btn btn-secondary btn-sm" id="btn-sell-csv" data-click="pickHoldingsCsv">CSV を読み込む</button>
+      <input type="file" id="sell-csv-file" accept=".csv,text/csv" class="hidden" data-change="loadHoldingsCsv">
+      <button class="btn btn-secondary btn-sm hidden" id="btn-ledger-fill" data-click="fillHoldingsFromLedger">売買の記録の保有を入れる</button>
+    </div>
+    <textarea id="param-sell_ranking-holdings" rows="6" placeholder="7203, @1500, 2024-03-10&#10;6758 @12000&#10;9984&#10;（SBI の保有証券一覧 CSV をそのまま貼っても可）"
       style="width:100%;font-family:monospace;font-size:13px;resize:vertical;background:var(--bg-sunken);color:var(--text);border:1px solid var(--border-subtle);border-radius:6px;padding:8px"></textarea>
     <button class="btn btn-primary" id="btn-sell-ranking" data-click="runSellRanking" style="margin-top:16px">
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="2 12 6 12 9 3 15 21 18 12 22 12"/></svg>
@@ -536,7 +541,7 @@ details.rerun[open]>summary{margin-bottom:8px}
       <table>
         <thead>
           <tr>
-            <th>順位</th><th>判定</th><th>証券コード</th><th>企業名</th><th>業種</th>
+            <th>順位</th><th>判定</th><th>方針後</th><th>口座</th><th>証券コード</th><th>企業名</th><th>業種</th>
             <th>下振れの見込み<br>（下側20%点）</th><th>期待リターン<br>μ̂（参考）</th><th>トレンド<br>（参考）</th><th>13週<br>リターン</th><th>52週高値<br>からの下落</th><th>損益</th>
           </tr>
         </thead>

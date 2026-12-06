@@ -394,5 +394,6 @@ class TestCurrentHoldings:
         assert text == "1111, @12345.68, 2026-01-06\n2222, @2000.0"
         parsed, invalid = parse_holdings(text)
         assert invalid == []
-        assert parsed == [{"sec_code": "1111", "avg_cost": 12345.68, "buy_date": "2026-01-06"},
-                          {"sec_code": "2222", "avg_cost": 2000.0, "buy_date": None}]
+        # 1 行形式なので口座は分からない（accounts=None・SBI の CSV のときだけ口座が付く）
+        assert parsed == [{"sec_code": "1111", "avg_cost": 12345.68, "buy_date": "2026-01-06", "accounts": None},
+                          {"sec_code": "2222", "avg_cost": 2000.0, "buy_date": None, "accounts": None}]
