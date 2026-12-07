@@ -41,8 +41,8 @@ logger = logging.getLogger("prediction_snapshots")
 MU_SOURCES: tuple = ("macro_enet", "macro_gbdt", "macro_dlm", "macro_risk_return")
 # μ̂ を保存する producer（`database._PRODUCER_SCORE_MODELS`）のうち、写さないもの。
 # - macro_ensemble: M-4 は退役（hidden・ADR-0044）
-# - macro_transformer: M-7 は比較用で暦が無い（#1317・ADR-0079）。人が積んだ回の古い μ̂ が毎月写され、
-#   live OOS（#1157）の起点が実際の予測日とずれる。昇格して暦が付いたら MU_SOURCES へ移す（#1316）
+# - macro_transformer: M-7 は比較用（#1316 の判定は据え置き・ADR-0079）。#1342 で月次の作り直し（毎月1日・WSL2）は
+#   付いたが、写す条件は「昇格して暦が付いたら」（#1316）のまま＝昇格していないので写さない。写すと決めたら MU_SOURCES へ移す
 NOT_SNAPSHOT_PRODUCERS: tuple = ("macro_ensemble", "macro_transformer")
 GAP_SOURCE = "sector_ols"
 # 売り専用の候補 S2（#1158 で採用・#1202 で M-6 と同じ夜に `sell_quantile_scores` へ保存・#1208 で写す）。値は 52 週先

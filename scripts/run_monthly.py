@@ -17,7 +17,8 @@ notify-failure でも macro-health でも拾えない。ADR-0031 が防ごうと
 
 ## ステップの並び
 
-    vacuum → deps_smoke → price_suffix → factor_premia → tune:macro_dlm（M-3）
+    vacuum → deps_smoke → deps_smoke_wsl → price_suffix → factor_premia
+      → model_macro_transformer（M-7・WSL2）→ tune:macro_dlm（M-3）
 
 **M-2（macro_gbdt）の探索はここに無い**（#1118・ADR-0070 決定 5）。日中枠の残りで固定の候補集合を
 回し切る「探索の周回」（`scripts/run_daytime.py` の `tune_cycle:macro_gbdt`・#1114）が唯一の更新経路。
@@ -33,8 +34,14 @@ notify-failure でも macro-health でも拾えない。ADR-0031 が防ごうと
 Smart App Control が未評価の jaxlib DLL を初回ロードで弾き、`macro_beta` が exit=1 で落ちた
 （`scripts/check_heavy_imports.py`）。ここで消化すれば本番ステップは通り、消化できなければ
 180分の予算を待たずに失敗として現れる。**tune 系より前**でありさえすれば役目は果たすので、
-位置は下の「軽い順」に従う。`macro_beta` が #579 で出ていったあとは jax / numpyro / pymc を使う
-ステップが無いので、確かめるのは基盤だけ（`--profile base`・#789）。
+位置は下の「軽い順」に従う。`macro_beta` が #579 で出ていったあとは Windows 側に jax / numpyro / pymc を
+使うステップが無いので、確かめるのは基盤だけ（`--profile base`・#789）。
+
+**M-7（macro_transformer・比較用）は WSL2 の中で回す**（#1342・ADR-0079・ADR-0080）。Windows では Smart App
+Control が jaxlib の部品を止め続けたため。WSL の venv で jax が読めるか・版が固定値どおりかは `deps_smoke_wsl`
+（`run_monthly_beta.py`・日中枠の `deps_smoke_wsl` と同じ中身）が先に確かめる。暦（`run_daytime.SCHEDULE`）に
+置かないのは、暦が仕事をキューの先頭へ割り込ませるもので「並走に敏感でない収集」に限る決まりだから
+（ADR-0056）。M-7 の学習は並走で保存する順位が変わりうる。月次は人のいない夜中に1本ずつ回る。
 
 残りは2つの制約の積:
 
@@ -109,6 +116,15 @@ TUNE_MATRIX: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     # ここへ戻すと、締切で途中まで測った結果と周回の結果が同じ `plugin_tuned_params` を書き合う。
 )
 
+# M-7（比較用・#1342）を WSL2 で作り直すステップ。名前は日中枠と同じにする＝ログの
+# `END   model_macro_transformer: exit=0 (N.N分)` をどちらのバッチでも同じ形で引ける。
+# `run_daytime` はこのモジュールを import するので逆向きに import できない＝名前と引数を写し、
+# `tests/test_run_daytime.py` が日中枠の `JOBS["model:macro_transformer"]` と照合する。
+M7_MODEL = "macro_transformer"
+M7_STEP = "model_macro_transformer"
+M7_ARGS: tuple[str, ...] = ("-m", "scripts.refresh_producer", "--model", M7_MODEL)
+DEPS_SMOKE_WSL = "deps_smoke_wsl"
+
 # タスクスケジューラの窓（`install_monthly_task.ps1` の既定 `-Hours 16`）。**この値と
 # 下の予算はセットでしか意味を持たない**ので、`tests/test_run_monthly.py` が ps1 側の
 # 既定と突き合わせる（#530）。窓を動かすときは予算も動かすこと。
@@ -151,6 +167,9 @@ BUDGET_MIN: dict[str, float] = {
     # ロードを消化するのが役目**なので、ここが遅いこと自体は起きない。5分は起動と
     # jax.devices() の初期化を含めた余裕。
     "deps_smoke": 5,
+    # WSL2 の venv の import 確認（月次 beta の 2026-12-02 の実走 0.3分・日中枠の check:wsl 0.6分）。
+    # 5分は WSL の VM の起動を含めた余裕（`run_monthly_beta.BUDGET_MIN["deps_smoke"]` と同じ考え）。
+    DEPS_SMOKE_WSL: 5,
     # 株価ゼロ・未解決の全社（2026-10-08 実測 419社）を `.S`/`.F` で測る。#560 当時の全数 454社が
     # 約8分（≒1.06秒/社）だったので約7.4分、HTTP の待ちを重く見ても約10.5分。20分はその約2倍の
     # **見積り**（実走ログ `END price_suffix: exit=0 (N.N分)` で実測へ差し替える）。
@@ -160,6 +179,11 @@ BUDGET_MIN: dict[str, float] = {
     # Yahoo が後から札証/福証で載せ始めた社を拾えるのはこのステップだけ。
     "price_suffix": 20,
     "factor_premia": 20,
+    # M-7 の作り直し（#1342）。実測 18.3分（2026-12-04・日中枠の外から `-Now -Force`・WSL2・並走なし）。
+    # 60分は約 3.3 倍——月初の夜は週次株価のキャッシュの差分が 1 か月ぶん溜まっていて、初回の実走より
+    # 読み込みが重くなりうる。実測の唯一の源は `run_daytime.JOBS["model:macro_transformer"].measured_min`
+    # （書き写さない）で、`tests/test_run_monthly.py` がこの予算との余裕を照合する。
+    M7_STEP: 60,
     # 実測 1.04分/件（クリーンな状態・12候補）〜1.26分/件（9/1 実走・M-1 と同居でメモリ枯渇下）。
     # 294件で 306〜369分。**9/1 の打ち切り（exit=124・199/294 まで）は当時の予算 250分での
     # 話**で、400分での結果ではない——その後 #584 で M-1 が出ていったぶんを 400 へ振ってある。
@@ -174,7 +198,7 @@ BUDGET_MIN: dict[str, float] = {
     "tune:macro_dlm": 500,
     # **`tune:macro_gbdt`（340分）は #1118 で外した**（M-2 は日中枠の探索の周回へ・ADR-0070 決定 5）。返った 340分は
     # どのステップにも回さず窓の余白に残す（M-3 の 500分は実測に約 36% の余裕があり、増やす根拠の実測が無い）。
-    # Σ 560 ＋ マージン 30 ＝ 590 ≤ 窓 960。
+    # M-7 と WSL の import 確認（#1342）で 65分足した。Σ 625 ＋ マージン 30 ＝ 655 ≤ 窓 960。
 }
 
 SPEC = bc.BatchSpec(
@@ -206,10 +230,17 @@ def steps_for(python: str) -> tuple[Step, ...]:
                  "位置は「軽い順」の原則に従う（vacuum を除く先頭は最軽量のこのステップ。"
                  "#841 で price_suffix の予算を広げてからこの並び）——"
                  "重い依存を実際に使う最初のステップより前でありさえすれば役目は果たす。"
-                 "**`macro_beta` は #579 で `run_monthly_beta.py` へ出た**ので、jax / numpyro / "
-                 "pymc を使うステップはもう無い（factor_premia・tune 系は基盤だけ）。"
+                 "**`macro_beta` は #579 で `run_monthly_beta.py` へ出た**ので、Windows 側で jax / numpyro / "
+                 "pymc を使うステップはもう無い（factor_premia・tune 系は基盤だけ。M-7 は WSL2）。"
                  "基盤（`--profile base`）だけを確かめる——使わない jaxlib の部品の遮断で "
                  "失敗扱いにしない（#789）"),
+        Step(DEPS_SMOKE_WSL,
+             bc.wsl_argv(("-m", "scripts.check_heavy_imports", "--pins", bc.WSL_PINS)),
+             why="WSL2 の venv で重い依存（jax / numpyro 等）が import できるか（PyTensor は compile まで・#1352）と、"
+                 "版が固定値どおりか（#1324）を確かめる。M-7 を WSL で回すため（#1342）。WSL・Ubuntu・venv のどれかが"
+                 "無い、版がずれている・壊れていれば、M-7 の予算を待たずにここで落ちる"
+                 "（月次 beta・日中枠の deps_smoke_wsl と同じ中身）",
+             runner=bc.RUNNER_WSL),
         Step("price_suffix",
              (python, "-m", "scripts.resolve_price_suffix", "--apply", "--backfill-weekly"),
              why="株価ゼロ・未解決の社を、札証/福証（`.S`/`.F`）で再プローブする（#560・#841）。"
@@ -226,6 +257,12 @@ def steps_for(python: str) -> tuple[Step, ...]:
               "--min-companies-per-period", "30", "--maxlags", "11", "--persist"),
              why="recommend「統計的最適化」プリセットの Fama-MacBeth 重み"
                  "（止めると #423 子5 で直した 37期固着へ戻る）"),
+        Step(M7_STEP, bc.wsl_argv(M7_ARGS),
+             why="M-7（時系列 Transformer・比較用）を既定の設定で回し、分析画面の保存済み μ̂"
+                 "（macro_transformer_scores）を作り直す（#1342・ADR-0079）。朝の推奨・売り判定には使わない。"
+                 "保存は nightly_scores.VERIFIERS で確かめる。Windows では Smart App Control が jaxlib を"
+                 "止め続けたので WSL2 で回す（ADR-0080）。M-3 の探索（数百分）より軽いので前に置く",
+             runner=bc.RUNNER_WSL),
     ]
     for model, strategy, extra in TUNE_MATRIX:
         steps.append(Step(

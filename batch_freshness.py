@@ -383,6 +383,14 @@ def _macro_beta_live_at(db):
                 MacroBetaMeta.status.is_(None)))).scalar()
 
 
+def _macro_transformer_at(db):
+    """M-7 の保存済み μ̂ を最後に作り直した時刻（#1342）。表は回すたびに全置換なので、`created_at` の最大が
+    最後に回った時刻になる（`snapshot_date` は株価の日付で、回した日ではない）。"""
+    from sqlalchemy import func, select
+    from database import MacroTransformerScore
+    return db.execute(select(func.max(MacroTransformerScore.created_at))).scalar()
+
+
 def _factor_premia_at(db):
     from sqlalchemy import func, select
     from database import RecommendFactorPremium
@@ -513,6 +521,18 @@ PRODUCERS: tuple[Produced, ...] = (
         read=_factor_premia_at,
     ),
     Produced(
+        # 比較用のモデル（ADR-0079）。朝の推奨には使わないが、分析画面の保存済みの順位は月次でしか前進しない＝
+        # 止まっても画面は壊れず古い順位が出続ける（#1342）。
+        label="時系列 Transformer の保存済みの予測",
+        issue_title="[ops] 時系列 Transformer の保存済みの予測が更新されていない",
+        cadence_h=31 * 24.0,
+        window_min=run_monthly.WINDOW_MIN,
+        batch_label="月次バッチ（WSL2）",
+        task_name="financial_app-monthly",
+        source="max(macro_transformer_scores.created_at)",
+        read=_macro_transformer_at,
+    ),
+    Produced(
         # 唯一、月次ではなく**夜間バッチ**が更新する producer（#632）。取得が止まっても
         # 既存の業種は残るため、画面にも `*_last_run` にも現れない——2026-09-03 の拡張子変更は
         # 6晩連続の 404 になりながら `exit=0` で通った。業種は `sector_ols` の分割キーなので、
@@ -633,9 +653,8 @@ PRODUCER_COVERAGE: dict[str, str] = {
         "exempt: #570 で退役（hidden・ADR-0044）＝回す相手が居らず、成果物も更新されない",
     "macro_gbdt_rank":
         "exempt: producer を持たない（produced_output=False）。永続化する μ̂ が無い（#362）",
-    "macro_transformer":
-        "exempt: 比較用のモデル（ADR-0079）で暦が無い＝鮮度の約束が無い。人が日中キューへ積んだときだけ回る。"
-        "暦を付けるなら PRODUCERS へ足して watched にする（#1316）",
+    # 比較用だが、月次バッチが毎月作り直すと約束した（#1342）ので見る
+    "macro_transformer": "watched",
 }
 
 PRODUCER_EXEMPT_PREFIX = "exempt:"

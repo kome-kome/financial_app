@@ -106,7 +106,9 @@ class TestMigrationIsComplete:
         from scripts import run_daytime as rd
         from scripts import run_monthly_m1 as rm1
 
-        assert set(rm.heavy_models()) | set(rm1.heavy_models()) | {rd.CYCLE_MODEL} == {
+        # 月次本体は M-7 の作り直し（探索ではない・#1342）も回すので、本体からは探索の行だけを数える。
+        tunes = {s.name.split(":", 1)[1] for s in rm.steps_for("py") if s.name.startswith("tune:")}
+        assert tunes | set(rm1.heavy_models()) | {rd.CYCLE_MODEL} == {
             "macro_risk_return", "macro_gbdt", "macro_dlm"}
 
     def test_m2_is_not_in_the_monthly_body(self):
@@ -214,8 +216,29 @@ class TestStepOrder:
         beta_names = [s.name for s in rmb.steps_for("py")]
         assert beta_names.index("deps_smoke") < beta_names.index("macro_beta")
 
+    def test_wsl_deps_smoke_runs_before_m7(self):
+        """M-7 は WSL2 の中で jax を使う（#1342）。WSL の venv の import 確認がその前に要る（月次 beta と同じ形）。"""
+        names = _names()
+        assert names.index(rm.DEPS_SMOKE_WSL) < names.index(rm.M7_STEP)
+
+    def test_m7_and_its_smoke_run_in_wsl(self):
+        """Windows では Smart App Control が jaxlib を止め続けた（ADR-0080）。Windows の venv で回さない。"""
+        from scripts import batch_common as bc
+
+        by_name = {s.name: s for s in rm.steps_for("py")}
+        for name in (rm.DEPS_SMOKE_WSL, rm.M7_STEP):
+            assert by_name[name].runner == bc.RUNNER_WSL, name
+            assert by_name[name].argv[0] == "wsl.exe", name
+        smoke = by_name[rm.DEPS_SMOKE_WSL].argv
+        assert smoke[smoke.index("--pins") + 1] == bc.WSL_PINS     # 版の照合も月次 beta・日中枠と同じ
+
+    def test_m7_runs_before_the_m3_search(self):
+        """「軽い順」: M-7（実測 18 分）は M-3 の探索（300 分台）より前。打ち切られても M-7 の当月分は揃う。"""
+        names = _names()
+        assert names.index(rm.M7_STEP) < names.index("tune:macro_dlm")
+
     def test_deps_smoke_checks_only_the_base(self):
-        """月次本体は jax / numpyro / pymc を使わない（macro_beta は #579 で出た）。
+        """月次本体の Windows 側は jax / numpyro / pymc を使わない（macro_beta は #579 で出た・M-7 は WSL2）。
 
         使わない jaxlib の部品が Smart App Control に遮断されただけで失敗扱いにしない（#789）。
         """
@@ -237,22 +260,29 @@ class TestStepOrder:
             assert s.why.strip(), f"{s.name} に理由が書かれていない"
 
     def test_steps_use_the_running_interpreter(self):
+        """Windows 側のステップは走っている python で回す。WSL のステップ（#1342）は WSL の venv で回す。"""
+        from scripts import batch_common as bc
+
         for s in rm.steps_for("/x/py.exe"):
-            assert s.argv[0] == "/x/py.exe"
+            expected = "wsl.exe" if s.runner == bc.RUNNER_WSL else "/x/py.exe"
+            assert s.argv[0] == expected, s.name
 
 
 class TestArgsMatchTheWorkflowsTheyReplace:
     """移設のついでに探索条件を変えない（#291 の品質ゲートが別条件の値と比較される）。"""
 
     def test_tune_persists_both_params_and_scores(self):
-        """`--persist-scores` が μ̂ の唯一の更新経路。落とすと鮮度が止まる。"""
-        for model in rm.heavy_models():
+        """`--persist-scores` が μ̂ の唯一の更新経路。落とすと鮮度が止まる。
+
+        見るのは探索の行（`TUNE_MATRIX`）だけ。`heavy_models()` は M-7 の作り直し（#1342・探索ではない）も含む。
+        """
+        for model, _strategy, _extra in rm.TUNE_MATRIX:
             argv = _argv(f"tune:{model}")
             assert "--persist" in argv and "--persist-scores" in argv
 
     def test_monthly_tunes_use_grid_search(self):
         """random で探すのは M-2 だけで、M-2 は #1118 で日中枠へ移った（その引数は `tests/test_run_daytime.py`）。"""
-        for model in rm.heavy_models():
+        for model, _strategy, _extra in rm.TUNE_MATRIX:
             argv = _argv(f"tune:{model}")
             assert argv[argv.index("--strategy") + 1] == "grid"
 
@@ -468,6 +498,18 @@ class TestTuneBudgetsMatchTheMeasurement:
         assert not missing, (
             f"日中枠に対応する Job が無い tune ステップ: {missing}"
             "（`run_daytime.JOBS` が実測の唯一の源。無いと予算の妥当性を誰も検査しない・#633）")
+
+    def test_m7_budget_keeps_a_margin_over_the_measurement(self):
+        """M-7 の作り直し（#1342）も、日中枠の `JOBS["model:macro_transformer"].measured_min` を実測の唯一の源にする。
+
+        超過は exit=124 で打ち切られ、表は全置換なのでその月は古い順位が残る（watchdog が起票する）。
+        引数が同じ計算であることは `tests/test_run_daytime.py` が別に縛る。
+        """
+        job = self._daytime_jobs()["model:macro_transformer"]
+        assert job.name == rm.M7_STEP          # ログのステップ名を両方のバッチでそろえる
+        budget = rm.BUDGET_MIN[rm.M7_STEP]
+        assert budget >= job.measured_min * MIN_BUDGET_RATIO, (
+            f"{rm.M7_STEP}: 予算 {budget}分 < 実測 {job.measured_min}分 × {MIN_BUDGET_RATIO}")
 
     def test_folds_by_design_entries_are_real_and_explained(self):
         """倍率から外す登録表（#994）は、実在する tune ステップだけを、空でない `exempt:` 理由で持つ。

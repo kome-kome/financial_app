@@ -57,6 +57,22 @@
 - 計測までは実データで M-7 を回さない（事前登録 §6）
 - 判定が退役なら [ADR-0044](0044-retire-underperforming-models-by-hiding.md) の手順で `hidden=True` にする（削除しない）
 
+## 追記（2026-12-07・#1342）: 保存済みの予測は月次バッチが毎月作り直す
+
+Decision の「暦は持たない。日中キューの `model:macro_transformer` を人が積んだときだけ回る」を改める。判定（比較用で
+据え置き）の後、保存済みの μ̂ を誰も作り直さず、分析画面の M-7 タブが 11/30 の断面のまま古くなっていくため。
+
+- 月次バッチ（`scripts/run_monthly.py`・毎月1日）に `model_macro_transformer` のステップを足し、既定の設定のまま
+  `scripts.refresh_producer --model macro_transformer` で作り直す。WSL2 で回し、先に `deps_smoke_wsl` で jax が読めるかを
+  確かめる（[ADR-0080](0080-jax-jobs-run-in-wsl2-while-smart-app-control-stays-on.md)）
+- `HEAVY_AUTOMATION` は `local:scripts/run_monthly.py`、`PRODUCER_COVERAGE` は watched。保存の前進は
+  `batch_freshness.PRODUCERS` が `max(macro_transformer_scores.created_at)` で見張る（周期と窓は月次バッチのもの・ADR-0042）
+- 日中キューの `model:macro_transformer` は、人が手で作り直すときの経路として残す（引数は月次と同じで、テストが照合する）。
+  日中枠の暦（`SCHEDULE`）には置かない——学習は並走で保存する値が変わりうる（ADR-0056）
+- 変えないこと: 比較用の扱い。朝の推奨・売り判定・`MU_SOURCE_OPTIONS`・予測の写し（`prediction_snapshots`）は読まないまま
+  （写すのは昇格して暦が付いたとき・#1316）。月次の予算は日中枠の実測（`run_daytime.JOBS` の `measured_min`）との余裕を
+  `tests/test_run_monthly.py` が照合する
+
 ## 関連
 
 - 事前登録: [`docs/prereg/m7-transformer.md`](../prereg/m7-transformer.md)
