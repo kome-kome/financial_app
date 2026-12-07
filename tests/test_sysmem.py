@@ -57,6 +57,30 @@ class TestProcessTree:
         assert total is None and counted == 0
 
 
+class TestProcessAlive:
+    """日中キューの `--queue` が「実行中」と「結論を出す前に消えた」を分ける材料（2026-12-07）。"""
+
+    def test_own_process_is_alive_without_a_name_check(self):
+        assert sysmem.process_alive(os.getpid(), name_hint="") is True
+
+    def test_the_name_is_checked(self):
+        """pid の再利用で、別の実行ファイルを「生きている」と読まない。"""
+        assert sysmem.process_alive(os.getpid(), name_hint="no-such-executable-name") is False
+
+    def test_unknown_pid_is_not_alive(self):
+        assert sysmem.process_alive(2 ** 31 - 1) is False
+
+    def test_a_python_child_is_alive_until_it_exits(self):
+        """既定の名前（python）で、走っている Python を見つけ、終わったら見つけない。"""
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            assert sysmem.process_alive(child.pid) is True
+        finally:
+            child.kill()
+            child.wait(timeout=30)
+        assert sysmem.process_alive(child.pid) is False
+
+
 class TestChildMeasurement:
     """**この回帰が本体**——親から見た子ツリーの常駐量が、子の自己申告と一致すること。"""
 

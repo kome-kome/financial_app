@@ -108,6 +108,7 @@ PC を触っている時間帯に叩かれるのが前提で、それはこの�
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -705,10 +706,9 @@ JOBS: dict[str, Job] = {
             "本番と同じ規則（決勝候補 5 件×5 種・2 段の選び方）で設定を選び直した M-2 と、本番の設定の M-2（楽観込み）を、"
             "M-6 と上位10社超過の対比較で比べる（#1155）。2 本・alpha 0.025。凍結値が合わなければ exit 2、150 件を"
             "回し切れない・本番の設定が出せなければ exit 3。結果は scripts/.cache/selection_optimism.json。",
-        # 見積り: M-4 1 回（約 11 分）＋本番の設定の M-2（約 2 分）＋150 件（11/04 の探索の本体で 1 件約 2.0 分＝約 300 分）
-        # ＋決勝候補の和集合の種 4 巡（確かめ直す段で 1 回約 1.6 分。和集合 12 件なら約 80 分）。種の巡は締切で畳む。
-        # 窓を 1 件で使い切るので 2 件目は付かない。**次の実走で差し替える。**
-        measured_min=420.0,
+        # 実測: 2026-12-07 の日中枠で 415.3 分（exit 0・150 件は 1 件平均約 2.3 分・和集合 13 件の種 4 巡は畳まずに完走）。
+        # 見積りの 420 分から差し替えた。窓を 1 件で使い切るので 2 件目は付かない。
+        measured_min=415.3,
         parallel_sensitive=True,   # 他の計測と同じ理由（読み込みの途中に夜間の書き込みが入ると入力が変わる）
     ),
     # 本番予測の月次の写しを写した後の答えで採点する（#1157）。13 週の中間点検は 2027-01-25 以降、52 週は毎年 10 月下旬。
@@ -1347,6 +1347,9 @@ def write_inflight(jobs: Sequence[str], state: str, requeued: int, db=None) -> N
         "state": state,
         "requeued": int(requeued),
         "at": bc.utc_now_iso(),
+        # 印を立てたプロセス。`--queue` などの見込みが「実行中」と「消えた」を分けるのに使う
+        # （`inflight_alive`）。実走の回収はこれを見ない。
+        "pid": os.getpid(),
     }
     own = db is None
     db = db or _session()
@@ -1504,12 +1507,41 @@ def reclaim_inflight(db=None, run=subprocess.run) -> list[str]:
     return lines
 
 
+def inflight_alive(mark: Optional[dict], alive: Optional[Callable[[int], Optional[bool]]] = None
+                   ) -> Optional[bool]:
+    """`running` の印を立てたプロセスが**今も生きているか**。見込みの表示専用。
+
+    True=実行中 / False=消えた / None=見分けられない（`running` でない・pid の無い古い印・
+    プロセス一覧が取れない）。以前は `running` の印を一律に「消えた」と読んでいたので、
+    日中枠の最中に `--queue` を見ると、走っている仕事を「結論を出す前に消えている」と出した。
+
+    **実走の回収（`reclaim_inflight`）には使わない。** pid は再利用されるので、生きていると
+    誤って答えると本当に消えた仕事を戻し損ねる。実走はタスクの二重起動防止
+    （`MultipleInstances IgnoreNew`）で前の回と重ならないので、印が `running` なら消えたと決めてよい。
+    """
+    if not mark or mark.get("state") != _STATE_RUNNING:
+        return None
+    pid = mark.get("pid")
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return None
+    if alive is None:
+        import sysmem
+        alive = sysmem.process_alive
+    return alive(pid)
+
+
 def preview_queue(db=None) -> list[str]:
     """次の実走が回収を当てたあとのキュー（**書き込まない**・#742）。
 
     `--peek`・`--queue`・ドライランはこれを暦へ渡す＝見せる並びと実走の並びがずれない。
+    **印を立てた回がまだ走っていれば回収を当てない**——その回は終われば印ごと消すので、
+    次の実走は戻さない。当てると、走っている仕事を今日もう一度取り出すように見せる。
     """
-    return plan_reclaim(read_inflight(db), read_queue(db)).queue
+    mark = read_inflight(db)
+    queue = read_queue(db)
+    if inflight_alive(mark):
+        return queue
+    return plan_reclaim(mark, queue).queue
 
 
 def carried_requeue(job: str, db=None) -> int:
@@ -2112,17 +2144,29 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not items:
             print("  （空）積むには --enqueue <名前>。積める名前: " + ", ".join(sorted(JOBS)))
         # **中断はここに出す**（セッション開始時に必ず見る画面・#639）。マーカーが
-        # running のまま残っているのは「前回プロセスごと消えた」を意味する。
+        # running のまま残っていて、立てたプロセスがもういなければ「前回プロセスごと消えた」。
+        # **まだいれば実行中**（日中枠の最中に見ると必ずこちら）。
         mark = read_inflight()
+        running = False
         if mark:
             state = mark.get("state")
             held = ", ".join(inflight_jobs(mark)) or "不明"
+            at = mark.get("at", "不明")
             if state == _STATE_RUNNING:
-                back = plan_reclaim(mark, items).changed
-                print(f"  [inflight] 前回 {held} が結論を出す前に消えている"
-                      f"（最後の取り出し {mark.get('at', '不明')}）。"
-                      + ("次の実走でキュー先頭へ戻す" if back
-                         else "次の実走は戻さず捨てる（上限到達か JOBS に無い）"))
+                alive = inflight_alive(mark)
+                running = alive is True
+                if running:
+                    print(f"  [inflight] {held} を実行中（取り出し {at}・pid {mark.get('pid')}）。"
+                          "終われば印ごと消える（進捗は .logs/daytime_YYYYMMDD.log）")
+                else:
+                    back = plan_reclaim(mark, items).changed
+                    head = (f"前回 {held} が結論を出す前に消えている" if alive is False
+                            else f"{held} の印が実行中のまま残っている（pid の無い古い印か、"
+                                 "プロセス一覧が取れない＝実行中かは見分けられない）。"
+                                 "走っていなければ結論を出す前に消えている")
+                    print(f"  [inflight] {head}（最後の取り出し {at}）。"
+                          + ("次の実走でキュー先頭へ戻す" if back
+                             else "次の実走は戻さず捨てる（上限到達か JOBS に無い）"))
             elif state == _STATE_QUEUED:
                 print(f"  [inflight] {held} は中断から戻した仕事"
                       f"（{mark.get('requeued', 0)}/{MAX_REQUEUE} 回目）")
@@ -2137,7 +2181,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         override = read_holiday_override(today)
         picked, why = select_jobs(planned, today, override)
         kind = blocked_by(today, override)
-        if picked:
+        if running:
+            # 走っている最中に新しい実走は起動しない（タスクの二重起動防止）。キューの残りを
+            # 「今日取り出す」と出すと、いま走っている回に加えて今日もう1回走るように読める。
+            print("  [today] 今日の分は取り出して実行中。キューの残りは、この回が終わったあとの次の実走で取り出す")
+        elif picked:
             # **今日どこまで進むかをここで読めるようにする**（#707）。セッション開始時に
             # 必ず見る画面なので、件数と予算が分からないと消化の見込みが立たない。
             total = sum(JOBS[k].measured_min for k in picked if k in JOBS)
