@@ -53,6 +53,7 @@
 | [`scripts/measure_delisting_redesign.py`](#scriptsmeasure_delisting_redesignpy) | 検証（計測） |
 | [`scripts/buy_lead_watch.py`](#scriptsbuy_lead_watchpy) | 検証（計測） |
 | [`scripts/measure_selection_optimism.py`](#scriptsmeasure_selection_optimismpy) | 検証（計測） |
+| [`scripts/measure_buy_lead_m2.py`](#scriptsmeasure_buy_lead_m2py) | 検証（計測） |
 | [`scripts/measure_live_oos.py`](#scriptsmeasure_live_oospy) | 検証（計測） |
 | [`scripts/measure_transformer.py`](#scriptsmeasure_transformerpy) | 検証（計測） |
 | [`scripts/measure_stale_macro_impact.py`](#scriptsmeasure_stale_macro_impactpy) | 検証（計測） |
@@ -330,6 +331,17 @@ M-4 の**基底構成**（M-1+M-2 vs M-1+M-2+M-6）の OOF 横並び実測（#39
 **M-6 と本番の設定の M-2 を上位10社で公平に比べる**（#1155・事前登録 `docs/prereg/selection-optimism.md`・ADR-0070 の選択肢 9 の却下理由に答える）: `python -m scripts.measure_selection_optimism --prereg docs/prereg/selection-optimism.md --prereg-sha <凍結値> [--smoke] [--smoke-candidates 3] [--allow-full-pull] [--refresh-cache] [--budget-min <分>] [--out <json>]`。本番の探索と同じ固定の候補集合（`candidate_pool`）を同じパネルで 1 回ずつ、test 月を M-4 の共通域にそろえて単体の M-2 で回し（`oof_portfolio_replay.predictions_with_params`・`shared_snapshot_cache` の内側）、各 test 期 t で**答えが t の 12 か月前までに出そろった期の成績だけ**を使って本番と同じ規則（種 42 の rank-IC 上位 5 件＋前の期の選択を 5 種で測り直し、`plugins.tuning._two_stage_select`）で設定を選び直す（時間順に選んだ M-2）。主審は M-6 − 本番の設定の M-2（楽観込み）と M-6 − 時間順に選んだ M-2 の上位10社超過の対比較 2 本（Bonferroni α 0.025）。守ること: **候補集合と確かめ直す段の引数は `run_daytime.JOBS["tune:macro_gbdt"]` の argv から読む（書き写さない）**／使える期が 2 期に満たない期は比較から外す（既定の設定で埋めない）／種の巡は締切（`FINAPP_STEP_DEADLINE_UTC`・`hyperparameter_search.resolve_deadline`）の手前 15 分で畳み、回し切った種だけで平均する（本番と同じ）。150 件を回し切れない・本番の設定の M-2 が出せない・選べた期が無いときは終了コード 3、凍結値が合わなければ 2。全候補の期別系列を JSON に残す（上位 20 件に限らない）。どの実行も `tuning_dry_run`・`tuning_objective_only` の内側＝本番の探索の結果・周回の状態・μ̂ を変えない。12 月の探索の周回の反映後に日中枠（`measure:selection-optimism`・並走に敏感・窓を 1 件で使う）で単独に回す。結果は既定 `scripts/.cache/selection_optimism.json`
 
 種別: 検証（計測） ／ 依存先: scripts/oof_portfolio_replay.py（`predictions_with_params`・`run_replays(extra_m2=…)`）、plugins/tuning.py、scripts/ensemble_base_bakeoff.py、scripts/run_daytime.py、tuning_cycle.py、scripts/prereg.py ／ テスト: tests/test_selection_optimism.py
+
+## `scripts/measure_buy_lead_m2.py`
+
+**買いを合算（M-6 と M-2 の上位 10 社の和集合・ADR-0078 の C）から M-2 単独へ変えるかを決める**（#1380・事前登録 `docs/prereg/buy-lead-m2.md`・#1155 の `consider_m2` の続き）: `python -m scripts.measure_buy_lead_m2 --prereg docs/prereg/buy-lead-m2.md --prereg-sha <凍結値> [--source <selection_optimism.json>] [--smoke] [--allow-full-pull] [--refresh-cache] [--out <json>]`。日中枠 `measure:buy-lead-m2`（並走に敏感・単独で積む）。結果は `scripts/.cache/buy_lead_m2.json`。
+
+- 150 候補を回し直さない。12/7 の `measure_selection_optimism` の出力が各 test 期 t に選んだ設定（`choices[t].params`＋`search.base_params`）だけを回し、各経路の test 月 m には `t <= m` の最も新しい選択の設定の予測を当てる（`assign_choices`・`splice_by_month`）。入力の JSON は事前登録 §2 の前提（凍結値は `run_daytime.JOBS["measure:selection-optimism"]` の argv から読む・head・日付・smoke・truncated）を満たさなければ終了コード 2（`check_source`）
+- 運用再現は `oof_portfolio_replay.run_portfolio` に時間順に選んだ M-2 を渡す（3 経路・売りは S2・K=10・k=2・10bp）。M-2* を渡した行は同じ test 月の参考
+- **照合**: 経路 +0 か月で作り直した M-2 の期別の上位10社超過を `measure_selection_optimism.compare`（12/7 と同じ行）で出し、記録と期ごとに突き合わせる（`reproduction_check`・許容 0.01）。通らなければ判定せず終了コード 2
+- 判定（`decide`）: 3 経路すべてで B の最大下落が C 以下、かつ B − C の TOPIX に対する年率の超過の 3 経路平均が 0 以上なら `B`、それ以外は `C`。本番は変えない
+
+種別: 検証（計測） ／ 依存先: scripts/oof_portfolio_replay.py（`run_portfolio`・`predictions_with_params`・`production_predictions`・`shifted_min_train`・S2）、scripts/measure_selection_optimism.py（`compare`・結果の JSON）、scripts/ensemble_base_bakeoff.py、scripts/run_daytime.py、scripts/prereg.py ／ テスト: tests/test_measure_buy_lead_m2.py
 
 ## `scripts/measure_live_oos.py`
 

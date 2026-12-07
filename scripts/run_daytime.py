@@ -711,6 +711,22 @@ JOBS: dict[str, Job] = {
         measured_min=415.3,
         parallel_sensitive=True,   # 他の計測と同じ理由（読み込みの途中に夜間の書き込みが入ると入力が変わる）
     ),
+    # 合算（M-6 と M-2 の上位 10 社の和集合）と M-2 単独を、時間順に選んだ M-2 の運用再現で比べる（#1380）。
+    "measure:buy-lead-m2": Job(
+        name="buy_lead_m2",
+        argv=("{python}", "-m", "scripts.measure_buy_lead_m2",
+              "--allow-full-pull", "--refresh-cache",
+              "--prereg", "docs/prereg/buy-lead-m2.md",
+              "--prereg-sha", "d40eade0486ea4ffa13825385d274f26d321f9211e14f62bb3fe1b02dbd87012"),
+        why="12/7 の measure:selection-optimism（#1155）が各 test 期に選んだ M-2 の設定だけを回し直して時間順に選んだ M-2 を"
+            "作り、合算（C）と M-2 単独（B）を開始月をずらした 3 経路の OOF 運用再現（売りは S2）で比べる（#1380）。"
+            "経路 +0 か月で 12/7 の期別の上位10社超過と照合する。凍結値・12/7 の記録が合わない・照合が通らなければ exit 2、"
+            "経路を回せなければ exit 3。結果は scripts/.cache/buy_lead_m2.json。",
+        # 見積り: M-4 を 3 経路（1 回約 13 分）＋S2＋選ばれた 5 設定と本番の設定の M-2 を 3 経路（1 回約 2.3 分）＋
+        # 運用再現。measure:oof-replay-portfolio の 95.5 分に M-2 の 15 回分を足した。**次の実走で差し替える。**
+        measured_min=130.0,
+        parallel_sensitive=True,   # 他の計測と同じ理由（読み込みの途中に夜間の書き込みが入ると入力が変わる）
+    ),
     # 本番予測の月次の写しを写した後の答えで採点する（#1157）。13 週の中間点検は 2027-01-25 以降、52 週は毎年 10 月下旬。
     "measure:live-oos": Job(
         name="live_oos",
