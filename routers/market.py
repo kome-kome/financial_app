@@ -13,11 +13,12 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import String, func, literal, select, text, union_all
+from sqlalchemy import String, func, inspect, literal, select, text, union_all
 from sqlalchemy.orm import Session
 
 import api
 import index_event_notes
+import schema_relations
 import serializers
 from database import (
     Company, FinancialRecord, FinancialMetric, RegressionResult,
@@ -27,7 +28,7 @@ from database import (
     JpxListingSnapshot, MacroBetaLoading, MacroBetaMeta, MacroGbdtScore,
     MacroDlmScore, MacroEnsembleScore, MacroEnetScore, MacroTransformerScore,
     SellQuantileScore, RecommendFactorPremium, PredictionSnapshot,
-    NightlyModelDiagnostic, PluginTunedParams,
+    NightlyModelDiagnostic, PluginTunedParams, Base, ViewBase,
     latest_year_subq,
 )
 from collector_prices import all_macro_series
@@ -98,15 +99,6 @@ _DB_VIEWER_EXCLUDED: dict[str, str] = {
     "trade_ledger": "exempt: 実際の売買の記録。Render へも写さないと決めた表（#1329）",
 }
 
-# リレーションの説明文。関係そのものはモデルの FK 定義から導出する（`_viewer_relations`）。
-# 手書きの一覧だった頃は、実在する FK（statement_disclosure → companies）を落としていた。
-_DB_VIEWER_RELATION_LABELS = {
-    "financial_records":    "1社:N年度",
-    "statement_disclosure": "1社:N開示",
-    "stock_price_daily":    "1社:N日次(直近)",
-    "stock_price_weekly":   "1社:N週次(全期間)",
-}
-
 # 一覧の「最終更新」に使う列の優先順。表ごとの辞書を持たず、最初に見つかった列を使う
 # （以前は updated_at / created_at だけを見ていて、株価や分析結果の表が「—」になっていた）。
 _FRESHNESS_COLUMNS = (
@@ -125,21 +117,56 @@ _DRILLDOWN_FIN_COLUMNS = (
 )
 
 
-def _viewer_relations() -> list[dict]:
-    """表示する表どうしの FK をモデル定義から導出する（手書きの一覧を持たない）。"""
+def _relation_dict(r: schema_relations.Relation) -> dict:
+    return {
+        "from_table": r.from_table, "from_columns": list(r.from_columns),
+        "to_table": r.to_table, "to_columns": list(r.to_columns),
+        "kind": r.kind, "label": r.label,
+        "card_from": r.card_from, "card_to": r.card_to,
+    }
+
+
+def _viewer_relations() -> tuple[list[dict], list[dict]]:
+    """表示する表どうしの関係を (外部キー, 論理参照と合成) に分けて返す（正本は `schema_relations`）。
+
+    除外表（`_DB_VIEWER_EXCLUDED`）が絡む関係は落とす。外部キーの要素は単数形の
+    `from_column` / `to_column` も持つ（外部キーは 1 列）。
+    """
+    fks, logical = [], []
+    for r in schema_relations.schema_relations():
+        if r.from_table not in _DB_VIEWER_TABLES or r.to_table not in _DB_VIEWER_TABLES:
+            continue
+        d = _relation_dict(r)
+        if r.kind == schema_relations.FK:
+            d["from_column"], d["to_column"] = r.from_columns[0], r.to_columns[0]
+            fks.append(d)
+        else:
+            logical.append(d)
+    return fks, logical
+
+
+def _diagram_columns(table, used: set[str]) -> list[dict]:
+    """図の箱に出す列（`_column_meta` に、一意キー・関係に使うか・図の既定で出すかを足したもの）。"""
+    single_unique = {next(iter(k)) for k in schema_relations.unique_keys(table) if len(k) == 1}
+    composite_unique = {c for k in schema_relations.unique_keys(table) if len(k) > 1 for c in k}
     out = []
-    for name, model in _DB_VIEWER_TABLES.items():
-        for col in model.__table__.columns:
-            for fk in col.foreign_keys:
-                to_table = fk.column.table.name
-                if to_table not in _DB_VIEWER_TABLES:
-                    continue
-                out.append({
-                    "from_table": name, "from_column": col.name,
-                    "to_table": to_table, "to_column": fk.column.name,
-                    "label": _DB_VIEWER_RELATION_LABELS.get(name, "1:N"),
-                })
+    for col in table.columns:
+        meta = _column_meta(col)
+        meta["nullable"] = schema_relations.is_nullable(table, col.name)
+        meta["uk"] = col.name in single_unique and not col.primary_key
+        meta["ref"] = col.name in used and not meta["fk"]
+        meta["key"] = bool(meta["pk"] or meta["uk"] or meta["fk"] or meta["ref"]
+                           or col.name in composite_unique)
+        out.append(meta)
     return out
+
+
+def _catalog_diff(db: Session) -> dict:
+    """接続中の DB の表・VIEW を ORM と比べる（DB にだけある表／ORM にあって DB に無い表）。"""
+    insp = inspect(db.get_bind())
+    in_db = set(insp.get_table_names()) | set(insp.get_view_names())
+    known = set(Base.metadata.tables) | set(ViewBase.metadata.tables)
+    return {"db_only": sorted(in_db - known), "missing": sorted(known - in_db)}
 
 
 def _freshness_column(model):
@@ -868,17 +895,49 @@ async def db_stats(table: str, db: Session = Depends(api.get_db)):
 
 
 @router.get("/api/db/relations")
-async def db_relations():
+async def db_relations(db: Session = Depends(api.get_db)):
+    """ER 図の材料: 表と VIEW の列、外部キー、論理参照と合成、VIEW の材料、実 DB との照合。
+
+    `relations` は外部キーだけ（ORM の定義と完全に一致）。制約の無い関係は `logical_relations`。
+    VIEW は図にだけ出し、表の一覧・詳細には出さない（`_DB_VIEWER_TABLES` に入れない）。
+    """
+    fks, logical = _viewer_relations()
+    used: dict[str, set[str]] = {}
+    for r in fks + logical:
+        used.setdefault(r["from_table"], set()).update(r["from_columns"])
+        used.setdefault(r["to_table"], set()).update(r["to_columns"])
+    tables = []
+    for name, model in _DB_VIEWER_TABLES.items():
+        t = model.__table__
+        tables.append({
+            "name":           name,
+            "group":          _DB_VIEWER_GROUP_OF[name],
+            "kind":           "table",
+            "columns":        [c.name for c in t.columns],
+            "pk":             [c.name for c in t.primary_key.columns],
+            "composite_unique": [sorted(k) for k in schema_relations.unique_keys(t)
+                                 if len(k) > 1 and k != frozenset(c.name for c in t.primary_key.columns)],
+            "columns_detail": _diagram_columns(t, used.get(name, set())),
+        })
+    sources = schema_relations.view_sources()
+    for name, t in ViewBase.metadata.tables.items():
+        tables.append({
+            "name":           name,
+            "group":          "VIEW",
+            "kind":           "view",
+            "columns":        [c.name for c in t.columns],
+            "pk":             [],
+            "composite_unique": [],
+            "columns_detail": [dict(_column_meta(c), pk=False, nullable=True, uk=False, ref=False, key=False)
+                               for c in t.columns],
+        })
     return {
-        "tables": [
-            {
-                "name":    name,
-                "columns": [c.name for c in model.__table__.columns],
-                "pk":      [c.name for c in model.__table__.columns if c.primary_key],
-            }
-            for name, model in _DB_VIEWER_TABLES.items()
-        ],
-        "relations": _viewer_relations(),
+        "tables":            tables,
+        "relations":         fks,
+        "logical_relations": logical,
+        "view_sources":      [{"view": v, "tables": [s for s in src if s in _DB_VIEWER_TABLES]}
+                              for v, src in sources.items()],
+        "catalog":           _catalog_diff(db),
     }
 
 

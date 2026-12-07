@@ -10,6 +10,7 @@ from datetime import date, datetime
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 os.environ.setdefault("APP_SECRET_KEY", "test-secret-key")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -333,6 +334,62 @@ class TestRelationsFromForeignKeys:
         assert pairs == expected
         # 手書きの一覧だった頃に落としていた、実在する FK
         assert ("statement_disclosure", "edinet_code", "companies") in pairs
+
+
+class TestRelationsForTheDiagram:
+    """ER 図の材料（論理参照・VIEW・実 DB との照合）。正本は schema_relations.py。"""
+
+    def _body(self):
+        r = client.get("/api/db/relations")
+        assert r.status_code == 200
+        return r.json()
+
+    def test_logical_relations_are_served(self):
+        body = self._body()
+        pairs = {(r["from_table"], r["to_table"], r["kind"]) for r in body["logical_relations"]}
+        assert ("regression_results", "financial_records", "ref") in pairs
+        assert ("macro_beta_loadings", "macro_beta_meta", "ref") in pairs
+        assert ("ttm_financial_records", "financial_records", "derived") in pairs
+        for r in body["relations"] + body["logical_relations"]:
+            assert r["card_from"] in ("1", "0..1", "0..N", "1..N")
+            assert r["card_to"] in ("1", "0..1", "0..N", "1..N")
+
+    def test_excluded_tables_are_not_drawn(self):
+        body = self._body()
+        names = {t["name"] for t in body["tables"]}
+        ends = ({r["from_table"] for r in body["logical_relations"]}
+                | {r["to_table"] for r in body["logical_relations"]})
+        assert not (names | ends) & set(market._DB_VIEWER_EXCLUDED)
+
+    def test_views_are_drawn_but_not_listed(self):
+        body = self._body()
+        views = {t["name"] for t in body["tables"] if t["kind"] == "view"}
+        assert views == set(database.ViewBase.metadata.tables)
+        assert {v["view"] for v in body["view_sources"]} == views
+        # 表の一覧（詳細を開ける表）には出さない（2026-12-01 の決定）
+        listed = {t["name"] for t in client.get("/api/db/tables").json()["tables"]}
+        assert not views & listed
+
+    def test_tables_carry_group_and_key_columns(self):
+        by_name = {t["name"]: t for t in self._body()["tables"]}
+        fr = by_name["financial_records"]
+        assert fr["group"] == market._DB_VIEWER_GROUP_OF["financial_records"]
+        cols = {c["name"]: c for c in fr["columns_detail"]}
+        assert cols["edinet_code"]["fk"] == "companies.edinet_code" and cols["edinet_code"]["key"]
+        assert cols["doc_id"]["ref"] and cols["doc_id"]["key"]          # xbrl_raw_documents を指す
+        assert not cols["pl_revenue"]["key"]                             # 既定では箱に出さない
+        assert ["edinet_code", "period_end", "period_type", "year"] in fr["composite_unique"]
+        companies = {c["name"]: c for c in by_name["companies"]["columns_detail"]}
+        assert companies["edinet_code"]["uk"]
+
+    def test_catalog_reports_tables_outside_the_orm(self, db):
+        db.execute(text("CREATE TABLE legacy_only_in_db (x INTEGER)"))
+        try:
+            catalog = self._body()["catalog"]
+            assert "legacy_only_in_db" in catalog["db_only"]
+            assert catalog["missing"] == []
+        finally:
+            db.execute(text("DROP TABLE legacy_only_in_db"))
 
 
 class TestDrilldownCrossTable:

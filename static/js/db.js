@@ -33,10 +33,11 @@ const state = {
 };
 
 // ── テーブル一覧 ─────────────────────────────────────────────────────
+// 戻り値は表の一覧（リレーション図が行数を見出しに出すのに使う）。失敗したら null
 async function loadTables(){
   try{
     const d = await apiFetch('/api/db/tables');
-    if(!d) return;
+    if(!d) return null;
     const grid = document.getElementById('tables-grid');
     // 見出し（group）ごとに、API が返した並びのまま描く
     const groups = new Map();
@@ -64,71 +65,278 @@ async function loadTables(){
     grid.querySelectorAll('.tbl-card').forEach(card => {
       card.onclick = () => selectTable(card.dataset.name);
     });
+    return d.tables;
   }catch(e){
     document.getElementById('tables-grid').innerHTML = `<div class="error">読み込み失敗: ${esc(e.message)}</div>`;
+    return null;
   }
 }
 
-// ── リレーション図 ───────────────────────────────────────────────────
-async function loadRelations(){
+// ── リレーション図（ER 図・IE 記法）─────────────────────────────────
+// 材料は `/api/db/relations`（正本は `schema_relations.py`）。表を箱、関係を線で描く。
+// 線: 外部キー＝実線、論理参照＝破線、合成と VIEW の材料＝点線。線の端の記号は多重度（IE 記法）。
+// 色はすべて db.html の CSS クラスで当てる（テーマを切り替えても描き直さない）。
+
+// 図の寸法（px）
+const ER_BOX_W = 250;          // 箱の幅
+const ER_HEAD_H = 28;          // 箱の見出しの高さ
+const ER_ROW_H = 18;           // 列 1 行の高さ
+const ER_FOOT_H = 18;          // 「＋他 N 列」「一意: …」の行の高さ
+const ER_BOX_GAP = 18;         // 縦に並ぶ箱の間
+const ER_COL_GAP = 90;         // 列（グループ）の間。線が曲がる余白
+const ER_LANE_TITLE_H = 30;    // グループ名の行
+const ER_MARGIN = 20;          // 図の外周
+const ER_MAX_PER_COLUMN = 7;   // これを超えるグループは列を折り返す
+const ER_STUB = 22;            // 箱から線の曲がり始めまで（多重度の記号を置く直線部分）
+const ER_NAME_MAX = 26;        // これより長い列名は省略して title に全体を出す
+// グループの並び（左から）。VIEW は材料の多い「マスタ・財務」の隣に置く
+const ER_LANE_ORDER = ['VIEW', 'マスタ・財務', '補正・上場断面', '株価・マクロ', '分析結果', '運用記録'];
+const ER_KIND_LABEL = {fk: '外部キー', ref: '論理参照', derived: '合成', view: 'VIEW の材料'};
+const ER_CARD_LABEL = {'1': 'ちょうど1', '0..1': '0か1', '0..N': '0以上', '1..N': '1以上'};
+
+const erState = {data: null, rowCounts: {}, allColumns: false, focused: null};
+
+async function loadRelations(tablesReady){
+  const box = document.getElementById('relations-box');
   try{
-    const d = await apiFetch('/api/db/relations');
+    const [d, tables] = await Promise.all([apiFetch('/api/db/relations'), tablesReady]);
     if(!d) return;
-    const box = document.getElementById('relations-box');
+    erState.data = d;
+    erState.rowCounts = Object.fromEntries((tables || []).map(t => [t.name, t.row_count]));
+    box.innerHTML = renderErShell(d);
+    renderErDiagram();
+  }catch(e){
+    box.innerHTML = `<div class="error">読み込み失敗: ${esc(e.message)}</div>`;
+  }
+}
 
-    // FK の参照先（companies）を中央に、FK を持つ表を左右に並べる。配置は API の relations から導く
-    // （以前は 5 表の固定配置で、表を足しても図に出なかった）
-    const tablesByName = Object.fromEntries(d.tables.map(t => [t.name, t]));
-    const parents  = [...new Set(d.relations.map(r => r.to_table))];
-    const children = [...new Set(d.relations.map(r => r.from_table))].filter(n => !parents.includes(n));
-    const inGraph  = new Set([...parents, ...children]);
-    const others   = d.tables.filter(t => !inGraph.has(t.name));
-    const joinable = others.filter(t => t.columns.includes('edinet_code')).map(t => t.name);
-    const isolated = others.filter(t => !t.columns.includes('edinet_code')).map(t => t.name);
-    const half = Math.ceil(children.length / 2);
-    const names = list => list.map(n => `<code>${esc(n)}</code>`).join('、');
-
-    const layout = `
-      <div class="er-canvas">
-        ${children.slice(0, half).map(n => renderEntity(tablesByName[n])).join('')}
-        ${parents.map(n => renderEntity(tablesByName[n], true)).join('')}
-        ${children.slice(half).map(n => renderEntity(tablesByName[n])).join('')}
-      </div>
-      <div class="er-relations-list">
-        ${d.relations.map(r => `
+// 図の外側（操作・凡例・図の入れ物・文字の一覧・実 DB との照合）
+function renderErShell(d){
+  const edges = erEdges(d);
+  const names = list => list.map(n => `<code>${esc(n)}</code>`).join('、');
+  const cols = r => r.length > 1 ? `(${r.map(esc).join(', ')})` : esc(r[0] || '');
+  const lineSample = kind => `<svg class="er-legend-svg" width="40" height="12" aria-hidden="true"><g class="er-edge er-edge--${kind}"><path class="er-line" d="M2 6 H38"/></g></svg>`;
+  const symSample = card => `<svg class="er-legend-svg" width="40" height="16" aria-hidden="true"><g class="er-edge"><path class="er-line" d="M2 8 H38"/>${erSymbol(card, 38, 8, -1)}</g></svg>`;
+  return `
+    <div class="er-toolbar">
+      <label class="er-toggle"><input type="checkbox" id="er-all-columns"> 全列を表示</label>
+      <span>箱にマウスを載せるかフォーカスすると、その表の線と相手の表だけが濃くなります。表の箱をクリック（Enter）すると下に詳細が開きます。</span>
+    </div>
+    <div class="er-legend">
+      <span class="er-legend-item">${lineSample('fk')}外部キー（DB の制約あり）</span>
+      <span class="er-legend-item">${lineSample('ref')}論理参照（制約は無いがキーで指す）</span>
+      <span class="er-legend-item">${lineSample('view')}合成・VIEW の材料</span>
+      ${['1', '0..1', '0..N', '1..N'].map(c => `<span class="er-legend-item">${symSample(c)}${ER_CARD_LABEL[c]}</span>`).join('')}
+      ${[['pk', 'PK', '主キー'], ['uk', 'UK', '一意キー'], ['fk', 'FK', '外部キー'], ['ref', 'REF', '論理参照に使う列']]
+        .map(([cls, mark, text]) => `<span class="er-legend-item"><span class="er-legend-mark er-mark-${cls}">${mark}</span>${text}</span>`).join('')}
+      <span class="er-legend-item">型の後の <code>!</code> は NULL 不可</span>
+    </div>
+    <div class="er-scroll" id="er-scroll"></div>
+    <div class="er-relations-list">
+      ${d.catalog.db_only.length ? `<div class="er-note">接続中の DB にだけある表（ORM に定義が無く、この画面では中身を見られない）: ${names(d.catalog.db_only)}</div>` : ''}
+      ${d.catalog.missing.length ? `<div class="er-note is-error">ORM にあるのに接続中の DB に無い表・VIEW: ${names(d.catalog.missing)}</div>` : ''}
+      <details class="er-details">
+        <summary>関係の一覧（文字・${edges.length} 本）</summary>
+        ${edges.map(e => `
           <div class="er-relation-row">
-            <strong style="color:${cssVar('--status-good-text')}">${esc(r.from_table)}.${esc(r.from_column)}</strong>
-            → <strong style="color:${cssVar('--status-warn-text')}">${esc(r.to_table)}.${esc(r.to_column)}</strong>
-            <span style="color:${cssVar('--text-muted')};margin-left:8px">[${esc(r.label)}]</span>
+            ${esc(e.from)}.${cols(e.fromCols)} → ${esc(e.to)}.${cols(e.toCols)}
+            <span class="er-relation-meta">[${ER_KIND_LABEL[e.kind]}${e.cardFrom ? `・${esc(e.to)} 1 行に ${esc(e.from)} が${ER_CARD_LABEL[e.cardFrom]}` : ''}] ${esc(e.label || '')}</span>
           </div>
         `).join('')}
-        ${joinable.length ? `<div class="er-note">FK 制約は無いが、<code>edinet_code</code> で companies と突き合わせる表（${joinable.length}）: ${names(joinable)}</div>` : ''}
-        ${isolated.length ? `<div class="er-note">企業と結ばない独立した表（${isolated.length}）: ${names(isolated)}</div>` : ''}
-      </div>
-    `;
-    box.innerHTML = layout;
-  }catch(e){
-    document.getElementById('relations-box').innerHTML = `<div class="error">読み込み失敗: ${esc(e.message)}</div>`;
-  }
-}
-
-function renderEntity(t, highlight){
-  if(!t) return '';
-  const shownCols = t.columns.slice(0, 8);
-  const more = t.columns.length - shownCols.length;
-  const pkSet = new Set(t.pk);
-  return `
-    <div class="er-entity" style="${highlight?`border-color:${cssVar('--accent-text')};background:${cssVar('--accent-soft-bg')}`:''}">
-      <div class="er-entity-name">${esc(t.name)}</div>
-      ${shownCols.map(c => `
-        <div class="er-entity-col ${pkSet.has(c)?'pk':(c==='edinet_code'?'fk':'')}">
-          ${pkSet.has(c)?'🔑 ':''}${c==='edinet_code'&&!pkSet.has(c)?'🔗 ':''}${esc(c)}
-        </div>
-      `).join('')}
-      ${more > 0 ? `<div class="er-entity-col" style="color:${cssVar('--text-muted')}">... 他 ${more} カラム</div>` : ''}
+      </details>
     </div>
   `;
 }
+
+// 線の一覧（外部キー・論理参照と合成・VIEW の材料をひとつの形にそろえる）
+function erEdges(d){
+  const rel = r => ({from: r.from_table, fromCols: r.from_columns, to: r.to_table, toCols: r.to_columns,
+                     kind: r.kind, label: r.label, cardFrom: r.card_from, cardTo: r.card_to});
+  const views = d.view_sources.flatMap(v => v.tables.map(t => ({
+    from: v.view, fromCols: [], to: t, toCols: [], kind: 'view', label: 'VIEW の材料', cardFrom: null, cardTo: null,
+  })));
+  return [...d.relations.map(rel), ...d.logical_relations.map(rel), ...views];
+}
+
+// 箱に出す列（既定はキー列だけ。「全列を表示」で全部）
+function erShownColumns(t){
+  return erState.allColumns ? t.columns_detail : t.columns_detail.filter(c => c.key);
+}
+
+// 箱の寸法と位置を決める（DOM を測らず、行数から高さを計算する）
+function erLayout(tables){
+  const byGroup = new Map();
+  tables.forEach(t => {
+    if(!byGroup.has(t.group)) byGroup.set(t.group, []);
+    byGroup.get(t.group).push(t);
+  });
+  const groups = [...ER_LANE_ORDER.filter(g => byGroup.has(g)), ...[...byGroup.keys()].filter(g => !ER_LANE_ORDER.includes(g))];
+  const pos = {};
+  const lanes = [];
+  let x = ER_MARGIN;
+  let height = 0;
+  groups.forEach(g => {
+    const list = byGroup.get(g);
+    const nCols = Math.ceil(list.length / ER_MAX_PER_COLUMN);
+    const perCol = Math.ceil(list.length / nCols);
+    lanes.push({title: `${g}（${list.length}）`, x});
+    for(let c = 0; c < nCols; c++){
+      let y = ER_MARGIN + ER_LANE_TITLE_H;
+      list.slice(c * perCol, (c + 1) * perCol).forEach(t => {
+        const shown = erShownColumns(t);
+        const hidden = t.columns_detail.length - shown.length;
+        const footer = (hidden > 0 ? 1 : 0) + (erState.allColumns ? 0 : t.composite_unique.length);
+        const h = ER_HEAD_H + shown.length * ER_ROW_H + footer * ER_FOOT_H + 8;
+        pos[t.name] = {x, y, w: ER_BOX_W, h, shown, hidden};
+        y += h + ER_BOX_GAP;
+      });
+      height = Math.max(height, y);
+      x += ER_BOX_W + ER_COL_GAP;
+    }
+  });
+  return {pos, lanes, width: x - ER_COL_GAP + ER_MARGIN, height: height - ER_BOX_GAP + ER_MARGIN};
+}
+
+// 線の端の y（関係に使う列の行。列が無い VIEW の材料は見出しの高さ）
+function erAnchorY(p, cols){
+  const i = cols.length ? p.shown.findIndex(c => c.name === cols[0]) : -1;
+  return i >= 0 ? p.y + ER_HEAD_H + i * ER_ROW_H + ER_ROW_H / 2 + 2 : p.y + ER_HEAD_H / 2;
+}
+
+// 多重度の記号（IE 記法）。(x, y) は箱の縁、dir は箱から外へ向かう向き（+1 右 / -1 左）
+function erSymbol(card, x, y, dir){
+  if(!card) return '';
+  const at = d => x + dir * d;
+  const bar = d => `<path d="M${at(d)} ${y - 6} V${y + 6}"/>`;
+  const ring = d => `<circle class="er-sym-ring" cx="${at(d + 4)}" cy="${y}" r="4"/>`;
+  const crow = `<path d="M${at(12)} ${y} L${x} ${y - 6} M${at(12)} ${y} L${x} ${y + 6}"/>`;
+  if(card === '1') return bar(8) + bar(13);
+  if(card === '0..1') return bar(8) + ring(12);
+  if(card === '0..N') return crow + ring(14);
+  if(card === '1..N') return crow + bar(16);
+  return '';
+}
+
+function renderErDiagram(){
+  const d = erState.data;
+  const scroll = document.getElementById('er-scroll');
+  if(!d || !scroll) return;
+  const {pos, lanes, width, height} = erLayout(d.tables);
+  const edges = erEdges(d).filter(e => pos[e.from] && pos[e.to]);
+
+  const edgeSvg = edges.map(e => {
+    const a = pos[e.from], b = pos[e.to];
+    const y1 = erAnchorY(a, e.fromCols), y2 = erAnchorY(b, e.toCols);
+    let x1, x2, d1, d2;
+    if(a.x === b.x){
+      // 同じ列の箱どうしは右側へ張り出して結ぶ
+      x1 = a.x + a.w; x2 = b.x + b.w; d1 = d2 = 1;
+    }else if(a.x < b.x){
+      x1 = a.x + a.w; x2 = b.x; d1 = 1; d2 = -1;
+    }else{
+      x1 = a.x; x2 = b.x + b.w; d1 = -1; d2 = 1;
+    }
+    const s1 = x1 + d1 * ER_STUB, s2 = x2 + d2 * ER_STUB;
+    const bend = a.x === b.x ? Math.min(90, 30 + Math.abs(y2 - y1) / 6) : Math.max(30, Math.abs(s2 - s1) / 2);
+    const path = `M${x1} ${y1} H${s1} C${s1 + d1 * bend} ${y1} ${s2 + d2 * bend} ${y2} ${s2} ${y2} H${x2}`;
+    const title = `${e.from} → ${e.to}（${ER_KIND_LABEL[e.kind]}）${e.label ? '：' + e.label : ''}`;
+    return `<g class="er-edge er-edge--${e.kind}" data-from="${esc(e.from)}" data-to="${esc(e.to)}">
+      <title>${esc(title)}</title>
+      <path class="er-line" d="${path}"/>
+      ${erSymbol(e.cardFrom, x1, y1, d1)}${erSymbol(e.cardTo, x2, y2, d2)}
+    </g>`;
+  }).join('');
+
+  const markOf = c => c.pk ? 'pk' : c.fk ? 'fk' : c.uk ? 'uk' : c.ref ? 'ref' : '';
+  const boxSvg = d.tables.map(t => {
+    const p = pos[t.name];
+    const isView = t.kind === 'view';
+    const count = erState.rowCounts[t.name];
+    const rows = p.shown.map((c, i) => {
+      const y = ER_HEAD_H + i * ER_ROW_H + 14;
+      const mark = markOf(c);
+      const long = c.name.length > ER_NAME_MAX;
+      const name = long ? c.name.slice(0, ER_NAME_MAX - 1) + '…' : c.name;
+      return `<text class="er-col-mark er-mark-${mark}" x="10" y="${y}">${mark.toUpperCase()}</text>`
+        + `<text class="er-col${c.nullable ? '' : ' is-required'}" x="42" y="${y}">${long ? `<title>${esc(c.name)}</title>` : ''}${esc(name)}</text>`
+        + `<text class="er-col-type" x="${p.w - 10}" y="${y}" text-anchor="end">${esc(c.type)}${c.nullable ? '' : ' !'}</text>`;
+    }).join('');
+    let fy = ER_HEAD_H + p.shown.length * ER_ROW_H + 14;
+    const footer = [];
+    if(!erState.allColumns){
+      t.composite_unique.forEach(k => {
+        footer.push(`<text class="er-box-foot" x="10" y="${fy}">一意: (${esc(k.join(', '))})</text>`);
+        fy += ER_FOOT_H;
+      });
+    }
+    if(p.hidden > 0){
+      footer.push(`<text class="er-box-foot" x="10" y="${fy}">＋他 ${p.hidden} 列</text>`);
+    }
+    const label = isView
+      ? `VIEW ${t.name}（${t.columns.length} 列）`
+      : `表 ${t.name}（${count != null ? count.toLocaleString() + ' 行・' : ''}${t.columns.length} 列）。Enter で詳細を開く`;
+    const attrs = isView ? 'role="img"' : 'role="button" tabindex="0"';
+    return `<g class="er-box er-box--${t.kind}" data-table="${esc(t.name)}" data-kind="${t.kind}" ${attrs} aria-label="${esc(label)}" transform="translate(${p.x} ${p.y})">
+      <rect class="er-box-bg" width="${p.w}" height="${p.h}" rx="8"/>
+      <path class="er-box-sep" d="M0 ${ER_HEAD_H} H${p.w}"/>
+      <text class="er-box-title" x="10" y="19">${esc(t.name)}</text>
+      <text class="er-box-count" x="${p.w - 10}" y="19" text-anchor="end">${isView ? 'VIEW' : (count != null ? count.toLocaleString() + ' 行' : '')}</text>
+      ${rows}${footer.join('')}
+    </g>`;
+  }).join('');
+
+  const laneSvg = lanes.map(l => `<text class="er-lane-title" x="${l.x}" y="${ER_MARGIN + 14}">${esc(l.title)}</text>`).join('');
+  scroll.innerHTML = `<svg class="er-svg" id="er-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="group" aria-label="テーブル間リレーション図（表 ${d.tables.length - d.view_sources.length}・VIEW ${d.view_sources.length}・線 ${edges.length} 本）">
+    ${laneSvg}<g class="er-edges">${edgeSvg}</g><g class="er-boxes">${boxSvg}</g>
+  </svg>`;
+}
+
+// 1 つの表に関係する線と相手の表だけを濃くする（name が null なら解除）
+function erFocus(name){
+  erState.focused = name;
+  const svg = document.getElementById('er-svg');
+  if(!svg) return;
+  svg.classList.toggle('is-focus', !!name);
+  const related = new Set(name ? [name] : []);
+  svg.querySelectorAll('.er-edge').forEach(g => {
+    const hl = !!name && (g.dataset.from === name || g.dataset.to === name);
+    g.classList.toggle('is-hl', hl);
+    if(hl){ related.add(g.dataset.from); related.add(g.dataset.to); }
+  });
+  svg.querySelectorAll('.er-box').forEach(g => g.classList.toggle('is-hl', related.has(g.dataset.table)));
+}
+
+function erOpen(target){
+  const g = target.closest('.er-box');
+  if(g && g.dataset.kind === 'table') selectTable(g.dataset.table);
+}
+
+// 図の操作はイベント委譲で受ける（図は描き直すたびに中身が入れ替わる）
+const relationsBox = document.getElementById('relations-box');
+relationsBox.addEventListener('mouseover', e => {
+  const g = e.target.closest('.er-box');
+  const name = g ? g.dataset.table : null;
+  if(name !== erState.focused) erFocus(name);
+});
+relationsBox.addEventListener('mouseleave', () => erFocus(null));
+relationsBox.addEventListener('focusin', e => {
+  const g = e.target.closest('.er-box');
+  if(g) erFocus(g.dataset.table);
+});
+relationsBox.addEventListener('focusout', () => erFocus(null));
+relationsBox.addEventListener('click', e => erOpen(e.target));
+relationsBox.addEventListener('keydown', e => {
+  if((e.key === 'Enter' || e.key === ' ') && e.target.closest('.er-box')){
+    e.preventDefault();
+    erOpen(e.target);
+  }
+});
+relationsBox.addEventListener('change', e => {
+  if(e.target.id === 'er-all-columns'){
+    erState.allColumns = e.target.checked;
+    renderErDiagram();
+  }
+});
 
 // ── テーブル選択 ─────────────────────────────────────────────────────
 // filter を渡すと、その列・値で絞り込んだプレビューを開く（企業別ドリルダウンの「この企業の行がある表」から）
@@ -495,13 +703,12 @@ document.getElementById('drill-code').addEventListener('keypress', e => {
 
 (async () => {
   await initAuth();
-  loadTables();
-  loadRelations();
+  loadRelations(loadTables());
 })();
 
-// テーマ切替時、cssVar() で色を焼き込み済みの動的DOM（リレーション図・スキーマ・統計）を再描画する。
+// テーマ切替時、cssVar() で色を焼き込み済みの動的DOM（スキーマ・統計）を再描画する。
+// リレーション図は色を CSS クラスで当てているので描き直さない。
 window.onThemeChange = function(){
-  loadRelations();
   if(state.selectedTable){
     loadSchema(state.selectedTable);
     loadStats(state.selectedTable);

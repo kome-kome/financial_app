@@ -176,8 +176,12 @@ graph TD
 ## 3. データベース設計（ER図）
 
 > テーブルの主キー・外部キーと、テーブル間の関係を示します。列の定義と説明は `database.py` の各クラスが正本です（図の下の対応表）。
-> `||--o{` は「1対多」（1社に対して複数の財務レコードが存在する）を意味します。
-> `macro_data` は企業に紐づかない独立テーブル（マクロ環境データ）です。
+> **この図は `schema_relations.py` の出力そのもの**です（`python -m schema_relations` で作り直して貼る。`tests/test_schema_relations.py` が一致を照合する）。DB 画面（`/db`）の ER 図も同じ正本から描いています。
+> - 実線 `--` は外部キー制約、破線 `..` は制約の無い論理参照（キーで相手の行を指す）と合成（`ttm_financial_records`）です。
+> - 線の端は多重度です。`||` はちょうど1、`o|`/`|o` は0か1、`o{`/`}o` は0以上、`|{`/`}|` は1以上。たとえば `companies ||--o{ financial_records` は「1社に財務の行が0以上、財務の行1つに企業がちょうど1」です。
+> - 多重度は主キー・一意制約・NULL を許すかから導出します（`schema_relations.derive_cardinality`）。実態が制約と違うものだけ `LOGICAL_RELATIONS` で上書きし、理由を書いています。
+> - `macro_data`・`collection_logs`・`plugin_tuned_params`・`recommend_factor_premia`・`nightly_model_diagnostics`・`app_settings` は他の表を指さない独立した表です（後ろ3つの `run_id` や `key` は自分の表の中で行をまとめるだけ）。
+> - VIEW の材料は図に入れず、下の VIEW の節に書きます。
 >
 > **計算結果と生データのDB分離（重要）**:
 > - `financial_records` は **ソース（XBRL再分類＋市場スナップショット）のみ**を保持する。
@@ -195,37 +199,25 @@ erDiagram
     companies {
         int    id          PK
         string edinet_code UK
+        string sec_code
     }
 
     financial_records {
         int    id          PK
         string edinet_code FK
+        int    year
+        date   period_end
+        string doc_id
     }
 
-    regression_results {
-        string edinet_code PK
-        int    year        PK
-        string period_end  PK
+    stock_price_daily {
+        string edinet_code PK, FK
+        string trade_date  PK
     }
 
-    split_adjustment_factors {
-        string edinet_code PK
-        int    year        PK
-    }
-
-    ttm_financial_records {
-        int id PK
-    }
-
-    jquants_adj_factor_events {
-        string edinet_code PK
-        string event_date  PK
-    }
-
-    jquants_adj_factor_coverage {
-        string edinet_code    PK
-        string first_bar_date PK
-        string last_bar_date  PK
+    stock_price_weekly {
+        string edinet_code PK, FK
+        string week_start  PK
     }
 
     macro_gbdt_scores {
@@ -252,51 +244,8 @@ erDiagram
         string edinet_code PK
     }
 
-    macro_beta_meta {
-        int    id     PK
-        string run_id UK
-    }
-
-    macro_beta_loadings {
-        int id PK
-    }
-
-    recommend_factor_premia {
-        int id PK
-    }
-
-    jpx_listing_snapshots {
-        string source     PK
-        date   as_of_date PK
-        string sec_code   PK
-    }
-
-    prediction_snapshots {
-        string snapshot_date PK
-        string source        PK
-        string edinet_code   PK
-    }
-
-    trade_ledger {
-        int id PK
-    }
-
-    nightly_model_diagnostics {
-        int id PK
-    }
-
     plugin_tuned_params {
         string plugin_name PK
-    }
-
-    stock_price_daily {
-        string edinet_code PK, FK
-        string trade_date  PK
-    }
-
-    stock_price_weekly {
-        string edinet_code PK, FK
-        string week_start  PK
     }
 
     collection_logs {
@@ -311,9 +260,19 @@ erDiagram
         int id PK
     }
 
-    xbrl_raw_documents {
+    macro_beta_loadings {
+        int    id          PK
+        string run_id
+        string edinet_code
+    }
+
+    macro_beta_meta {
         int    id     PK
-        string doc_id UK
+        string run_id UK
+    }
+
+    recommend_factor_premia {
+        int id PK
     }
 
     statement_disclosure {
@@ -321,20 +280,89 @@ erDiagram
         string edinet_code FK
     }
 
-    companies         ||--o{  financial_records    : "1社 → 複数年度の財務データ"
-    companies         ||--o{  stock_price_daily    : "1社 → 直近6か月の日次終値"
-    companies         ||--o{  stock_price_weekly   : "1社 → 全履歴の週次終値"
-    companies         ||--o{  statement_disclosure : "1社 → 複数回の会社予想開示"
-    xbrl_raw_documents }o--|| financial_records   : "doc_id で紐付け（再解析用）"
-    financial_records ||--o| regression_results  : "(edinet_code,year,period_end) で1対0..1"
-    financial_records ||--o| split_adjustment_factors : "(edinet_code,year) で1対0..1（歪んだ行のみ）"
-    financial_records ||--o| ttm_financial_records : "材料3行（前期通期・前期H1・今期H1）から1行を合成"
-    companies         ||--o{ jquants_adj_factor_events : "1社 → 公式 AdjFactor のイベント（#661）"
-    companies         ||--o{ jquants_adj_factor_coverage : "1社 → 公式バーを受け取った区間（#668・追記）"
-    macro_beta_meta    ||--o{ macro_beta_loadings  : "1推論ラン(run_id) → 複数因子ローディング"
+    xbrl_raw_documents {
+        int    id          PK
+        string doc_id      UK
+        string edinet_code
+    }
+
+    regression_results {
+        string edinet_code PK
+        int    year        PK
+        date   period_end  PK
+    }
+
+    split_adjustment_factors {
+        string edinet_code PK
+        int    year        PK
+    }
+
+    jquants_adj_factor_events {
+        string edinet_code PK
+        string event_date  PK
+    }
+
+    jquants_adj_factor_coverage {
+        string edinet_code    PK
+        string first_bar_date PK
+        string last_bar_date  PK
+    }
+
+    ttm_financial_records {
+        int    id          PK
+        string edinet_code
+        int    year
+    }
+
+    nightly_model_diagnostics {
+        int id PK
+    }
+
+    prediction_snapshots {
+        string snapshot_date PK
+        string source        PK
+        string edinet_code   PK
+    }
+
+    jpx_listing_snapshots {
+        string source      PK
+        date   as_of_date  PK
+        string sec_code    PK
+        string edinet_code
+    }
+
+    trade_ledger {
+        int    id       PK
+        string sec_code
+        int    voids_id
+    }
+
+    companies ||--o{ financial_records : "1社 → 複数年度の財務データ"
+    companies ||--o{ stock_price_daily : "1社 → 直近6か月の日次終値"
+    companies ||--o{ stock_price_weekly : "1社 → 全履歴の週次終値"
+    companies ||--o{ statement_disclosure : "1社 → 複数回の会社予想開示"
+    financial_records ||..o| regression_results : "通期の行ごとの予測時価総額と乖離率"
+    financial_records ||..o| split_adjustment_factors : "通期の行ごとの分割補正係数（歪んだ行だけ）"
+    xbrl_raw_documents |o..o{ financial_records : "書類番号で XBRL の原本と対応（再解析用）"
+    financial_records }|..o{ ttm_financial_records : "材料3行（前期通期・前期H1・今期H1）から1行を合成"
+    macro_beta_meta ||..o{ macro_beta_loadings : "1推論ラン → 銘柄×因子の事後ローディング"
+    companies ||..o{ macro_beta_loadings : "1社 → 推論ランごと・因子ごとのローディング"
+    companies ||..o| macro_gbdt_scores : "1社 → M-2 の μ̂（最新のみ）"
+    companies ||..o| macro_dlm_scores : "1社 → M-3 の μ̂（最新のみ）"
+    companies ||..o| macro_ensemble_scores : "1社 → 退役した M-4 の μ̂"
+    companies ||..o| macro_enet_scores : "1社 → M-6 の μ̂（最新のみ）"
+    companies ||..o| macro_transformer_scores : "1社 → M-7 の μ̂（最新のみ）"
+    companies ||..o| sell_quantile_scores : "1社 → 売りの予測 S2（最新のみ）"
+    companies ||..o{ prediction_snapshots : "1社 → 月ごと・モデルごとの予測の写し"
+    companies ||..o{ jquants_adj_factor_events : "1社 → 公式 AdjFactor のイベント"
+    companies ||..o{ jquants_adj_factor_coverage : "1社 → 公式の日次バーを受け取った区間"
+    companies ||..o{ xbrl_raw_documents : "1社 → XBRL の原本"
+    companies |o..o{ jpx_listing_snapshots : "1社 → 東証上場一覧の月次断面（ETF 等は企業なし）"
+    companies ||..o{ trade_ledger : "証券コードで銘柄を指す（外部キーなし）"
+    trade_ledger |o..o{ trade_ledger : "取消の行 → 取り消す行（portfolio_ledger.py）"
 ```
 
-**表と `database.py` のクラスの対応**（列の定義と説明は各クラスが正本。図には主キー・外部キー・単一列の一意キーだけを載せ、複数列の一意制約は載せない）:
+**表と `database.py` のクラスの対応**（列の定義と説明は各クラスが正本。図には主キー・外部キー・単一列の一意キーと、関係に使う列（印なし）だけを載せ、複数列の一意制約は載せない）:
 
 | 表 | クラス（[database.py](../database.py)） | 役割 |
 |---|---|---|
@@ -845,15 +873,16 @@ stateDiagram-v2
     state DBViewer {
         direction TB
         [*] --> DBTables
-        DBTables    : 🗃️ テーブル一覧\n4テーブル行数・カラム数・最終更新
+        DBTables    : 🗃️ テーブル一覧\n見出しごとの26表・行数・カラム数・最終更新
         DBSchema    : 📋 スキーマ\nカラム定義・NULL率・PK/FK
         DBPreview   : 🔍 プレビュー\nページネーション・ソート・フィルタ・CSV
         DBStats     : 📊 統計サマリー\nmin/max/avg/p50/p99（数値）・distinct（文字列）
-        DBER        : 🔗 リレーション図\nFK 関係を ER 風に可視化
+        DBER        : 🔗 リレーション図\nIE 記法の ER 図（表26・VIEW 3）\n外部キー・論理参照・合成・VIEW の材料\n箱をクリックで詳細へ
         DBDrill     : 🎯 企業ドリルダウン\nedinet_code → 全テーブル横断
         DBTables    --> DBSchema  : 切替
         DBTables    --> DBPreview : 切替
         DBTables    --> DBStats   : 切替
+        DBER        --> DBPreview : 箱をクリック
     }
 
     state Company {
@@ -1190,7 +1219,7 @@ graph LR
         DB2["GET /api/db/schema/{table}\nカラム定義・NULL率・PK/FK"]
         DB3["GET /api/db/preview/{table}\n行プレビュー（ページネーション・ソート・フィルタ）"]
         DB4["GET /api/db/stats/{table}\n統計サマリー（min/max/avg/p50/p99/distinct）"]
-        DB5["GET /api/db/relations\nテーブル間FKリレーション一覧（モデルのFK定義から導出）"]
+        DB5["GET /api/db/relations\nER 図の材料（表と VIEW の列・外部キー・論理参照と合成・VIEW の材料・実 DB との照合）\n正本は schema_relations.py"]
         DB6["GET /api/db/company/{edinet_code}\n企業別ドリルダウン（edinet_code を持つ全表の行数）"]
         DB7["GET /api/db/export/{table}\nテーブルをCSVでダウンロード（フィルタ対応）"]
     end
@@ -1274,6 +1303,7 @@ graph TB
 | `model_stats.py` | バックエンド | モデル比較の統計後処理（rank-IC 差のブートストラップ検定・分位単調性の要約・多重比較の補正）。[詳細](MODULE_REFERENCE.md#model_statspy) | — |
 | `serializers.py` | バックエンド | 財務レコード（`FinancialMetric`）を bs/pl/cf/val/nc/nonfin/zscore のネスト dict へ整形する純粋関数 `record_to_dict`。画面（`static/js`）が読むキーは全て出すこと（`tests/test_serializers.py` が照合・#928） | — |
 | `database.py` | バックエンド | テーブル定義・upsert と、派生指標を都度算出する VIEW（`financial_metrics` ほか）の定義。表の一覧は §3。[詳細](MODULE_REFERENCE.md#databasepy) | PostgreSQL |
+| `schema_relations.py` | バックエンド | 表どうしの関係の正本（外部キーは ORM から導出、制約の無い論理参照と合成は `LOGICAL_RELATIONS`、多重度は制約から導出）。DB 画面の ER 図（`/api/db/relations`）と §3 の mermaid（`python -m schema_relations`）を作る。純関数で DB に接続しない | database.py |
 | `db_egress.py` | バックエンド | Egress 台帳とサーキットブレーカ（ADR-0034/0037）。全プロセスの読み出し量を記録し、プロセス予算と請求サイクル累計の2軸で止める。[詳細](MODULE_REFERENCE.md#db_egresspy) | sqlalchemy.event |
 | `weekly_price_cache.py` | バックエンド | 週次株価の run 間差分ロードキャッシュ（ADR-0036）。速さだけを担い、指紋・世代印・行数のどれかが外れたらフルロードへ倒す。[詳細](MODULE_REFERENCE.md#weekly_price_cachepy) | database（遅延 import のみ） |
 | `corporate_actions.py` | バックエンド | 企業イベント台帳（ADR-0062）。分割・併合・スピンオフの登録表と分割補正係数 F の検出器の唯一の源で、F の表と TTM へ同じものを渡す。[詳細](MODULE_REFERENCE.md#corporate_actionspy) | database.py |
