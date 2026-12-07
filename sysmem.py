@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import sys
 
-__all__ = ["rss_mb", "peak_rss_mb", "available_mb", "total_mb", "snapshot"]
+__all__ = ["rss_mb", "peak_rss_mb", "available_mb", "total_mb", "snapshot", "process_alive"]
 
 _MB = 1024.0 * 1024.0
 
@@ -129,13 +129,11 @@ def _win_global_memory() -> tuple[float, float] | None:
     return float(status.ullAvailPhys) / _MB, float(status.ullTotalPhys) / _MB
 
 
-def _win_process_tree(root_pid: int) -> list[int]:
-    """`root_pid` とその子孫の pid。取れなければ `[root_pid]`。
+def _win_process_entries() -> list[tuple[int, int, str]] | None:
+    """全プロセスの `(pid, 親 pid, 実行ファイル名)`。スナップショットが取れなければ None。
 
-    **これが無いと重い子を測り損ねる**——`venv\\Scripts\\python.exe` はランチャースタブで、
-    実体はベース Python の**孫**として動く。`Popen` が持つ pid／ハンドルはスタブのもので、
-    そこを測ると常駐 4MB・フォールト千件台という「静かに正しく見える」値が返る（実体は GB 級）。
-    同じ性質は `taskkill /F /T` がツリーごと落とす必要がある理由（#532）と同じ根。
+    `CreateToolhelp32Snapshot` は **`OpenProcess` を経ない**ので、対話セッションからでも
+    セッション0（S4U で走るバッチ）のプロセスが見える（pid で開くと拒否される・モジュール docstring）。
     """
     import ctypes
     from ctypes import wintypes
@@ -161,18 +159,37 @@ def _win_process_tree(root_pid: int) -> list[int]:
 
     snapshot_handle = kernel32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
     if not snapshot_handle or snapshot_handle == _INVALID_HANDLE_VALUE:
-        return [root_pid]
+        return None
 
-    children: dict[int, list[int]] = {}
+    entries: list[tuple[int, int, str]] = []
     try:
         entry = _PROCESSENTRY32W()
         entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
         ok = kernel32.Process32FirstW(snapshot_handle, ctypes.byref(entry))
         while ok:
-            children.setdefault(int(entry.th32ParentProcessID), []).append(int(entry.th32ProcessID))
+            entries.append((int(entry.th32ProcessID), int(entry.th32ParentProcessID),
+                            str(entry.szExeFile)))
             ok = kernel32.Process32NextW(snapshot_handle, ctypes.byref(entry))
     finally:
         kernel32.CloseHandle(snapshot_handle)
+    return entries
+
+
+def _win_process_tree(root_pid: int) -> list[int]:
+    """`root_pid` とその子孫の pid。取れなければ `[root_pid]`。
+
+    **これが無いと重い子を測り損ねる**——`venv\\Scripts\\python.exe` はランチャースタブで、
+    実体はベース Python の**孫**として動く。`Popen` が持つ pid／ハンドルはスタブのもので、
+    そこを測ると常駐 4MB・フォールト千件台という「静かに正しく見える」値が返る（実体は GB 級）。
+    同じ性質は `taskkill /F /T` がツリーごと落とす必要がある理由（#532）と同じ根。
+    """
+    entries = _win_process_entries()
+    if entries is None:
+        return [root_pid]
+
+    children: dict[int, list[int]] = {}
+    for pid, ppid, _exe in entries:
+        children.setdefault(ppid, []).append(pid)
 
     # 幅優先で子孫を集める。**訪問済みを持つ**——pid は再利用されるので、崩れたスナップショット
     # （親子が循環して見える）で無限ループしないようにする。
@@ -312,6 +329,35 @@ def process_tree(root_pid: int) -> list[int]:
         return _linux_process_tree(root_pid)
     except Exception:
         return [root_pid]
+
+
+def process_alive(pid: int, name_hint: str = "python") -> bool | None:
+    """`pid` のプロセスが今いて、実行ファイル名に `name_hint` を含むか。分からなければ None。
+
+    **名前も照らす**のは pid が再利用されるから（OS の再起動後に別の実行ファイルが同じ pid を
+    取りうる）。名前まで同じ別プロセスとは見分けられないので、**見込みの表示にだけ使い**、
+    仕事を戻す・捨てるといった書き込みの判断には使わない（`scripts/run_daytime.inflight_alive`）。
+    Windows は `_win_process_entries`（`OpenProcess` を経ない＝セッション0も見える）、
+    Linux は `/proc/<pid>/comm` を読む。`name_hint=""` は名前を照らさない。
+    """
+    import os
+
+    hint = name_hint.lower()
+    try:
+        if sys.platform == "win32":
+            entries = _win_process_entries()
+            if entries is None:
+                return None
+            return any(p == pid and hint in exe.lower() for p, _ppid, exe in entries)
+        if not os.path.isdir("/proc"):
+            return None
+        try:
+            with open(f"/proc/{int(pid)}/comm", encoding="utf-8", errors="replace") as fh:
+                return hint in fh.read().strip().lower()
+        except FileNotFoundError:
+            return False
+    except Exception:
+        return None
 
 
 def tree_rss_mb(root_pid: int) -> tuple[float | None, int]:

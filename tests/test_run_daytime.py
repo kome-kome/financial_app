@@ -59,6 +59,19 @@ def _quiet_calendar(monkeypatch):
     monkeypatch.setattr(rd, "cycle_planned", lambda *a, **k: (False, None))
 
 
+@pytest.fixture(autouse=True)
+def _no_process_table(monkeypatch):
+    """in-flight の印の生死を、既定では「見分けられない」に固定する。
+
+    `write_inflight` が書く pid は pytest 自身＝生きている。本物のプロセス一覧を引くと答えが
+    OS で変わる（Windows は python.exe、Linux の CI は comm が pytest のことがある）ので、
+    見分けを縛るテスト（`TestQueueViewTellsRunningFromVanished`）だけが上書きする。
+    """
+    import sysmem
+
+    monkeypatch.setattr(sysmem, "process_alive", lambda pid, name_hint="python": None)
+
+
 # Windows で依存の確認（`deps_smoke`）を要る仕事は、macro_beta を WSL へ移した（#1323）後は JOBS に無い。
 # 経路そのものは残っている（jax を使う仕事を Windows に足せば通る）ので、テスト専用の仕事で縛る。
 NATIVE_SMOKE_KEY = "test:native-smoke"
@@ -2524,6 +2537,122 @@ class TestPreviewSeesTheInflightReclaim:
     def test_preview_is_refused_on_the_writing_path(self, db):
         with pytest.raises(ValueError):
             rd.apply_schedule(QUIET_DAY, db=db, write=True, preview_reclaim=True)
+
+
+class TestQueueViewTellsRunningFromVanished:
+    """日中枠の最中に `--queue` を見ると、走っている仕事を「結論を出す前に消えている」と出していた
+    （2026-12-07・`measure:selection-optimism` の 290 分目）。`[today]` もその仕事を今日もう一度
+    取り出すように見せた。印を立てたプロセスがまだいれば実行中で、終われば印ごと消える。
+
+    見分けは見込み（`--queue`・`--peek`・ドライラン）だけに使い、**実走の回収は変えない**。
+    """
+
+    @pytest.fixture
+    def db(self, fake_db, monkeypatch, tmp_path):
+        monkeypatch.setattr(rd, "_session", lambda: fake_db)
+        monkeypatch.setattr(rd, "log_path", lambda *a, **k: tmp_path / "daytime.log")
+        monkeypatch.setattr(rd, "record_footprint", lambda results: None)
+        return fake_db
+
+    @staticmethod
+    def _alive(monkeypatch, answer):
+        import sysmem
+
+        seen = []
+
+        def _probe(pid, name_hint="python"):
+            seen.append(pid)
+            return answer
+
+        monkeypatch.setattr(sysmem, "process_alive", _probe)
+        return seen
+
+    def test_the_marker_records_the_process_that_set_it(self, db):
+        rd.write_inflight(["beta"], rd._STATE_RUNNING, 0, db=db)
+        assert rd.read_inflight(db=db)["pid"] == os.getpid()
+
+    @pytest.mark.parametrize("answer", [True, False, None])
+    def test_inflight_alive_passes_the_probe_through(self, answer):
+        mark = {"jobs": ["beta"], "state": rd._STATE_RUNNING, "pid": 4242}
+        assert rd.inflight_alive(mark, alive=lambda pid: answer) is answer
+
+    @pytest.mark.parametrize("mark", [
+        None,
+        {"jobs": ["beta"], "state": rd._STATE_RUNNING},                 # pid の無い古い印
+        {"jobs": ["beta"], "state": rd._STATE_RUNNING, "pid": "4242"},
+        {"jobs": ["beta"], "state": rd._STATE_RUNNING, "pid": True},
+        {"jobs": ["beta"], "state": rd._STATE_RUNNING, "pid": 0},
+        {"jobs": ["beta"], "state": rd._STATE_QUEUED, "pid": 4242},     # 戻し済みは走っていない
+    ])
+    def test_inflight_alive_does_not_guess(self, mark):
+        def _never(pid):
+            raise AssertionError("見分ける材料が無いのにプロセスを探した")
+
+        assert rd.inflight_alive(mark, alive=_never) is None
+
+    def test_a_running_job_is_shown_as_running(self, db, capsys, monkeypatch):
+        rd.write_queue(["bench:wsl-parity", "oof:split-post-period"], db=db)
+        rd.write_inflight(["measure:selection-optimism"], rd._STATE_RUNNING, 0, db=db)
+        seen = self._alive(monkeypatch, True)
+        before = dict(db.store)
+
+        assert rd.main(["--queue"]) == 0
+        out = capsys.readouterr().out
+
+        assert set(seen) == {os.getpid()}
+        assert "measure:selection-optimism を実行中" in out
+        assert "消えている" not in out, "走っている仕事を消えたと出している"
+        today = next(ln for ln in out.splitlines() if "[today]" in ln)
+        assert "実行中" in today and "selection-optimism" not in today
+        assert db.store == before, "--queue がキューかマーカーを書き換えた"
+        out.encode("cp932")
+
+    def test_a_vanished_job_is_still_reported_as_vanished(self, db, capsys, monkeypatch):
+        rd.write_queue(["interim"], db=db)
+        rd.write_inflight(["beta"], rd._STATE_RUNNING, 0, db=db)
+        self._alive(monkeypatch, False)
+
+        assert rd.main(["--queue"]) == 0
+        out = capsys.readouterr().out
+
+        assert "前回 beta が結論を出す前に消えている" in out
+        assert "キュー先頭へ戻す" in out
+        assert "beta" in next(ln for ln in out.splitlines() if "[today]" in ln)
+
+    def test_a_marker_without_a_pid_says_it_cannot_tell(self, db, capsys):
+        """デプロイ前に立った印（pid 無し）。消えたと断定せず、回収の見込みは従来どおり出す。"""
+        rd.write_queue(["interim"], db=db)
+        db.store[rd.KEY_INFLIGHT] = json.dumps(
+            {"jobs": ["beta"], "job": "beta", "state": rd._STATE_RUNNING, "requeued": 0, "at": "x"})
+
+        assert rd.main(["--queue"]) == 0
+        out = capsys.readouterr().out
+
+        assert "見分けられない" in out and "キュー先頭へ戻す" in out
+        out.encode("cp932")
+
+    def test_peek_does_not_reclaim_a_running_job(self, db, capsys, monkeypatch):
+        """走っている回は終われば印ごと消える＝次の実走は戻さない。見込みも戻さない。"""
+        rd.write_queue(["interim"], db=db)
+        rd.write_inflight(["beta"], rd._STATE_RUNNING, 0, db=db)
+        self._alive(monkeypatch, True)
+
+        assert rd.main(["--peek"]) == 0
+        got = json.loads(next(ln for ln in capsys.readouterr().out.splitlines()
+                              if ln.lstrip().startswith("{")))
+
+        assert got["keys"] == ["interim"] and got["sensitive"] is False
+
+    def test_the_real_run_still_reclaims_without_asking(self, db, monkeypatch):
+        """実走の回収は生死を見ない。pid の再利用で「生きている」と誤ると、本当に消えた仕事を失う。"""
+        rd.write_queue(["interim"], db=db)
+        rd.write_inflight(["beta"], rd._STATE_RUNNING, 0, db=db)
+        seen = self._alive(monkeypatch, True)
+
+        rd.reclaim_inflight(db=db)
+
+        assert rd.read_queue(db=db) == ["beta", "interim"]
+        assert seen == []
 
 
 class TestRunBatchCallsTheStepHook:
