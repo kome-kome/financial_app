@@ -306,6 +306,18 @@ class TestArgumentsMatchTheExistingBatches:
         there = self._argv_of(rm.steps_for("py"), key)
         assert here == there
 
+    def test_m7_argv_matches_run_monthly(self):
+        """M-7 の作り直し（#1342）。月次の予算は日中枠の実測から決めるので、同じ計算でなければ比べられない。
+
+        `run_daytime` が `run_monthly` を import する向きなので、月次側は名前と引数を写して持つ＝ここで照合する。
+        """
+        job = rd.JOBS["model:macro_transformer"]
+        here = self._argv_of(rd.steps_for("py", "model:macro_transformer"), job.name)
+        there = self._argv_of(rm.steps_for("py"), rm.M7_STEP)
+        assert here == there
+        assert job.runner == bc.RUNNER_WSL
+        assert rm.DEPS_SMOKE_WSL == rd.DEPS_SMOKE_WSL     # 依存確認のステップ名も両方のバッチでそろえる
+
     def test_gbdt_is_no_longer_in_the_monthly_batch(self):
         """M-2 の固定の候補集合の唯一の源は `JOBS["tune:macro_gbdt"]`（#1118）。月次に戻すと 2 経路が書き合う。"""
         assert "tune:macro_gbdt" not in [s.name for s in rm.steps_for("py")]

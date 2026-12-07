@@ -117,6 +117,10 @@ HEAVY_AUTOMATION: dict[str, str] = {
     # M-2 は日中枠（平日 JST 08:00 → run_daytime.ps1）の探索の周回が月 1 回回し切って反映する（#1114・#1118）。
     "macro_gbdt": "local:scripts/run_daytime.py",
     "macro_dlm": "local:scripts/run_monthly.py",
+    # M-7（比較用・ADR-0079）は月次バッチが WSL2 で作り直す（#1342）。事前登録の判定（#1316）が「比較用で据え置き」で、
+    # 置き場所は 2026-11-30 のユーザー判断で月次。日中枠の暦（`run_daytime.SCHEDULE`）は並走に敏感でない収集に限る
+    # （ADR-0056）ので置かない。日中キューの `model:macro_transformer` は手で作り直すときの経路として残る。
+    "macro_transformer": "local:scripts/run_monthly.py",
     # 自動実行しないと決めたもの（理由をここに残す＝「後で対応」を prose に書いて終わらせない）
     "macro_ensemble":
         "exempt: 基底 M-1/M-2/M-6 を内部で全部回すためコストが合算になるのに、"
@@ -126,11 +130,6 @@ HEAVY_AUTOMATION: dict[str, str] = {
         "exempt: producer を持たない（produced_output=False）。スコアが順位で"
         "リターン単位ではないため永続化する μ̂ が無い（#362）。"
         "#570 で退役（hidden=True・ADR-0044）",
-    # M-7 は日中キューの JOB（`model:macro_transformer`）を人が積んだときだけ回る。`local:` にすると画面に
-    # 「日中バッチが更新します」と出るが、暦（`run_daytime.SCHEDULE`）は無いので事実と違う（#1317）。
-    "macro_transformer":
-        "exempt: 比較用のモデル（ADR-0079）。暦は事前登録の判定（#1316）の後に決める。"
-        "それまでは日中キューの model:macro_transformer を人が積んだときだけ回る",
 }
 
 # μ̂ を前進させるバッチが、プラグインを回すバッチ（上の `HEAVY_AUTOMATION`）と違う源だけを書く（#1179）。

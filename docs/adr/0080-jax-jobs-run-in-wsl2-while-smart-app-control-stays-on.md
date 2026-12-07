@@ -122,3 +122,10 @@ WSL2 へ移す手（この ADR の決定）は当てはまらない。そこで*
 
 退けた案: SAC をオフにする（この ADR の決定どおり。2026-04 以降は戻せるが、オフの間は全部のソフトで評判の判定が外れる）／
 M-2 も WSL2 で回す（夜間の `scores` と日中枠の M-2 の計測を全部 WSL へ移す手間に対して、shap を外せば足りる）。
+
+## 追記（2026-12-07・#1342）: 月次本体にも WSL のステップが入った
+
+M-7 の保存済みの予測を毎月作り直すため（[ADR-0079](0079-transformer-sequence-model-joins-as-comparison.md) の追記）、
+月次本体 `scripts/run_monthly.py` に `deps_smoke_wsl` と `model_macro_transformer` を `runner=RUNNER_WSL` で足した。
+起動・確認の形は月次 beta・日中枠の WSL の仕事と同じ（`batch_common.wsl_argv`・`check_heavy_imports --pins`）。
+月次本体の Windows 側の `deps_smoke` は基礎の部品だけを確かめる（Windows で jax を使うステップはもう無い）。

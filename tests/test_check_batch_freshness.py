@@ -762,6 +762,29 @@ class TestMacroBetaCountsOnlyLiveRuns:
         assert database.MACRO_BETA_STATUS_QUARANTINED not in sql
 
 
+class TestMacroTransformerReadsTheLastRebuild:
+    """M-7 の保存済み μ̂ は回すたびに全置換（#1342）。前進は `created_at` の最大で測る。
+
+    `snapshot_date` は株価の日付で、回した日ではない——株価の日付は月をまたいで同じことがあり、
+    固着と区別できない。
+    """
+
+    def test_the_query_reads_the_latest_created_at(self):
+        db = TestMacroBetaCountsOnlyLiveRuns._CaptureDB()
+        bf._macro_transformer_at(db)
+        sql = " ".join(db.sql)
+        assert "max(macro_transformer_scores.created_at)" in sql
+        assert "snapshot_date" not in sql
+
+    def test_the_monthly_batch_is_the_promised_writer(self):
+        """約束の周期と窓は月次バッチのもの（`cadence + 窓` から導出・実測から逆算しない・ADR-0042）。"""
+        from scripts import run_monthly
+
+        p = _by_label("時系列 Transformer の保存済みの予測")
+        assert p.cadence_h == 31 * 24.0 and p.window_min == run_monthly.WINDOW_MIN
+        assert "macro_transformer" in run_monthly.heavy_models()
+
+
 class TestEveryHeavyProducerIsCovered:
     """増やしたら登録表へ1行。忘れても失敗として現れないので CI が実体と照合する。"""
 

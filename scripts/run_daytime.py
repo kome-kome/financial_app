@@ -1150,8 +1150,9 @@ JOBS: dict[str, Job] = {
     ),
 
     # ── M-7 時系列 Transformer（比較用・#1317・ADR-0079）──────────────────────────
-    # **積むのは人**。暦は無い（`HEAVY_AUTOMATION` は exempt）。事前登録の計測（#1316）より前に積まない
-    # ＝実データで M-7 を一度回すと、事前登録を凍結し直せなくなる（docs/prereg/m7-transformer.md §6）。
+    # **定期の作り直しは月次バッチ**（`run_monthly.M7_STEP`・毎月1日・WSL2・#1342）。ここは人が手で作り直すときに
+    # 積む経路で、暦（`SCHEDULE`）には置かない（並走に敏感な仕事は暦に置かない・ADR-0056）。月次の予算は
+    # 下の `measured_min` との余裕を `tests/test_run_monthly.py` が照合し、引数の一致は `tests/test_run_daytime.py` が縛る。
     "model:macro_transformer": Job(
         name="model_macro_transformer",
         argv=("{python}", "-m", "scripts.refresh_producer", "--model", "macro_transformer"),
