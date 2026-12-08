@@ -197,7 +197,8 @@ class TestWslJobs:
     """
 
     M7 = ("measure:m7-transformer", "model:macro_transformer")
-    # macro_beta（ユーザー判断 2026-11-30・#1323）。Windows との数値の差は `bench:wsl-parity` で測る。
+    # macro_beta（ユーザー判断 2026-11-30・#1323）。Windows との数値の差は `bench:wsl-parity` で測り、WSL2 を続けると
+    # 決めた（ユーザー判断 2026-12-08・ADR-0080 の追記）。
     BETA = ("beta", "bench:rhat-scale", "bench:wsl-parity")
 
     @pytest.mark.parametrize("key", M7 + BETA)

@@ -202,7 +202,8 @@ class Job:
     # jaxlib を止められても回る。WSL の仕事の `argv` は `{python}` で始め、他に `{python}` を置かない（`steps_for_many`
     # が先頭を Linux 側の python へ差し替える）。Windows と Linux では数値の結果がわずかに変わりうるので、過去の
     # 結果と比べる仕事は本来は差を測ってから移す。macro_beta（`beta`・`bench:rhat-scale`）は Windows で jax が
-    # 戻らず測れないまま、ユーザー判断で 2026-12 から移した（#1323）——差は合成パネルの `bench:wsl-parity` で測る。
+    # 戻らず測れないまま、ユーザー判断で 2026-12 から移した（#1323）。差は後から合成パネルの `bench:wsl-parity` で
+    # 測り、6 セル中 1 セルがゲートを越えたが WSL2 を続けると決めた（ユーザー判断 2026-12-08・ADR-0080 の追記）。
     runner: str = bc.RUNNER_NATIVE
 
 
@@ -241,8 +242,8 @@ JOBS: dict[str, Job] = {
         parallel_sensitive=True,  # 発散 0 → 344 の実測そのもの
         needs_deps_smoke=True,
         # 月次（run_monthly_beta）と同じく WSL2 で回す（ユーザー判断 2026-11-30・#1323・ADR-0080）。Windows では
-        # jaxlib が SAC に止められ続けた（2026-11-23〜）。12 月から比較の土台が変わる。Windows との数値の差は
-        # 合成パネルの `bench:wsl-parity` で測る（判定の条件は ADR-0080 の 2026-12-02 の追記）。
+        # jaxlib が SAC に止められ続けた（2026-11-23〜）。12 月から比較の土台が変わる（12 月が新しい基準）。Windows との
+        # 数値の差は合成パネルの `bench:wsl-parity` で測った（ADR-0080 の 2026-12-08 の追記）。
         runner=bc.RUNNER_WSL,
     ),
     "tune:macro_gbdt": Job(
@@ -1104,9 +1105,10 @@ JOBS: dict[str, Job] = {
             "表は `python -m scripts.bench_macro_beta_report --view scale --inputs <JSONL>` を Windows の "
             "`.logs/bench_664_scale.jsonl` と WSL2 の `.logs/bench_1323_wsl.jsonl` で1枚ずつ出す"
             "（**1回の --inputs に両方を渡さない**＝表は OS を区別せず混ぜる）。",
-        # Windows の同じ 6 セルの実測の合計（`.logs/daytime_20260921.log` の `# cell … done` = 5.7+6.3+5.5+13.0+11.8+11.7）
-        # から置いた見積り。WSL の初回の END で差し替える。
-        measured_min=54.0,
+        # 2026-12-08 の WSL2 の END（71.8分）。1 セル目（250 銘柄・seed 0）は利用者の PC の操作と重なって 606.9 秒
+        # （同じ歩数の他の 250 銘柄 2 セルは 391〜404 秒）＝約 3.5 分ぶん長い。Windows の同じ 6 セルは 54.0 分
+        # （`.logs/daytime_20260921.log`）。済んだセルは `--resume` が飛ばすので、回し直すなら `--out` を変える。
+        measured_min=71.8,
         parallel_sensitive=True,   # MCMC そのもの。並走で発散が 0 → 344 回に増えた実測がある（#618）
         needs_deps_smoke=True,
         runner=bc.RUNNER_WSL,
