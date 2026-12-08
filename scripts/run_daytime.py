@@ -222,6 +222,23 @@ RHAT_GRID_ARGV: tuple[str, ...] = (
     "--resume", "--view", "scale",
 )
 
+
+def grid_argv(overrides: dict[str, tuple[str, ...]]) -> tuple[str, ...]:
+    """`RHAT_GRID_ARGV` の**値だけ**を差し替えた argv（#1355・#1389）。
+
+    格子の旗は複数値を取れ、後ろに同じ旗を足すと argparse は後勝ちで読む——動くが、argv に同じ旗が
+    2 回並び、どちらが効いたかを読む人が取り違える。差し替えにしておけば、変えた旗以外が
+    `RHAT_GRID_ARGV` と同じことをテストが値で縛れる。**無い旗を渡したら ValueError**（黙って足さない）。
+    """
+    argv = list(RHAT_GRID_ARGV)
+    for flag, values in overrides.items():
+        if flag not in argv:
+            raise ValueError("RHAT_GRID_ARGV に無い旗は差し替えられない: " + flag)
+        at = argv.index(flag)
+        end = next((i for i in range(at + 1, len(argv)) if argv[i].startswith("--")), len(argv))
+        argv[at + 1:end] = list(values)
+    return tuple(argv)
+
 # 下の「**積むのは人**」は「暦（SCHEDULE）が自動では積まない」の意味。計画の承認を得た
 # `/next-issue` のセッションが `--enqueue` してよい（前提が整うまで積まない・積む前に `--queue` を見る。
 # docs/FUTURE_TASKS.md「人の作業が要る Issue の扱い」）。
@@ -1111,6 +1128,58 @@ JOBS: dict[str, Job] = {
         # （`.logs/daytime_20260921.log`）。済んだセルは `--resume` が飛ばすので、回し直すなら `--out` を変える。
         measured_min=71.8,
         parallel_sensitive=True,   # MCMC そのもの。並走で発散が 0 → 344 回に増えた実測がある（#618）
+        needs_deps_smoke=True,
+        runner=bc.RUNNER_WSL,
+    ),
+
+    # ── 同じ seed で同じ値が出るか（#1389・親 #1388）──────────────────────────────
+    # `bench:wsl-parity` の 1 セル目（250 銘柄・seed 0）は利用者の PC の操作と重なった。PC の操作が MCMC の結果
+    # そのものを変えるか（#618 の仮説）を、同じ設定・同じ seed を静かな枠で回し直して確かめる。seed 1 は
+    # 操作の後に走ったセルで、対照（操作と重ならなかったのに値が変わるなら、原因は PC の操作ではない）。
+    # **出力先は分ける**（照合キーが `bench:wsl-parity` と同じ＝同じファイルだと 1 セルも回らず成功で終わる）。
+    "bench:determinism": Job(
+        name="bench_determinism",
+        argv=grid_argv({"--seed": ("0", "1")}) + ("--n-stock", "250",
+                                                  "--out", ".logs/bench_determinism_wsl.jsonl"),
+        why="同じ設定・同じ seed の合成パネルを静かな枠で回し直し、`.logs/bench_1323_wsl.jsonl` の同じ 2 セルと"
+            "値が一致するかを見る（#1389・#1388。PC の操作が MCMC の結果を変えるか）。",
+        # 見積り。2026-12-08 の 250 銘柄の 2 セル（seed 1・2・操作と重ならなかった回）の 6.8・7.0 分。初回の END で差し替える。
+        measured_min=14.0,
+        parallel_sensitive=True,   # 並走の有無そのものを確かめる仕事
+        needs_deps_smoke=True,
+        runner=bc.RUNNER_WSL,
+    ),
+
+    # ── mu_universe の混ざり（#1355・ADR-0002 の #1355 節）──────────────────────────
+    # 収束ゲートで閾値に最も近いのは `alpha` ではなく `mu_universe`（12 個）。#609 の 3 案は `alpha` 向けで効かない
+    # ので、計算の量を増やす 2 案を `bench:wsl-parity` と同じ 6 セルで測る。**変えるのは 1 つの旗だけ**（どちらが
+    # 効いたかを分けるため）。比べる元は `.logs/bench_1323_wsl.jsonl`（回し直さない）。判定の規則は測る前に
+    # ADR-0002 の #1355 節へ固定した。本番の `beta` と月次の引数は、規則を通った案が週末の本番規模の試し実行
+    # も通るまで変えない。
+    "bench:mix-chains4": Job(
+        name="bench_mix_chains4",
+        argv=grid_argv({"--chains": ("4",)}) + ("--n-stock", "250", "500",
+                                                "--out", ".logs/bench_1355_chains4.jsonl"),
+        why="鎖を 2 本から 4 本にすると `mu_universe` の r_hat の p99 が下がるかを、合成パネルの 6 セルで測る（#1355）。"
+            "表は `python -m scripts.bench_macro_beta_report --view scale --inputs .logs/bench_1355_chains4.jsonl`。",
+        # 見積り（実測なし）。比べる元の 6 セルは 71.8 分。鎖は計算デバイスに 1 本ずつ載り並列に走るが、6 コアを
+        # 4 本で分けるので遅くなる——上限側の 2 倍で置く。初回の END で差し替える。
+        measured_min=144.0,
+        parallel_sensitive=True,
+        needs_deps_smoke=True,
+        runner=bc.RUNNER_WSL,
+    ),
+    "bench:mix-draws1600": Job(
+        name="bench_mix_draws1600",
+        argv=grid_argv({"--draws": ("1600",)}) + ("--n-stock", "250", "500",
+                                                  "--out", ".logs/bench_1355_draws1600.jsonl"),
+        why="抽出を 800 回から 1,600 回にすると `mu_universe` の r_hat の p99 が下がるかを、合成パネルの 6 セルで測る"
+            "（#1355）。表は `python -m scripts.bench_macro_beta_report --view scale "
+            "--inputs .logs/bench_1355_draws1600.jsonl`。",
+        # 見積り（実測なし）。比べる元の 6 セルは 71.8 分で、抽出の部分が 2 倍になる——上限側の 2 倍で置く。
+        # 初回の END で差し替える。
+        measured_min=144.0,
+        parallel_sensitive=True,
         needs_deps_smoke=True,
         runner=bc.RUNNER_WSL,
     ),

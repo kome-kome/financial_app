@@ -199,7 +199,9 @@ class TestWslJobs:
     M7 = ("measure:m7-transformer", "model:macro_transformer")
     # macro_beta（ユーザー判断 2026-11-30・#1323）。Windows との数値の差は `bench:wsl-parity` で測り、WSL2 を続けると
     # 決めた（ユーザー判断 2026-12-08・ADR-0080 の追記）。
-    BETA = ("beta", "bench:rhat-scale", "bench:wsl-parity")
+    # 回し直しと混ざりの計測（#1389・#1355）も同じ合成パネルの格子＝同じ依存。
+    BETA = ("beta", "bench:rhat-scale", "bench:wsl-parity",
+            "bench:determinism", "bench:mix-chains4", "bench:mix-draws1600")
 
     @pytest.mark.parametrize("key", M7 + BETA)
     def test_jax_jobs_run_in_wsl(self, key):
@@ -411,6 +413,63 @@ class TestRhatScaleSamplesLikeProduction:
         _, here, _ = self._cells_and_out("bench:wsl-parity")
         _, there, _ = self._cells_and_out("bench:rhat-scale")
         assert len(here) == len(there) == 1 and here != there
+
+    # ── 回し直し（#1389）と混ざりの計測（#1355）────────────────────────────────
+    # (仕事, 比べる元から差し替えてよい旗と値)。ここに無い旗が 1 つでも違えば、比べる元と別物を測ることになる。
+    VARIANTS = (("bench:determinism", {}),
+                ("bench:mix-chains4", {"--chains": ("4",)}),
+                ("bench:mix-draws1600", {"--draws": ("1600",)}))
+
+    @staticmethod
+    def _flag_map(flags):
+        """argv を {旗: 値の tuple} へ。最初の旗より前（`{python} -m scripts.grid_macro_beta`）は `None` に入れる。"""
+        out, key = {None: ()}, None
+        for token in flags:
+            if token.startswith("--"):
+                key = token
+                out[key] = ()
+            else:
+                out[key] = out[key] + (token,)
+        return out
+
+    @pytest.mark.parametrize("key,changed", VARIANTS)
+    def test_variant_changes_only_its_own_flag(self, key, changed):
+        """比べる元（`bench:wsl-parity`）と違うのは、差し替えると決めた旗だけ（#1355 は 1 案 1 旗）。"""
+        _, _, flags = self._cells_and_out(key)
+        _, _, base = self._cells_and_out("bench:wsl-parity")
+        here, there = self._flag_map(flags), self._flag_map(base)
+        assert set(here) == set(there)
+        diff = {f: here[f] for f in here if here[f] != there[f]}
+        assert diff == changed
+
+    def test_determinism_reruns_the_two_cells_around_the_pc_use(self):
+        """#1389: PC の操作と重なった 250 銘柄・seed 0 と、重ならなかった seed 1 だけを回す。"""
+        here, _, _ = self._cells_and_out("bench:determinism")
+        parity, _, _ = self._cells_and_out("bench:wsl-parity")
+        assert here == {("250", "0"), ("250", "1")}
+        assert here < parity
+
+    @pytest.mark.parametrize("key", ("bench:mix-chains4", "bench:mix-draws1600"))
+    def test_mixing_arms_cover_every_baseline_cell(self, key):
+        """#1355 の判定は比べる元の 6 セル全部と並べる（中央値と最大値）。セルが欠けると規則を当てられない。"""
+        here, _, _ = self._cells_and_out(key)
+        parity, _, _ = self._cells_and_out("bench:wsl-parity")
+        assert here == parity
+
+    def test_every_grid_job_writes_to_its_own_file(self):
+        """照合キーが同じ仕事どうしで出力先を共有すると、後の仕事が 1 セルも回らず成功で終わる。"""
+        keys = self.GRIDS + tuple(k for k, _ in self.VARIANTS)
+        outs = [self._cells_and_out(k)[1] for k in keys]
+        assert all(len(o) == 1 for o in outs)
+        assert len(set(outs)) == len(outs)
+
+    def test_grid_argv_without_overrides_is_the_shared_argv(self):
+        assert rd.grid_argv({}) == rd.RHAT_GRID_ARGV
+
+    def test_grid_argv_refuses_a_flag_it_does_not_have(self):
+        """無い旗を黙って足すと、比べる元と違う条件を「差し替え」として測ってしまう。"""
+        with pytest.raises(ValueError):
+            rd.grid_argv({"--no-such-flag": ("1",)})
 
 
 class TestJobsBuildTheirOwnInputs:
@@ -1084,7 +1143,8 @@ class TestParallelSensitivity:
                                      "measure:oof-replay-portfolio", "measure:oof-replay-ties",
                                      "measure:label-audit", "measure:selection-optimism",
                                      "measure:delisting-redesign", "measure:live-oos", "bench:rhat-scale",
-                                     "bench:wsl-parity"])
+                                     "bench:wsl-parity", "bench:determinism", "bench:mix-chains4",
+                                     "bench:mix-draws1600"])
     def test_computations_are_sensitive(self, key):
         """MCMC も探索も昇格ゲートも、数値の揺れが**採否や重みそのもの**を変える。"""
         assert rd.JOBS[key].parallel_sensitive is True
