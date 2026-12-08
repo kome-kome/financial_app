@@ -1175,15 +1175,15 @@ function _renderBtHistogram(rows) {
     const col = b.lo >= 0 ? cssVar('--val-up') : b.hi <= 0 ? cssVar('--val-down') : cssVar('--val-neutral');
     return [
       `<rect x="${x}" y="${y}" width="${bW - 4}" height="${bH}" fill="${col}" opacity="0.85" rx="2"/>`,
-      b.n > 0 ? `<text x="${x+(bW-4)/2}" y="${y-4}" text-anchor="middle" fill="${cssVar('--text')}" font-size="10">${b.n}</text>` : '',
-      `<text x="${x+(bW-4)/2}" y="${PT+cH+16}" text-anchor="middle" fill="${cssVar('--text-muted')}" font-size="9" transform="rotate(-20 ${x+(bW-4)/2} ${PT+cH+16})">${b.label}</text>`,
+      b.n > 0 ? `<text x="${x+(bW-4)/2}" y="${y-4}" text-anchor="middle" fill="${cssVar('--text')}" font-size="11">${b.n}</text>` : '',
+      `<text x="${x+(bW-4)/2}" y="${PT+cH+16}" text-anchor="middle" fill="${cssVar('--text-muted')}" font-size="11" transform="rotate(-20 ${x+(bW-4)/2} ${PT+cH+16})">${b.label}</text>`,
     ].join('');
   }).join('');
 
   const yLines = [0, Math.ceil(maxN/2), maxN].map(v => {
     const y = PT + cH - Math.round((v/maxN)*cH);
     return `<line x1="${PL}" y1="${y}" x2="${PL+cW}" y2="${y}" stroke="${cssVar('--border-subtle')}" stroke-width="1"/>
-            <text x="${PL-4}" y="${y+3}" text-anchor="end" fill="${cssVar('--text-muted')}" font-size="9">${v}</text>`;
+            <text x="${PL-4}" y="${y+3}" text-anchor="end" fill="${cssVar('--text-muted')}" font-size="11">${v}</text>`;
   }).join('');
 
   el.innerHTML = `

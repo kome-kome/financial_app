@@ -34,6 +34,11 @@ TOOLTIP_CLASSES = ("gloss", "term")
 _ROOT_RE = re.compile(r'(:root(?:\[data-theme="light"\])?)\{(.*?)\}', re.S)
 _TOKEN_RE = re.compile(r"(--[a-z0-9-]+):\s*(#[0-9a-fA-F]{6})\s*;")
 _FONT_RE = re.compile(r"font-size:\s*(\d+(?:\.\d+)?)px")
+# CSS の `font-size:Npx` 以外で文字の大きさを決める書き方（#1387）。SVG の属性（単位なし＝ユーザー単位）と
+# `font:` の短縮形。CSS の形だけを見ていた間、分析画面のヒストグラムの `font-size="9"` が素通りした。
+_FONT_ATTR_RE = re.compile(r"""font-size\s*=\s*["']?(\d+(?:\.\d+)?)(?:px)?\b""")
+_FONT_SHORTHAND_RE = re.compile(r"""\bfont\s*:\s*[^;{}"'`]*?(\d+(?:\.\d+)?)px""")
+_FONT_RES = (_FONT_RE, _FONT_ATTR_RE, _FONT_SHORTHAND_RE)
 _OUTLINE_OFF_RE = re.compile(r"outline\s*:\s*(?:none|0)\b")
 _FOCUS_VISIBLE_RE = re.compile(r":focus-visible\{outline:\s*2px solid var\(--accent-text\)")
 _SCRIPT_RE = re.compile(r'<script src="/static/js/([\w-]+\.js)')
@@ -140,10 +145,25 @@ def test_no_text_below_minimum_size():
         f"{_name(p)}:{text.count(chr(10), 0, m.start()) + 1} {m.group(0)}"
         for p in TEMPLATES + STATIC_JS
         for text in [_read(p)]
-        for m in _FONT_RE.finditer(text)
+        for regex in _FONT_RES
+        for m in regex.finditer(text)
         if float(m.group(1)) < MIN_FONT_PX
     ]
     assert not small, "\n".join(small)
+
+
+def test_font_size_detectors_catch_every_form():
+    """測定器の較正（#1387）: 拾うべき形を必ず拾い、別の旗を大きさと取り違えない。"""
+    def sizes(text):
+        return sorted(float(m.group(1)) for regex in _FONT_RES for m in regex.finditer(text))
+
+    assert sizes('<text x="1" font-size="9">') == [9.0]
+    assert sizes("<text font-size='10px'>") == [10.0]
+    assert sizes(".n{font:600 9px 'Segoe UI'}") == [9.0]
+    assert sizes(".n{font:11px/1.4 sans-serif}") == [11.0]
+    assert sizes(".n{font-size:12px;font-family:x}") == [12.0]
+    assert sizes("Chart.defaults.font.family = 'Segoe UI'") == []
+    assert sizes("ticks: { font: { size: 12 } }") == []
 
 
 def _tooltip_tag_re(cls):
@@ -244,6 +264,43 @@ def test_js_inline_hex_detector_catches_the_old_form():
     assert _JS_INLINE_HEX_RE.search('<div style="font-size:15px;font-weight:700;color:#c084fc">')
     assert _JS_INLINE_HEX_RE.search("background:#c084fc;border-radius:0 3px 3px 0")
     assert not _JS_INLINE_HEX_RE.search("color:var(--accent-text)")
+
+
+# `${…cssVar(…)…}` でテンプレート文字列へ埋め込んだ色（#1387）。描いた瞬間の値が HTML に焼き付くので、
+# テーマを切り替えても塗り直されない（2026-12 時点で収集画面は `onThemeChange` を持たず、分析画面の
+# `onThemeChange` はグラフの既定色とモデルの状態だけを塗り直す）。inline style なら `var(--…)` で書けば
+# テーマに追随する。既存は件数で固定し、**増やさない・減らしたら表の数を下げる**（一度減った数へ戻さない）。
+_JS_BAKED_TOKEN_RE = re.compile(r"\$\{[^{}]*?\bcssVar(?:Alpha)?\(")
+BAKED_TOKEN_EMBEDS = {"analysis.js": 54, "collection.js": 56, "dashboard.js": 3, "db.js": 4}
+
+
+def test_js_does_not_add_baked_token_embeds():
+    over, under = [], []
+    for p in STATIC_JS:
+        n = len(_JS_BAKED_TOKEN_RE.findall(_read(p)))
+        allowed = BAKED_TOKEN_EMBEDS.get(_name(p), 0)
+        if n > allowed:
+            over.append(f"{_name(p)}: {n} 件（表は {allowed}）")
+        elif n < allowed:
+            under.append(f"{_name(p)}: {n} 件（表は {allowed}）")
+    assert not over, ("テンプレート文字列へ ${cssVar(…)} で色を焼き込まない。inline style は var(--…) で書く"
+                      "（DESIGN.md・#1387）:\n" + "\n".join(over))
+    assert not under, ("焼き込みが減った。BAKED_TOKEN_EMBEDS の数を今の件数へ下げる（増やす方向へ戻さないため）:\n"
+                       + "\n".join(under))
+
+
+def test_baked_token_table_names_existing_files():
+    """消えたファイルの行が表に残ると、同じ名前で作り直したときに古い枠が黙って効く。"""
+    assert set(BAKED_TOKEN_EMBEDS) <= {_name(p) for p in STATIC_JS}
+
+
+def test_baked_token_detector_catches_the_embedding_forms():
+    # 測定器の較正: 直接・三項演算子の中・半透明の3つの形を拾い、var(--…) と描画前の解決（グラフの既定色）は拾わない
+    assert _JS_BAKED_TOKEN_RE.search("""<text fill="${cssVar('--text')}">""")
+    assert _JS_BAKED_TOKEN_RE.search("color:${ok ? cssVar('--val-up') : cssVar('--val-down')}")
+    assert _JS_BAKED_TOKEN_RE.search("background:${cssVarAlpha('--accent', .2)}")
+    assert not _JS_BAKED_TOKEN_RE.search("color:var(--text-muted)")
+    assert not _JS_BAKED_TOKEN_RE.search("Chart.defaults.color = cssVar('--text-secondary');")
 
 
 def test_js_has_no_hex_color_values():
