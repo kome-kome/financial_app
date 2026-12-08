@@ -184,12 +184,12 @@ async function preflight() {
     refreshGapAvailability();   // 即時: gap-ready 表示を反映
     _updatePriceFreshnessBar(d); // 株価 as-of バー（Issue #416）
     fetchModelStatus();          // 非同期: 鮮度バーの詳細を更新
-    document.getElementById('status-fin-dot').style.background  = finOk ? cssVar('--status-good') : cssVar('--status-bad');
+    document.getElementById('status-fin-dot').style.background  = finOk ? 'var(--status-good)' : 'var(--status-bad)';
     document.getElementById('status-fin-text').textContent       = `${d.companies.toLocaleString()}社 / ${d.records.toLocaleString()}件`;
-    document.getElementById('status-fin-text').style.color       = finOk ? cssVar('--status-good') : cssVar('--status-bad');
-    document.getElementById('status-price-dot').style.background = prOk  ? cssVar('--status-good') : cssVar('--status-bad');
+    document.getElementById('status-fin-text').style.color       = finOk ? 'var(--status-good)' : 'var(--status-bad)';
+    document.getElementById('status-price-dot').style.background = prOk  ? 'var(--status-good)' : 'var(--status-bad)';
     document.getElementById('status-price-text').textContent     = `${(d.stock_price_records ?? 0).toLocaleString()}件`;
-    document.getElementById('status-price-text').style.color     = prOk  ? cssVar('--status-good') : cssVar('--status-bad');
+    document.getElementById('status-price-text').style.color     = prOk  ? 'var(--status-good)' : 'var(--status-bad)';
     [['btn-gap-analysis', !finOk], ['btn-recommend', !finOk],
      ['btn-backtest', !prOk],
      ['btn-bt-multi', !prOk], ['btn-mrr', !finOk || !prOk]].forEach(([id, disabled]) => {
@@ -202,9 +202,9 @@ async function preflight() {
         : '';
     });
   } catch(e) {
-    document.getElementById('status-fin-dot').style.background = cssVar('--status-bad');
+    document.getElementById('status-fin-dot').style.background = 'var(--status-bad)';
     document.getElementById('status-fin-text').textContent     = 'API に接続できません';
-    document.getElementById('status-fin-text').style.color     = cssVar('--status-bad');
+    document.getElementById('status-fin-text').style.color     = 'var(--status-bad)';
   }
 }
 
@@ -252,7 +252,7 @@ function renderGap(rows) {
     const gap = r.gap_ratio ?? 0;
     const gapCls = gap > 0 ? 'gap-positive' : 'gap-negative';
     const tr = r.expected_total_return_pct ?? 0;
-    const trColor = tr > 0 ? cssVar('--val-up') : cssVar('--val-down');
+    const trColor = tr > 0 ? 'var(--val-up)' : 'var(--val-down)';
     return `<tr>
       <td><span class="tag tag-blue">${esc(r.sec_code||r.edinet_code)}</span></td>
       <td>${r.edinet_code ? `<a href="/company/${esc(r.edinet_code)}" class="co-link" target="_blank" rel="noopener" style="font-weight:500">${esc(r.company_name)}</a>` : esc(r.company_name)}</td>
@@ -262,7 +262,7 @@ function renderGap(rows) {
       <td style="text-align:right;font-family:monospace">${fmt0((r.predicted_market_cap||0)/100)}</td>
       <td class="${gapCls}" style="text-align:right;font-family:monospace">${gap>0?'+':''}${gap}%</td>
       <td style="text-align:right;font-family:monospace;font-weight:600;color:${trColor}">${tr>0?'+':''}${tr}%</td>
-      <td style="text-align:right;font-family:monospace;color:${cssVar('--status-warn')}">${Number(r.div_yield_pct??0)}%</td>
+      <td style="text-align:right;font-family:monospace;color:var(--status-warn)">${Number(r.div_yield_pct??0)}%</td>
       <td style="text-align:right;font-family:monospace;color:var(--text-muted)">${r.implied_per!=null?Number(r.implied_per):'-'}</td>
       <td style="text-align:right;font-family:monospace;color:var(--text-secondary)">${Number(r.expected_gap_6m)}%</td>
       <td style="text-align:right;font-family:monospace;color:var(--text-secondary)">${Number(r.expected_gap_12m)}%</td>
@@ -458,15 +458,15 @@ async function runRecommend() {
     const tbody = document.getElementById('rec-tbody');
     tbody.innerHTML = '';
     for (const r of d.results) {
-      const rankColor = r.rank === 1 ? cssVar('--status-warn') : r.rank <= 3 ? cssVar('--status-warn-text') : cssVar('--text');
-      const scoreColor = r.score > 2 ? cssVar('--val-up') : r.score > 0 ? cssVar('--accent-text') : cssVar('--text-secondary');
+      const rankColor = r.rank === 1 ? 'var(--status-warn)' : r.rank <= 3 ? 'var(--status-warn-text)' : 'var(--text)';
+      const scoreColor = r.score > 2 ? 'var(--val-up)' : r.score > 0 ? 'var(--accent-text)' : 'var(--text-secondary)';
       const fmtPct = (v, good='positive') => v == null ? '-'
         : `<span class="gap-${v >= 0 ? good : (good==='positive'?'negative':'positive')}">${v >= 0 ? '+' : ''}${v.toFixed(1)}%</span>`;
       const fmtCap = v => v == null ? '-' : Math.round(v / 100).toLocaleString() + '億円';
       tbody.innerHTML += `
         <tr>
           <td style="font-weight:700;color:${rankColor};font-size:15px">${Number(r.rank)}</td>
-          <td style="color:${cssVar('--status-info')};font-weight:600">${esc(r.sec_code || '-')}</td>
+          <td style="color:var(--status-info);font-weight:600">${esc(r.sec_code || '-')}</td>
           <td>${r.edinet_code ? `<a href="/company/${esc(r.edinet_code)}" class="co-link" target="_blank" rel="noopener" style="font-weight:600">${esc(r.company_name)}</a>` : esc(r.company_name)}${indexEventBadge(r.index_event)}</td>
           <td style="color:var(--text-secondary);font-size:11px">${esc(r.industry || '-')}</td>
           <td style="font-weight:700;color:${scoreColor}">${r.score.toFixed(2)}</td>
@@ -475,7 +475,7 @@ async function runRecommend() {
           <td>${fmtPct(r.rev_growth)}</td>
           <td>${fmtPct(r.gap_ratio)}</td>
           <td style="color:var(--text-secondary);font-size:12px">${fmtCap(r.market_cap)}</td>
-          <td style="font-size:11px;color:${staleFrom && r.price_asof && r.price_asof < staleFrom ? cssVar('--status-bad') : cssVar('--text-muted')}">${esc(r.price_asof || '-')}</td>
+          <td style="font-size:11px;color:${staleFrom && r.price_asof && r.price_asof < staleFrom ? 'var(--status-bad)' : 'var(--text-muted)'}">${esc(r.price_asof || '-')}</td>
         </tr>`;
     }
     document.getElementById('rec-result-card').style.display = 'block';
@@ -647,7 +647,7 @@ function renderPortfolio(s) {
 
   const muted = 'color:var(--text-muted)';
   document.getElementById('pf-tbody').innerHTML = (s.holdings || []).map(h => `<tr>
-      <td style="color:${cssVar('--status-info')};font-weight:600">${esc(h.sec_code)}</td>
+      <td style="color:var(--status-info);font-weight:600">${esc(h.sec_code)}</td>
       <td>${esc(h.name || '（企業の表に無い銘柄）')}</td>
       <td style="text-align:right">${_pfNum(h.quantity, 4)}</td>
       <td style="text-align:right">${_pfNum(h.avg_cost)}</td>
@@ -772,7 +772,7 @@ const SELL_ACCOUNT_SHORT = {
 const _sellAccounts = r => (r.accounts || []).map(a =>
   `${SELL_ACCOUNT_SHORT[a.account] || a.account} ${Number(a.quantity).toLocaleString()}`).join(' / ');
 
-// トークン名だけを保持し、実色は使用時に cssVar() で解決する（テーマ切替に追従させるため）。
+// トークン名だけを保持し、使用時に var(--…) にする（テーマを切り替えるとブラウザが塗り替える・#1394）。
 const SELL_ACTION_STYLE = {
   'SELL':    ['--val-down', '売却'],
   'HOLD':    ['--text-muted', '保有継続'],
@@ -836,21 +836,21 @@ function renderSellRanking(d) {
   const tbody = document.getElementById('sell-tbody');
   tbody.innerHTML = sellResults.map(r => {
     const [aColorTok, aLabel] = SELL_ACTION_STYLE[r.action] || ['--text-muted', r.action];
-    const aColor = cssVar(aColorTok);
-    const tColor = cssVar(SELL_TREND_STYLE[r.trend] || '--text-muted');
+    const aColor = `var(${aColorTok})`;
+    const tColor = `var(${SELL_TREND_STYLE[r.trend] || '--text-muted'})`;
     // 損益: 取得単価が無ければ '-'
     const pnl = r.pnl_pct == null ? '<span style="color:var(--text-muted)">-</span>'
       : `<span class="${r.pnl_pct >= 0 ? 'gap-positive' : 'gap-negative'}">${r.pnl_pct >= 0 ? '+' : ''}${Number(r.pnl_pct).toFixed(1)}%</span>`;
-    const pColor = cssVar(SELL_POLICY_STYLE[r.policy_kind] || '--text-muted');
+    const pColor = `var(${SELL_POLICY_STYLE[r.policy_kind] || '--text-muted'})`;
     const policy = r.policy_kind === 'sell'
-      ? `<span class="tag" style="background:${pColor}22;color:${pColor};font-weight:700;white-space:nowrap">${esc(r.policy_action)}</span>`
+      ? `<span class="tag" style="background:color-mix(in srgb, ${pColor} 13%, transparent);color:${pColor};font-weight:700;white-space:nowrap">${esc(r.policy_action)}</span>`
       : `<span style="color:${pColor};white-space:nowrap">${esc(r.policy_action || '-')}</span>`;
     return `<tr>
       <td style="font-weight:700;color:var(--text)">${Number(r.rank)}</td>
-      <td><span class="tag" style="background:${aColor}22;color:${aColor};font-weight:700;white-space:nowrap">${esc(aLabel)}</span></td>
+      <td><span class="tag" style="background:color-mix(in srgb, ${aColor} 13%, transparent);color:${aColor};font-weight:700;white-space:nowrap">${esc(aLabel)}</span></td>
       <td>${policy}</td>
       <td style="color:var(--text-secondary);font-size:11px;white-space:nowrap">${esc(_sellAccounts(r) || '-')}${r.yutai === 'あり' ? ' <span class="tag tag-amber" title="優待あり">優待</span>' : ''}</td>
-      <td style="color:${cssVar('--status-info')};font-weight:600">${esc(r.sec_code || '-')}</td>
+      <td style="color:var(--status-info);font-weight:600">${esc(r.sec_code || '-')}</td>
       <td>${r.edinet_code ? `<a href="/company/${esc(r.edinet_code)}" class="co-link" target="_blank" rel="noopener" style="font-weight:600">${esc(r.company_name)}</a>` : esc(r.company_name)}${indexEventBadge(r.index_event)}</td>
       <td style="color:var(--text-secondary);font-size:11px">${esc(r.industry || '-')}</td>
       <td style="text-align:right${byS2 ? ';font-weight:700' : ''}">${r.q20 == null ? '-' : fmtPct(r.q20 * 100, true)}</td>
@@ -920,23 +920,23 @@ function renderNetCash() {
   const tbody = document.getElementById('nc-tbody');
   const fmt = v => (v === null || v === undefined) ? '-' : Number(v).toLocaleString();
   tbody.innerHTML = ncResults.map(r => {
-    const ratioColor = r.nc_ratio >= 1.0 ? cssVar('--status-warn-text')
-                     : r.nc_ratio >= 0.5 ? cssVar('--val-up-text')
-                     : r.nc_ratio >= 0   ? cssVar('--text-secondary')
-                                          : cssVar('--val-down-text');
-    const ncColor = r.net_cash_oku >= 0 ? cssVar('--val-up-text') : cssVar('--val-down-text');
-    const ncavRatioColor = (r.ncav_ratio === null || r.ncav_ratio === undefined) ? cssVar('--text-muted')
-                         : r.ncav_ratio >= 1.5 ? cssVar('--status-info-text')
-                         : r.ncav_ratio >= 1.0 ? cssVar('--val-up-text')
-                         : r.ncav_ratio >= 0   ? cssVar('--text-secondary')
-                                                : cssVar('--val-down-text');
-    const ocfColor = (r.operating_cf_oku === null || r.operating_cf_oku === undefined) ? cssVar('--text-muted')
-                   : r.operating_cf_oku >= 0 ? cssVar('--text-secondary') : cssVar('--val-down-text');
+    const ratioColor = r.nc_ratio >= 1.0 ? 'var(--status-warn-text)'
+                     : r.nc_ratio >= 0.5 ? 'var(--val-up-text)'
+                     : r.nc_ratio >= 0   ? 'var(--text-secondary)'
+                                          : 'var(--val-down-text)';
+    const ncColor = r.net_cash_oku >= 0 ? 'var(--val-up-text)' : 'var(--val-down-text)';
+    const ncavRatioColor = (r.ncav_ratio === null || r.ncav_ratio === undefined) ? 'var(--text-muted)'
+                         : r.ncav_ratio >= 1.5 ? 'var(--status-info-text)'
+                         : r.ncav_ratio >= 1.0 ? 'var(--val-up-text)'
+                         : r.ncav_ratio >= 0   ? 'var(--text-secondary)'
+                                                : 'var(--val-down-text)';
+    const ocfColor = (r.operating_cf_oku === null || r.operating_cf_oku === undefined) ? 'var(--text-muted)'
+                   : r.operating_cf_oku >= 0 ? 'var(--text-secondary)' : 'var(--val-down-text)';
     const invNote = r.has_investment_sec ? '' : '<span style="color:var(--text-muted)" title="投資有価証券データ未取得（古いレコード）"> *</span>';
-    const netnetBadge = r.is_graham_netnet ? `<span title="グレアムのネットネット（時価総額 < NCAV×2/3）" style="color:${cssVar('--status-info-text')}"> ★</span>` : '';
+    const netnetBadge = r.is_graham_netnet ? `<span title="グレアムのネットネット（時価総額 < NCAV×2/3）" style="color:var(--status-info-text)"> ★</span>` : '';
     return `<tr>
       <td>${r.rank}</td>
-      <td><code style="color:${cssVar('--status-info-text')}">${esc(r.sec_code || '')}</code></td>
+      <td><code style="color:var(--status-info-text)">${esc(r.sec_code || '')}</code></td>
       <td>${r.edinet_code ? `<a href="/company/${esc(r.edinet_code)}" class="co-link" target="_blank" rel="noopener">${esc(r.company_name || '')}</a>` : esc(r.company_name || '')}</td>
       <td style="color:var(--text-secondary)">${esc(r.industry || '')}</td>
       <td>${r.year ?? '-'}</td>
@@ -1034,7 +1034,7 @@ function _renderBtSummary(s) {
     </div>
     <div class="stat-card">
       <div class="stat-label">勝率（プラスリターン）</div>
-      <div class="stat-value" style="font-size:18px;color:${s.win_rate_pct >= 50 ? cssVar('--val-up') : cssVar('--val-down')}">${s.win_rate_pct}%</div>
+      <div class="stat-value" style="font-size:18px;color:${s.win_rate_pct >= 50 ? 'var(--val-up)' : 'var(--val-down)'}">${s.win_rate_pct}%</div>
       <div class="card-sub">${s.n_with_data}社中${hasCost ? ` ／ コスト後 ${s.win_rate_net_pct}%` : ''}</div>
     </div>
     <div class="stat-card">
@@ -1083,12 +1083,12 @@ function _renderBtBenchmark(s) {
   const b = s.benchmark_avg_pct;
   const e = s.excess_return_pct;
   const costNote = s.cost_bps > 0
-    ? `&nbsp;|&nbsp; コスト後超過収益（往復${s.cost_bps}bp控除）: <strong style="color:${(s.excess_return_net_pct ?? 0) >= 0 ? cssVar('--val-up') : cssVar('--val-down')}">${(s.excess_return_net_pct ?? 0) >= 0 ? '+' : ''}${s.excess_return_net_pct ?? '-'}%</strong>`
+    ? `&nbsp;|&nbsp; コスト後超過収益（往復${s.cost_bps}bp控除）: <strong style="color:${(s.excess_return_net_pct ?? 0) >= 0 ? 'var(--val-up)' : 'var(--val-down)'}">${(s.excess_return_net_pct ?? 0) >= 0 ? '+' : ''}${s.excess_return_net_pct ?? '-'}%</strong>`
     : '';
   box.innerHTML = `ベンチマーク平均リターン（スコアリング対象 ${s.n_benchmark}社）:
-    <strong style="color:${b >= 0 ? cssVar('--val-up') : cssVar('--val-down')}">${b >= 0 ? '+' : ''}${b}%</strong>
+    <strong style="color:${b >= 0 ? 'var(--val-up)' : 'var(--val-down)'}">${b >= 0 ? '+' : ''}${b}%</strong>
     &nbsp;|&nbsp; 超過収益:
-    <strong style="color:${(e ?? 0) >= 0 ? cssVar('--val-up') : cssVar('--val-down')}">${(e ?? 0) >= 0 ? '+' : ''}${e ?? '-'}%</strong>
+    <strong style="color:${(e ?? 0) >= 0 ? 'var(--val-up)' : 'var(--val-down)'}">${(e ?? 0) >= 0 ? '+' : ''}${e ?? '-'}%</strong>
     ${costNote}
     <span style="color:var(--text-muted);font-size:11px;margin-left:8px">（ベンチマーク = 同期間のスコアリング対象全社の平均。上記はいずれも売買コスト控除前）</span>
     <br>${_btIndexLine(s)}`;
@@ -1097,7 +1097,7 @@ function _renderBtBenchmark(s) {
 // TOPIX に対する超過（#1234）。運用の成否を比べる相手は TOPIX（docs/VISION.md）。値が無ければ「-」と理由を出す
 function _btIndexLine(s) {
   const pct = v => v == null ? '-'
-    : `<strong style="color:${v >= 0 ? cssVar('--val-up') : cssVar('--val-down')}">${v >= 0 ? '+' : ''}${v}%</strong>`;
+    : `<strong style="color:${v >= 0 ? 'var(--val-up)' : 'var(--val-down)'}">${v >= 0 ? '+' : ''}${v}%</strong>`;
   if (s.index_return_pct == null) {
     return 'TOPIX: - <span style="color:var(--text-muted);font-size:11px">（同じ期間の TOPIX の値がそろっていないため出していません。マクロ収集で TOPIX を集めると出ます）</span>';
   }
@@ -1172,28 +1172,28 @@ function _renderBtHistogram(rows) {
   const bars = BINS.map((b, i) => {
     const bH = Math.max(Math.round((b.n / maxN) * cH), b.n > 0 ? 2 : 0);
     const x = PL + i * bW + 2, y = PT + (cH - bH);
-    const col = b.lo >= 0 ? cssVar('--val-up') : b.hi <= 0 ? cssVar('--val-down') : cssVar('--val-neutral');
+    const col = b.lo >= 0 ? 'var(--val-up)' : b.hi <= 0 ? 'var(--val-down)' : 'var(--val-neutral)';
     return [
-      `<rect x="${x}" y="${y}" width="${bW - 4}" height="${bH}" fill="${col}" opacity="0.85" rx="2"/>`,
-      b.n > 0 ? `<text x="${x+(bW-4)/2}" y="${y-4}" text-anchor="middle" fill="${cssVar('--text')}" font-size="11">${b.n}</text>` : '',
-      `<text x="${x+(bW-4)/2}" y="${PT+cH+16}" text-anchor="middle" fill="${cssVar('--text-muted')}" font-size="11" transform="rotate(-20 ${x+(bW-4)/2} ${PT+cH+16})">${b.label}</text>`,
+      `<rect x="${x}" y="${y}" width="${bW - 4}" height="${bH}" style="fill:${col}" opacity="0.85" rx="2"/>`,
+      b.n > 0 ? `<text x="${x+(bW-4)/2}" y="${y-4}" text-anchor="middle" style="fill:var(--text)" font-size="11">${b.n}</text>` : '',
+      `<text x="${x+(bW-4)/2}" y="${PT+cH+16}" text-anchor="middle" style="fill:var(--text-muted)" font-size="11" transform="rotate(-20 ${x+(bW-4)/2} ${PT+cH+16})">${b.label}</text>`,
     ].join('');
   }).join('');
 
   const yLines = [0, Math.ceil(maxN/2), maxN].map(v => {
     const y = PT + cH - Math.round((v/maxN)*cH);
-    return `<line x1="${PL}" y1="${y}" x2="${PL+cW}" y2="${y}" stroke="${cssVar('--border-subtle')}" stroke-width="1"/>
-            <text x="${PL-4}" y="${y+3}" text-anchor="end" fill="${cssVar('--text-muted')}" font-size="11">${v}</text>`;
+    return `<line x1="${PL}" y1="${y}" x2="${PL+cW}" y2="${y}" style="stroke:var(--border-subtle)" stroke-width="1"/>
+            <text x="${PL-4}" y="${y+3}" text-anchor="end" style="fill:var(--text-muted)" font-size="11">${v}</text>`;
   }).join('');
 
   el.innerHTML = `
     <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px">リターン分布ヒストグラム（銘柄数）</div>
     <svg viewBox="0 0 ${W} ${H}" style="width:100%;max-height:160px;display:block;overflow:visible">
-      <rect x="${PL}" y="${PT}" width="${cW}" height="${cH}" fill="${cssVar('--bg-sunken')}" rx="2"/>
+      <rect x="${PL}" y="${PT}" width="${cW}" height="${cH}" style="fill:var(--bg-sunken)" rx="2"/>
       ${yLines}
       ${bars}
-      <line x1="${PL}" y1="${PT}" x2="${PL}" y2="${PT+cH}" stroke="${cssVar('--border-muted')}" stroke-width="1"/>
-      <line x1="${PL}" y1="${PT+cH}" x2="${PL+cW}" y2="${PT+cH}" stroke="${cssVar('--border-muted')}" stroke-width="1"/>
+      <line x1="${PL}" y1="${PT}" x2="${PL}" y2="${PT+cH}" style="stroke:var(--border-muted)" stroke-width="1"/>
+      <line x1="${PL}" y1="${PT+cH}" x2="${PL+cW}" y2="${PT+cH}" style="stroke:var(--border-muted)" stroke-width="1"/>
     </svg>`;
 }
 
@@ -1232,7 +1232,7 @@ function _renderBtMulti(data) {
       <td style="text-align:right">${s ? fmtR(s.avg_return_pct) : '-'}</td>
       <td style="text-align:right">${s ? fmtR(s.median_return_pct) : '-'}</td>
       <td style="text-align:right;font-family:monospace;color:var(--text-secondary)">${s?.std_dev_pct != null ? '±'+s.std_dev_pct+'%' : '-'}</td>
-      <td style="text-align:right;color:${(wr??0)>=50?cssVar('--val-up'):cssVar('--val-down')}">${wr != null ? wr+'%' : '-'}</td>
+      <td style="text-align:right;color:${(wr??0)>=50?'var(--val-up)':'var(--val-down)'}">${wr != null ? wr+'%' : '-'}</td>
       <td style="text-align:right">${s ? fmtR(s.excess_return_pct) : '-'}</td>
       <td style="text-align:right;font-family:monospace;font-size:11px;color:var(--text-muted)">${s ? fmtR(s.p5_pct)+'&nbsp;/&nbsp;'+fmtR(s.p95_pct) : '-'}</td>
       <td style="text-align:right;color:var(--text-muted)">${s?.n_with_data ?? 0}社</td>
@@ -1327,20 +1327,20 @@ function _mcModelCard(m) {
     <div style="display:grid;grid-template-columns:1fr;gap:6px;margin-bottom:10px">
       <div style="padding:6px 8px;background:var(--bg-panel,var(--bg-sunken));border-radius:6px" title="生rank-IC＝業種ベット（例:素材>ハイテクをWTIで一括に並べる）を含む。業種中立rank-ICは各期・業種内で順位デミーンしてからSpearman＝業種内の真の銘柄選択力。">
         <div style="font-size:11px;color:var(--text-muted)">rank-IC（生 ／ 業種中立）</div>
-        <div style="font-size:15px;font-weight:700;color:${(ic.mean||0)>0?cssVar('--val-up-text'):cssVar('--val-down-text')}">${ic.mean!=null?ic.mean.toFixed(3):'-'}<span style="font-size:11px;color:var(--text-muted)"> ±${ic.std!=null?ic.std.toFixed(3):'-'}</span> <span style="font-size:12px;color:${(inIc.mean||0)>0?cssVar('--val-up-text'):cssVar('--val-down-text')}">／ ${inIc.mean!=null?inIc.mean.toFixed(3):'-'}</span></div>
+        <div style="font-size:15px;font-weight:700;color:${(ic.mean||0)>0?'var(--val-up-text)':'var(--val-down-text)'}">${ic.mean!=null?ic.mean.toFixed(3):'-'}<span style="font-size:11px;color:var(--text-muted)"> ±${ic.std!=null?ic.std.toFixed(3):'-'}</span> <span style="font-size:12px;color:${(inIc.mean||0)>0?'var(--val-up-text)':'var(--val-down-text)'}">／ ${inIc.mean!=null?inIc.mean.toFixed(3):'-'}</span></div>
         <div style="font-size:11px;color:var(--text-muted)">${ic.n||0} fold${inIc.mean!=null?` ／ 中立 ${inIc.n||0}期`:''}</div>
       </div>
       <div style="padding:6px 8px;background:var(--bg-panel,var(--bg-sunken));border-radius:6px">
         <div style="font-size:11px;color:var(--text-muted)">ロングショート spread（top−bottom）</div>
-        <div style="font-size:15px;font-weight:700;color:${(oof.long_short_spread||0)>0?cssVar('--val-up-text'):cssVar('--val-down-text')}">${oof.long_short_spread!=null?(oof.long_short_spread*100).toFixed(2)+'%':'-'}</div>
+        <div style="font-size:15px;font-weight:700;color:${(oof.long_short_spread||0)>0?'var(--val-up-text)':'var(--val-down-text)'}">${oof.long_short_spread!=null?(oof.long_short_spread*100).toFixed(2)+'%':'-'}</div>
       </div>
       <div style="padding:6px 8px;background:var(--bg-panel,var(--bg-sunken));border-radius:6px" title="売り側spread＝期内全体平均−最低μ̂分位平均。売り候補ランキング(sell_ranking)は予測の下位を売るため、top側の強さに引っ張られるロングショートspreadでは売り判定の質を測れない。大きいほど売り候補が市場平均を下回った＝売りシグナルとして有効。勝率はそれが成立した期の割合。">
         <div style="font-size:11px;color:var(--text-muted)">売り側 spread（全体平均−最低分位）</div>
-        <div style="font-size:15px;font-weight:700;color:${(ss||0)>0?cssVar('--val-up-text'):cssVar('--val-down-text')}">${ss!=null?(ss*100).toFixed(2)+'%':'-'}<span style="font-size:11px;color:var(--text-muted)"> ／ 勝率 ${ssHit!=null?(ssHit*100).toFixed(0)+'%':'-'}</span></div>
+        <div style="font-size:15px;font-weight:700;color:${(ss||0)>0?'var(--val-up-text)':'var(--val-down-text)'}">${ss!=null?(ss*100).toFixed(2)+'%':'-'}<span style="font-size:11px;color:var(--text-muted)"> ／ 勝率 ${ssHit!=null?(ssHit*100).toFixed(0)+'%':'-'}</span></div>
       </div>
       <div style="padding:6px 8px;background:var(--bg-panel,var(--bg-sunken));border-radius:6px" title="実効ターンオーバー＝隣接期の上位/下位分位メンバー(銘柄)の入替割合(0=据置,1=総入替)。ブレークイーブンbps＝片道コスト何bpでロングショートspreadが消えるか(gross·50/turnover)。頻度依存が比で相殺され、低回転な安定モデルほど高い＝コスト耐性が強い(Grinold & Kahn)。">
         <div style="font-size:11px;color:var(--text-muted)">ブレークイーブンbps ／ 実効ターンオーバー</div>
-        <div style="font-size:15px;font-weight:700;color:${be!=null?cssVar('--val-up-text'):'var(--text-muted)'}">${be!=null?be.toFixed(0)+'bp':'-'}<span style="font-size:11px;color:var(--text-muted)"> ／ 回転 ${to!=null?(to*100).toFixed(0)+'%':'-'}</span></div>
+        <div style="font-size:15px;font-weight:700;color:${be!=null?'var(--val-up-text)':'var(--text-muted)'}">${be!=null?be.toFixed(0)+'bp':'-'}<span style="font-size:11px;color:var(--text-muted)"> ／ 回転 ${to!=null?(to*100).toFixed(0)+'%':'-'}</span></div>
       </div>
       <div style="padding:6px 8px;background:var(--bg-panel,var(--bg-sunken));border-radius:6px">
         <div style="font-size:11px;color:var(--text-muted)">hit-rate（top&gt;bottom の期）</div>
@@ -1348,12 +1348,12 @@ function _mcModelCard(m) {
       </div>
       <div style="padding:6px 8px;background:var(--bg-panel,var(--bg-sunken));border-radius:6px" title="分位idxと分位平均リターンの期毎Spearman。+1=完全単調増。p値は「単調増が偶然でない」片側ブートストラップ検定（<0.05で有意）。">
         <div style="font-size:11px;color:var(--text-muted)">分位単調性（Spearman・隣接正順率）</div>
-        <div style="font-size:15px;font-weight:700;color:${(monoSp||0)>0?cssVar('--val-up-text'):cssVar('--val-down-text')}">${monoSp!=null?monoSp.toFixed(2):'-'}<span style="font-size:11px;color:var(--text-muted)"> ／ 隣接 ${monoRate!=null?(monoRate*100).toFixed(0)+'%':'-'}</span></div>
-        <div style="font-size:11px;color:${monoSig?cssVar('--val-up-text'):'var(--text-muted)'}">p=${monoP!=null?monoP.toFixed(3):'-'}${monoSig?' ✓有意':''}</div>
+        <div style="font-size:15px;font-weight:700;color:${(monoSp||0)>0?'var(--val-up-text)':'var(--val-down-text)'}">${monoSp!=null?monoSp.toFixed(2):'-'}<span style="font-size:11px;color:var(--text-muted)"> ／ 隣接 ${monoRate!=null?(monoRate*100).toFixed(0)+'%':'-'}</span></div>
+        <div style="font-size:11px;color:${monoSig?'var(--val-up-text)':'var(--text-muted)'}">p=${monoP!=null?monoP.toFixed(3):'-'}${monoSig?' ✓有意':''}</div>
       </div>
       <div style="padding:6px 8px;background:var(--bg-panel,var(--bg-sunken));border-radius:6px" title="コンフォーマル予測区間の被覆率。無リークwalk-forward: 各期をそれより過去の残差で較正した区間の実測被覆率。名目τ(既定90%)に近いほど区間較正が良い。追加学習ゼロ。">
         <div style="font-size:11px;color:var(--text-muted)">区間被覆率（実測 ／ 名目τ）</div>
-        <div style="font-size:15px;font-weight:700;color:${(() => { const c=oof.interval_coverage, t=oof.interval_tau; if(c==null||t==null) return 'var(--text-muted)'; return Math.abs(c-t)<=0.05?cssVar('--val-up-text'):cssVar('--val-down-text'); })()}">${oof.interval_coverage!=null?(oof.interval_coverage*100).toFixed(0)+'%':'-'}<span style="font-size:11px;color:var(--text-muted)"> ／ ${oof.interval_tau!=null?(oof.interval_tau*100).toFixed(0)+'%':'-'}</span></div>
+        <div style="font-size:15px;font-weight:700;color:${(() => { const c=oof.interval_coverage, t=oof.interval_tau; if(c==null||t==null) return 'var(--text-muted)'; return Math.abs(c-t)<=0.05?'var(--val-up-text)':'var(--val-down-text)'; })()}">${oof.interval_coverage!=null?(oof.interval_coverage*100).toFixed(0)+'%':'-'}<span style="font-size:11px;color:var(--text-muted)"> ／ ${oof.interval_tau!=null?(oof.interval_tau*100).toFixed(0)+'%':'-'}</span></div>
         <div style="font-size:11px;color:var(--text-muted)">${oof.n_interval_calib||0} 標本較正</div>
       </div>
     </div>`;
@@ -1364,7 +1364,7 @@ function _mcModelCard(m) {
         const mx = Math.max(...qr.map(Math.abs), 1e-9);
         return qr.map((v, i) => {
           const h = Math.round(Math.abs(v) / mx * 54) + 2;
-          const col = v >= 0 ? cssVar('--val-up-text') : cssVar('--val-down-text');
+          const col = v >= 0 ? 'var(--val-up-text)' : 'var(--val-down-text)';
           return `<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%">
             <div style="font-size:11px;color:${col}">${(v*100).toFixed(1)}</div>
             <div style="width:100%;height:${h}px;background:${col};border-radius:3px 3px 0 0"></div>
@@ -1473,7 +1473,7 @@ function _mcMatrixHTML(sm) {
     }
     // 有意: 行モデル a が優位なら上三角(緑)、劣位なら下三角(赤)。
     const aBetter = p.better === a;
-    const col = aBetter ? cssVar('--val-up-text') : cssVar('--val-down-text');
+    const col = aBetter ? 'var(--val-up-text)' : 'var(--val-down-text)';
     const sym = aBetter ? '▲' : '▼';
     const diff = fwd ? p.mean_diff : -p.mean_diff;   // 行基準の差
     return `<td style="text-align:center;color:${col};font-weight:700;padding:4px 8px" title="Δ(rank-IC)=${diff>=0?'+':''}${diff.toFixed(3)}・p=${p.p_value}・${lvl}CI${ci}・共通${p.n_common}期">${sym} ${Math.abs(diff).toFixed(3)}</td>`;
@@ -1886,8 +1886,8 @@ function _createDynamicTab(plugin, tabId) {
     <div class="card">
       <h2 class="section-title">${esc(plugin.label)}<a class="co-link" href="/guide#${esc(plugin.name)}" target="_blank" rel="noopener" style="float:right;font-size:12px;font-weight:400">❓ やさしい解説</a></h2>
       ${plugin.description ? `<div class="info-box" style="margin-bottom:14px">${esc(plugin.description)}</div>` : ''}
-      ${plugin.depends_on.length ? `<div class="info-box" style="border-color:${cssVar('--status-warn')};margin-bottom:14px">⚠ 事前実行が必要: ${esc(plugin.depends_on.join('、'))}</div>` : ''}
-      ${blocked ? `<div class="info-box" style="border-color:${cssVar('--status-bad')};margin-bottom:14px">⚠ この分析は計算が重いため、Render 環境では実行できません。ローカルPCで実行してください（結果はローカルの正本 DB に保存されます。Render は閲覧専用で、ここには反映されません）。</div>` : ''}
+      ${plugin.depends_on.length ? `<div class="info-box" style="border-color:var(--status-warn);margin-bottom:14px">⚠ 事前実行が必要: ${esc(plugin.depends_on.join('、'))}</div>` : ''}
+      ${blocked ? `<div class="info-box" style="border-color:var(--status-bad);margin-bottom:14px">⚠ この分析は計算が重いため、Render 環境では実行できません。ローカルPCで実行してください（結果はローカルの正本 DB に保存されます。Render は閲覧専用で、ここには反映されません）。</div>` : ''}
       <div id="form-${esc(tabId)}">${_renderParamsForm(plugin.params_schema, tabId)}</div>
       <button class="btn btn-primary" style="margin-top:16px${blocked ? ';opacity:0.4' : ''}" data-click="runDynamicPlugin" data-arg="${esc(plugin.name)}" data-arg2="${esc(tabId)}"${blocked ? ' disabled title="Render環境ではローカルPCから実行してください"' : ''}>
         ${esc(plugin.label)}を実行
@@ -2088,7 +2088,7 @@ async function runDynamicPlugin(pluginName, tabId) {
       refreshGapAvailability();   // 即時: gap-ready を表示
       fetchModelStatus();          // 非同期: 鮮度バーを新しい計算結果で更新
       content.insertAdjacentHTML('afterbegin',
-        `<div class="info-box" style="border-color:${cssVar('--status-good')};margin-bottom:14px">
+        `<div class="info-box" style="border-color:var(--status-good);margin-bottom:14px">
           ✓ 業種別OLSが完了しました。各銘柄の理論株価と乖離率を計算しDBに保存しました。
           <button class="btn btn-primary btn-sm" style="margin-left:12px" data-click="showTab" data-arg="gap">→ バリュエーション分析を見る</button>
         </div>`);
@@ -2119,7 +2119,7 @@ function _showUntradableNote(tabId, d) {
   const n = ex ? (ex.delisted || 0) + (ex.stale || 0) : 0;
   if (!ex || (!n && !ex.fallback)) { note.classList.add('hidden'); note.textContent = ''; return; }
   if (ex.fallback) {
-    note.style.borderLeftColor = cssVar('--status-warn');
+    note.style.borderLeftColor = 'var(--status-warn)';
     note.textContent = `今買える社が1社も残らないため、上場廃止・価格停止の社（${n} 社）も含めて全社を表示しています。`
       + '価格収集が止まっていないか確認してください。';
   } else {
@@ -2273,7 +2273,7 @@ function renderSectorOls(data) {
   let html = '';
   // 欠損が多く自動ドロップした説明変数の警告
   if (Array.isArray(data.dropped_features) && data.dropped_features.length) {
-    html += `<div style="margin-bottom:12px;padding:8px 12px;border-left:3px solid ${cssVar('--status-warn')};background:rgba(245,158,11,0.08);font-size:12px;color:${cssVar('--status-warn-text')}">
+    html += `<div style="margin-bottom:12px;padding:8px 12px;border-left:3px solid var(--status-warn);background:rgba(245,158,11,0.08);font-size:12px;color:var(--status-warn-text)">
       欠損が多いため自動除外した説明変数（${data.dropped_features.length}件）:
       ${data.dropped_features.map(f => `${esc(f.label)}（NULL ${Number(f.missing_rate)}% / ${Number(f.missing)}社）`).join('、')}
     </div>`;
@@ -2283,14 +2283,14 @@ function renderSectorOls(data) {
   if (Number(data.n_excluded_missing) > 0) {
     const byCol = (data.excluded_by_feature || [])
       .map(f => `${esc(f.label)} ${Number(f.missing)}社`).join('・');
-    html += `<div style="margin-bottom:12px;padding:8px 12px;border-left:3px solid ${cssVar('--status-warn')};background:rgba(245,158,11,0.08);font-size:12px;color:${cssVar('--status-warn-text')}">
+    html += `<div style="margin-bottom:12px;padding:8px 12px;border-left:3px solid var(--status-warn);background:rgba(245,158,11,0.08);font-size:12px;color:var(--status-warn-text)">
       説明変数が空欄のため回帰から外した会社: ${Number(data.n_excluded_missing)}社（${byCol}）。
       推測で埋めずに外しています。前回までの乖離率 ${Number(data.n_removed_stale || 0)}件を消しました。
     </div>`;
   }
   // 業種内欠損で外した説明変数の要約（業種ごとに採用列が違うことを明示・#434）
   if (Number(data.n_sectors_with_dropped_features) > 0) {
-    html += `<div style="margin-bottom:12px;padding:8px 12px;border-left:3px solid ${cssVar('--accent')};background:rgba(124,58,237,0.08);font-size:12px;color:${cssVar('--text-muted')}">
+    html += `<div style="margin-bottom:12px;padding:8px 12px;border-left:3px solid var(--accent);background:rgba(124,58,237,0.08);font-size:12px;color:var(--text-muted)">
       業種内の欠損が多く、その業種の回帰からのみ外した説明変数（${Number(data.n_sectors_with_dropped_features)}業種）。
       業種ごとに別の β を推定するモデルのため、採用列も業種別になります（例: 銀行業に売上総利益は存在しない）。
     </div>`;
@@ -2345,7 +2345,7 @@ const MRR_FEAT_LABELS = {
 };
 // 種別 → 色（財務/マクロ/交差項/テクニカル）。
 const MRR_COEF_COLOR_TOKENS = { fin: '--status-info', macro: '--status-warn-text', cross: '--accent-text', tech: '--status-good' };
-const MRR_COEF_COLORS = new Proxy({}, { get: (_, t) => { const v = MRR_COEF_COLOR_TOKENS[t]; return v && v.startsWith('--') ? cssVar(v) : v; } });
+const MRR_COEF_COLORS = new Proxy({}, { get: (_, t) => { const v = MRR_COEF_COLOR_TOKENS[t]; return v && v.startsWith('--') ? `var(${v})` : v; } });
 const MRR_COEF_TYPE_LABELS = { fin: '財務', macro: 'マクロ', cross: '交差項', tech: 'テクニカル' };
 let _mrrChart = null;
 let _mrrData  = null;
@@ -2606,12 +2606,12 @@ function _mrrOofHTML(data) {
     <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px">
       <div style="padding:8px;background:var(--bg-sunken);border-radius:6px">
         <div style="font-size:11px;color:var(--text-muted)">rank-IC（Spearman 平均±std）</div>
-        <div style="font-size:15px;font-weight:700;color:${(ic.mean||0)>0?cssVar('--val-up-text'):cssVar('--val-down-text')}">${ic.mean!=null?ic.mean.toFixed(3):'-'}<span style="font-size:11px;color:var(--text-muted)"> ±${ic.std!=null?ic.std.toFixed(3):'-'}</span></div>
+        <div style="font-size:15px;font-weight:700;color:${(ic.mean||0)>0?'var(--val-up-text)':'var(--val-down-text)'}">${ic.mean!=null?ic.mean.toFixed(3):'-'}<span style="font-size:11px;color:var(--text-muted)"> ±${ic.std!=null?ic.std.toFixed(3):'-'}</span></div>
         <div style="font-size:11px;color:var(--text-muted)">${ic.n||0} fold</div>
       </div>
       <div style="padding:8px;background:var(--bg-sunken);border-radius:6px">
         <div style="font-size:11px;color:var(--text-muted)">ロングショート spread（top−bottom）</div>
-        <div style="font-size:15px;font-weight:700;color:${(oof.long_short_spread||0)>0?cssVar('--val-up-text'):cssVar('--val-down-text')}">${oof.long_short_spread!=null?(oof.long_short_spread*100).toFixed(2)+'%':'-'}</div>
+        <div style="font-size:15px;font-weight:700;color:${(oof.long_short_spread||0)>0?'var(--val-up-text)':'var(--val-down-text)'}">${oof.long_short_spread!=null?(oof.long_short_spread*100).toFixed(2)+'%':'-'}</div>
       </div>
       <div style="padding:8px;background:var(--bg-sunken);border-radius:6px">
         <div style="font-size:11px;color:var(--text-muted)">hit-rate（top&gt;bottom の期）</div>
@@ -2625,7 +2625,7 @@ function _mrrOofHTML(data) {
         const mx = Math.max(...qr.map(Math.abs), 1e-9);
         return qr.map((v, i) => {
           const h = Math.round(Math.abs(v) / mx * 70) + 2;
-          const col = v >= 0 ? cssVar('--val-up-text') : cssVar('--val-down-text');
+          const col = v >= 0 ? 'var(--val-up-text)' : 'var(--val-down-text)';
           return `<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%">
             <div style="font-size:11px;color:${col}">${(v*100).toFixed(1)}%</div>
             <div style="width:100%;height:${h}px;background:${col};border-radius:3px 3px 0 0"></div>
@@ -2706,7 +2706,7 @@ function _mrrPaintCoefBars(coefs, hostId, legendId) {
         <div style="position:relative;flex:1;height:14px;background:var(--border-subtle);border-radius:3px">
           <div style="position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:var(--text-muted)"></div>${bar}
         </div>
-        <div style="width:54px;flex:none;font-size:11px;color:${pos?cssVar('--val-up-text'):cssVar('--val-down-text')};text-align:left">${pos?'+':''}${v.toFixed(3)}</div>
+        <div style="width:54px;flex:none;font-size:11px;color:${pos?'var(--val-up-text)':'var(--val-down-text)'};text-align:left">${pos?'+':''}${v.toFixed(3)}</div>
       </div>`;
   }).join('');
 }
@@ -2840,12 +2840,12 @@ function _mrrTableHTML(v) {
     const mu = r.mu_raw ?? 0;
     const muClass = mu > 0 ? 'text-green' : 'text-red';
     const frontierTag = r._pareto
-      ? `<span style="color:${cssVar('--val-up-text')};font-weight:700" title="効率的フロンティア（買い）">★</span>`
+      ? `<span style="color:var(--val-up-text);font-weight:700" title="効率的フロンティア（買い）">★</span>`
       : r._anti_pareto
-        ? `<span style="color:${cssVar('--val-down-text')};font-weight:700" title="非効率的フロンティア（売り）">▼</span>`
+        ? `<span style="color:var(--val-down-text);font-weight:700" title="非効率的フロンティア（売り）">▼</span>`
         : '';
     const r3Warn = v.r3Gate > 0 && r.r3 != null && r.r3 > v.r3Gate * 0.8
-      ? ` style="color:${cssVar('--status-warn-text')}"` : '';
+      ? ` style="color:var(--status-warn-text)"` : '';
     return `<tr>
       <td>${i+1}</td>
       <td>${esc(r.sec_code||'-')}</td>
@@ -2856,7 +2856,7 @@ function _mrrTableHTML(v) {
       <td style="font-size:11px;color:var(--text-secondary)">${r.r_macro!=null?(r.r_macro*100).toFixed(2)+'%':'-'}</td>
       <td style="font-size:11px;color:var(--text-secondary)"${r3Warn}>${r.r3!=null?r.r3.toFixed(4):'-'}</td>
       <td class="text-green">${r._u!=null?r._u.toFixed(4):'-'}</td>
-      <td style="color:${cssVar('--val-down-text')}">${r._d!=null?r._d.toFixed(4):'-'}</td>
+      <td style="color:var(--val-down-text)">${r._d!=null?r._d.toFixed(4):'-'}</td>
       <td style="text-align:center">${frontierTag}</td>
     </tr>`;
   }).join('');
@@ -3069,7 +3069,7 @@ function _rrTailCells(r, axis) {
   return `<td>${r[axis]!=null?r[axis].toFixed(3):'-'}</td>
       <td>${r._u!=null?r._u.toFixed(3):'-'}</td>
       <td>${r.r3!=null?r.r3.toFixed(3):'-'}</td>
-      <td style="color:${r._pareto?cssVar('--val-up-text'):r._anti_pareto?cssVar('--val-down-text'):cssVar('--text-muted')}">${frontier}</td>`;
+      <td style="color:${r._pareto?'var(--val-up-text)':r._anti_pareto?'var(--val-down-text)':'var(--text-muted)'}">${frontier}</td>`;
 }
 
 function _rrTableHTML(view, v) {
@@ -3118,7 +3118,7 @@ function _rrSignedBarsHTML(entries, fmt) {
       <div style="position:relative;flex:1;height:14px;background:var(--border-subtle);border-radius:3px">
         <div style="position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:var(--text-muted)"></div>${bar}
       </div>
-      <div style="width:64px;flex:none;font-size:11px;color:${pos?cssVar('--val-up-text'):cssVar('--val-down-text')};text-align:left">${fmt(v)}</div>
+      <div style="width:64px;flex:none;font-size:11px;color:${pos?'var(--val-up-text)':'var(--val-down-text)'};text-align:left">${fmt(v)}</div>
     </div>`;
   }).join('');
 }
@@ -3213,13 +3213,13 @@ function _mgHeaderHTML(data) {
       <tbody>
         <tr>
           <td style="padding:4px 8px;color:var(--accent-text);font-weight:600">XGBoost（M-2）</td>
-          <td style="padding:4px 8px;text-align:right;color:${(xgb.mean_r2||0)>0?cssVar('--val-up-text'):cssVar('--val-down-text')}">${xgb.mean_r2!=null?xgb.mean_r2.toFixed(3):'-'}</td>
+          <td style="padding:4px 8px;text-align:right;color:${(xgb.mean_r2||0)>0?'var(--val-up-text)':'var(--val-down-text)'}">${xgb.mean_r2!=null?xgb.mean_r2.toFixed(3):'-'}</td>
           <td style="padding:4px 8px;text-align:right;color:var(--text-secondary)">${xgb.mean_rmse!=null?xgb.mean_rmse.toFixed(4):'-'}</td>
           <td style="padding:4px 8px;text-align:right;color:var(--text-secondary)">${xgb.n_folds||0}</td>
         </tr>
         <tr>
           <td style="padding:4px 8px;color:var(--status-info)">OLS ベースライン</td>
-          <td style="padding:4px 8px;text-align:right;color:${(ols.mean_r2||0)>0?cssVar('--val-up-text'):cssVar('--val-down-text')}">${ols.mean_r2!=null?ols.mean_r2.toFixed(3):'-'}</td>
+          <td style="padding:4px 8px;text-align:right;color:${(ols.mean_r2||0)>0?'var(--val-up-text)':'var(--val-down-text)'}">${ols.mean_r2!=null?ols.mean_r2.toFixed(3):'-'}</td>
           <td style="padding:4px 8px;text-align:right;color:var(--text-secondary)">${ols.mean_rmse!=null?ols.mean_rmse.toFixed(4):'-'}</td>
           <td style="padding:4px 8px;text-align:right;color:var(--text-secondary)">${ols.n_folds||0}</td>
         </tr>
@@ -3252,7 +3252,7 @@ function _mgPaintInteractions(pairs) {
   const maxS = Math.max(...pairs.map(p => p.strength)) || 1;
   host.innerHTML = pairs.map(p => {
     const w = (p.strength / maxS) * 100;
-    const color = MRR_COEF_COLORS[_mrrCoefType(p.a)] || cssVar('--status-info');
+    const color = MRR_COEF_COLORS[_mrrCoefType(p.a)] || 'var(--status-info)';
     const label = `${_mrrCoefLabel(p.a)} × ${_mrrCoefLabel(p.b)}`;
     return `<div style="display:flex;align-items:center;gap:8px;margin-bottom:3px">
         <div style="width:240px;flex:none;font-size:11px;color:var(--text-body);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(p.a)} × ${esc(p.b)}">${esc(label)}</div>
@@ -3373,7 +3373,7 @@ function _tfHeaderHTML(data) {
       </tr></thead>
       <tbody><tr>
         <td style="padding:4px 8px;color:var(--accent-text);font-weight:600">Transformer（M-7）</td>
-        <td style="padding:4px 8px;text-align:right;color:${(cv.mean_r2||0)>0?cssVar('--val-up-text'):cssVar('--val-down-text')}">${cv.mean_r2!=null?cv.mean_r2.toFixed(3):'-'}</td>
+        <td style="padding:4px 8px;text-align:right;color:${(cv.mean_r2||0)>0?'var(--val-up-text)':'var(--val-down-text)'}">${cv.mean_r2!=null?cv.mean_r2.toFixed(3):'-'}</td>
         <td style="padding:4px 8px;text-align:right;color:var(--text-secondary)">${cv.mean_rmse!=null?cv.mean_rmse.toFixed(4):'-'}</td>
         <td style="padding:4px 8px;text-align:right;color:var(--text-secondary)">${cv.n_folds||0}</td>
       </tr></tbody>
@@ -3405,7 +3405,7 @@ function _enetHeaderHTML(data) {
       </tr></thead>
       <tbody><tr>
         <td style="padding:4px 8px;color:var(--accent-text);font-weight:600">ElasticNet（M-6）</td>
-        <td style="padding:4px 8px;text-align:right;color:${(cv.mean_r2||0)>0?cssVar('--val-up-text'):cssVar('--val-down-text')}">${cv.mean_r2!=null?cv.mean_r2.toFixed(3):'-'}</td>
+        <td style="padding:4px 8px;text-align:right;color:${(cv.mean_r2||0)>0?'var(--val-up-text)':'var(--val-down-text)'}">${cv.mean_r2!=null?cv.mean_r2.toFixed(3):'-'}</td>
         <td style="padding:4px 8px;text-align:right;color:var(--text-secondary)">${cv.mean_rmse!=null?cv.mean_rmse.toFixed(4):'-'}</td>
         <td style="padding:4px 8px;text-align:right;color:var(--text-secondary)">${cv.n_folds||0}</td>
       </tr></tbody>
@@ -3593,14 +3593,14 @@ function _dlmDiagHTML(data) {
     <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">
       <div style="padding:8px;background:var(--bg-sunken);border-radius:6px"><div style="font-size:11px;color:var(--text-muted)">校正（標準化誤差² 平均・1 が理想）</div><div style="font-size:15px;font-weight:700;color:var(--accent-text)">${d.calibration != null ? d.calibration.toFixed(3) : '-'}</div></div>
       <div style="padding:8px;background:var(--bg-sunken);border-radius:6px"><div style="font-size:11px;color:var(--text-muted)">予測 RMSE（週次リターン）</div><div style="font-size:15px;font-weight:700;color:var(--text-secondary)">${d.pred_rmse != null ? d.pred_rmse.toFixed(4) : '-'}</div></div>
-      <div style="padding:8px;background:var(--bg-sunken);border-radius:6px"><div style="font-size:11px;color:var(--text-muted)">95% 信用区間カバレッジ</div><div style="font-size:15px;font-weight:700;color:${(d.coverage95 || 0) >= 0.9 ? cssVar('--val-up-text') : cssVar('--status-warn-text')}">${d.coverage95 != null ? (d.coverage95 * 100).toFixed(1) + '%' : '-'}</div></div>
+      <div style="padding:8px;background:var(--bg-sunken);border-radius:6px"><div style="font-size:11px;color:var(--text-muted)">95% 信用区間カバレッジ</div><div style="font-size:15px;font-weight:700;color:${(d.coverage95 || 0) >= 0.9 ? 'var(--val-up-text)' : 'var(--status-warn-text)'}">${d.coverage95 != null ? (d.coverage95 * 100).toFixed(1) + '%' : '-'}</div></div>
     </div>
     <div style="margin-top:8px;font-size:11px;color:var(--text-muted)">δ=${p.state_discount ?? '-'} ／ β_v=${p.var_discount ?? '-'} ／ 最低 ${p.min_weeks ?? '-'} 週 ／ バーンイン ${p.burn_in_weeks ?? '-'} 週</div>
     ${(() => {
       const dropped = d.dropped_factors || [];
       if (!dropped.length) return '';
       const items = dropped.map(x => `${esc(x.label || x.feature)}（被覆 ${x.coverage != null ? (x.coverage * 100).toFixed(0) + '%' : '-'}）`).join('、');
-      return `<div style="margin-top:8px;font-size:11px;color:${cssVar('--status-warn-text')}">⚠ データ蓄積不足のためモデルから自動除外した factor: ${items}<span style="color:var(--text-muted)">（企業母集団は維持されます）</span></div>`;
+      return `<div style="margin-top:8px;font-size:11px;color:var(--status-warn-text)">⚠ データ蓄積不足のためモデルから自動除外した factor: ${items}<span style="color:var(--text-muted)">（企業母集団は維持されます）</span></div>`;
     })()}
   </div>`;
 }
@@ -3622,12 +3622,12 @@ function _dlmOofHTML(data) {
     <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px">
       <div style="padding:8px;background:var(--bg-sunken);border-radius:6px">
         <div style="font-size:11px;color:var(--text-muted)">rank-IC（Spearman 平均±std）</div>
-        <div style="font-size:15px;font-weight:700;color:${(ic.mean||0)>0?cssVar('--val-up-text'):cssVar('--val-down-text')}">${ic.mean!=null?ic.mean.toFixed(3):'-'}<span style="font-size:11px;color:var(--text-muted)"> ±${ic.std!=null?ic.std.toFixed(3):'-'}</span></div>
+        <div style="font-size:15px;font-weight:700;color:${(ic.mean||0)>0?'var(--val-up-text)':'var(--val-down-text)'}">${ic.mean!=null?ic.mean.toFixed(3):'-'}<span style="font-size:11px;color:var(--text-muted)"> ±${ic.std!=null?ic.std.toFixed(3):'-'}</span></div>
         <div style="font-size:11px;color:var(--text-muted)">${ic.n||0} fold</div>
       </div>
       <div style="padding:8px;background:var(--bg-sunken);border-radius:6px">
         <div style="font-size:11px;color:var(--text-muted)">ロングショート spread（top−bottom）</div>
-        <div style="font-size:15px;font-weight:700;color:${(oof.long_short_spread||0)>0?cssVar('--val-up-text'):cssVar('--val-down-text')}">${oof.long_short_spread!=null?(oof.long_short_spread*100).toFixed(2)+'%':'-'}</div>
+        <div style="font-size:15px;font-weight:700;color:${(oof.long_short_spread||0)>0?'var(--val-up-text)':'var(--val-down-text)'}">${oof.long_short_spread!=null?(oof.long_short_spread*100).toFixed(2)+'%':'-'}</div>
       </div>
       <div style="padding:8px;background:var(--bg-sunken);border-radius:6px">
         <div style="font-size:11px;color:var(--text-muted)">hit-rate（top&gt;bottom の期）</div>
@@ -3641,7 +3641,7 @@ function _dlmOofHTML(data) {
         const mx = Math.max(...qr.map(Math.abs), 1e-9);
         return qr.map((v, i) => {
           const h = Math.round(Math.abs(v) / mx * 70) + 2;
-          const col = v >= 0 ? cssVar('--val-up-text') : cssVar('--val-down-text');
+          const col = v >= 0 ? 'var(--val-up-text)' : 'var(--val-down-text)';
           return `<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%">
             <div style="font-size:11px;color:${col}">${(v*100).toFixed(2)}%</div>
             <div style="width:100%;height:${h}px;background:${col};border-radius:3px 3px 0 0"></div>
@@ -3676,7 +3676,7 @@ function _dlmTableHTML(data, v) {
     const ui = utilMap[r.edinet_code];
     const u = ui ? ui._u : null;
     const frontier = ui && ui._pareto ? '★' : ui && ui._anti_pareto ? '▼' : '';
-    const frontColor = ui && ui._pareto ? cssVar('--val-up-text') : ui && ui._anti_pareto ? cssVar('--val-down-text') : cssVar('--text-muted');
+    const frontColor = ui && ui._pareto ? 'var(--val-up-text)' : ui && ui._anti_pareto ? 'var(--val-down-text)' : 'var(--text-muted)';
     // 行クリックは data-click＋委譲（インラインの onclick は CSP の script-src-attr で遮断される・#811）
     const name = r.company_name || r.edinet_code;
     const btn = _rowDetailBtn(i + 1, name,
@@ -3688,7 +3688,7 @@ function _dlmTableHTML(data, v) {
       <td>${esc(r.industry || '-')}</td>
       <td class="${mu > 0 ? 'text-green' : 'text-red'}" style="text-align:right;font-family:monospace">${mu != null ? (mu * 100).toFixed(1) + '%' : '-'}</td>
       <td style="text-align:right;font-family:monospace;color:var(--accent-text)">${r.r_macro != null ? (r.r_macro * 100).toFixed(2) + '%' : '-'}</td>
-      <td style="text-align:right;font-family:monospace;color:${u != null && u > 0 ? cssVar('--val-up-text') : cssVar('--val-down-text')}">${u != null ? u.toFixed(3) : '-'}</td>
+      <td style="text-align:right;font-family:monospace;color:${u != null && u > 0 ? 'var(--val-up-text)' : 'var(--val-down-text)'}">${u != null ? u.toFixed(3) : '-'}</td>
       <td style="text-align:center;color:${frontColor};font-weight:600">${frontier}</td>
       ${betaCells(r)}
       <td style="text-align:right;font-family:monospace">${r.pred_rmse != null ? r.pred_rmse.toFixed(4) : '-'}</td>
