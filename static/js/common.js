@@ -52,6 +52,17 @@ function cssVarAlpha(name, alpha) {
   return `rgba(${parseInt(m[1], 16)},${parseInt(m[2], 16)},${parseInt(m[3], 16)},${alpha})`;
 }
 
+// テーマを切り替えたら描き直すグラフ（#1396・#1401）。Chart.js のグラフは作った時点の色（cssVar の値）を持つので、
+// グラフを描く関数はグラフを作る（new Chart）より前で「最後の引数で描き直す手順」を登録し、各画面の onThemeChange が
+// _repaintCharts() で呼び直す（データは手元にあるので API は取り直さない・#1397）。分析画面と企業画面が使う。
+const _chartRepaints = new Map();
+function _keepRepaint(key, fn) { _chartRepaints.set(key, fn); }
+function _repaintCharts() {
+  for (const [key, fn] of _chartRepaints) {
+    try { fn(); } catch (e) { console.warn('グラフの描き直しに失敗:', key, e); }
+  }
+}
+
 function applyThemeIcon() {
   const btn = document.getElementById('theme-toggle');
   if (btn) btn.textContent = currentTheme() === 'dark' ? '☀️' : '🌙';

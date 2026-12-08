@@ -113,16 +113,8 @@ if (window.Chart){
   Chart.defaults.borderColor = cssVar('--border-subtle');
   Chart.defaults.font.family = "'Segoe UI', sans-serif";
 }
-// テーマを切り替えたら描き直すグラフ（#1396）。Chart.js のグラフは作った時点の色（cssVar の値）を持つので、
-// グラフを描く関数はグラフを作る（new Chart）より前で「最後の引数で描き直す手順」を登録し、onThemeChange が呼び直す。
-// 描く関数はどれも前のグラフを destroy() してから作るので、呼び直しても重ならない（tests/test_templates_a11y.py が照合）。
-const _chartRepaints = new Map();
-function _keepRepaint(key, fn) { _chartRepaints.set(key, fn); }
-function _repaintCharts() {
-  for (const [key, fn] of _chartRepaints) {
-    try { fn(); } catch (e) { console.warn('グラフの描き直しに失敗:', key, e); }
-  }
-}
+// テーマを切り替えたら描き直すグラフ（#1396）。登録の仕組み（_keepRepaint・_repaintCharts）は common.js にある。
+// 分析画面の描く関数はどれも前のグラフを destroy() してから作るので、呼び直しても重ならない（tests/test_templates_a11y.py が照合）。
 
 window.onThemeChange = function(){
   if (window.Chart){

@@ -373,9 +373,11 @@ def test_rgb_literal_detector_catches_the_old_forms():
     assert not _JS_RGB_LITERAL_RE.search("borderColor: cssVarAlpha('--text', 0.9)")
 
 
-# 分析画面のグラフはテーマを切り替えたら描き直す（#1396）。Chart.js のグラフは作った時点の色（cssVar の値）を
-# 持つので、`new Chart(` を含む関数は `new Chart(` より前で `_keepRepaint(` に「最後の引数で描き直す手順」を
-# 登録し、`onThemeChange` が `_repaintCharts()` で呼び直す。登録を忘れたグラフは、切り替えても前のテーマの色のまま。
+# グラフはテーマを切り替えたら描き直す（分析画面 #1396・企業画面 #1401）。Chart.js のグラフは作った時点の色
+# （cssVar の値）を持つので、`new Chart(` を含む関数は `new Chart(` より前で `_keepRepaint(`（common.js）に
+# 「最後の引数で描き直す手順」を登録し、`onThemeChange` が `_repaintCharts()` で呼び直す。登録を忘れたグラフは、
+# 切り替えても前のテーマの色のまま。値はグラフを描く関数の最低数（区切りの正規表現が外れていないかも見る）。
+CHART_PAGES = {"analysis.js": 5, "company.js": 15}
 _TOP_FUNCTION_RE = re.compile(r"^(?:async\s+)?function\s+(\w+)\s*\(", re.M)
 
 
@@ -390,14 +392,21 @@ def _chart_functions(text):
     return out
 
 
-def test_every_analysis_chart_registers_a_repaint():
-    text = _read(next(p for p in STATIC_JS if _name(p) == "analysis.js"))
+def test_every_page_with_charts_is_listed():
+    with_charts = {_name(p) for p in STATIC_JS if "new Chart(" in _read(p)}
+    assert with_charts == set(CHART_PAGES), f"グラフを持つ JS を CHART_PAGES に足す: {sorted(with_charts)}"
+
+
+@pytest.mark.parametrize("page", sorted(CHART_PAGES))
+def test_every_chart_registers_a_repaint(page):
+    text = _read(next(p for p in STATIC_JS if _name(p) == page))
     charts = _chart_functions(text)
-    assert len(charts) >= 5, f"グラフを描く関数が見つからない（区切りの正規表現が外れた？）: {[n for n, _ in charts]}"
+    assert len(charts) >= CHART_PAGES[page], (
+        f"グラフを描く関数が見つからない（区切りの正規表現が外れた？）: {[n for n, _ in charts]}")
     missing = [name for name, body in charts
                if "_keepRepaint(" not in body or body.index("_keepRepaint(") > body.index("new Chart(")]
     assert not missing, ("グラフを描く関数は new Chart( より前で _keepRepaint( に描き直しを登録する"
-                         "（テーマを切り替えたら描き直すため・#1396）: " + ", ".join(missing))
+                         "（テーマを切り替えたら描き直すため・#1396・#1401）: " + ", ".join(missing))
     on_theme = re.search(r"window\.onThemeChange\s*=\s*function\s*\(\)\s*\{(.*?)\n\};", text, re.S)
     assert on_theme and "_repaintCharts()" in on_theme.group(1), "onThemeChange が _repaintCharts() を呼んでいない"
 
@@ -414,9 +423,7 @@ def test_chart_function_splitter_finds_each_function():
 # 本番では写しの DB へ問い合わせが走る。例外は理由と issue を書いて足す（空の理由は不可）。
 _ON_THEME_RE = re.compile(r"window\.onThemeChange\s*=(?!=)\s*(function\s*\(\)\s*\{.*?\n\};|[^;\n]+;)", re.S)
 _REFETCH_CALL_RE = re.compile(r"\b(?:apiFetch|fetch\w*|load\w*)\b")
-THEME_CHANGE_REFETCH_EXEMPT = {
-    "company.js": "exempt: グラフ 15 個の描き直しを loadCompany の取り直しで兼ねている。描き直しだけにするのは #1401",
-}
+THEME_CHANGE_REFETCH_EXEMPT: dict[str, str] = {}  # 企業画面の例外は #1401 で外した
 
 
 def _theme_change_refetches(text):
