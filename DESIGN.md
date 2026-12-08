@@ -92,7 +92,7 @@ description: 暗色基調の業務画面に、操作と技術版は紫・入門�
 - **要約の数字**（700, 20〜26px）: 業務画面の要約カードの大きな数字。`.stat-value` は 20px（企業詳細・分析）、`.card-value` は 22px（分析・収集）、ホームの `.stat-value` だけ 26px。新しい要約カードはこの3つから選ぶ（#1177）。
 
 ### Named Rules
-**11px の床の規則。** 意味を持つ文字は 11px より小さくしない（テンプレートと `static/js/*.js` の両方をテストが照合する。CSS の `font-size` のほか、SVG の `font-size` 属性と `font:` の短縮形も見る・#1387）。
+**11px の床の規則。** 意味を持つ文字は 11px より小さくしない（テンプレートと `static/js/*.js` の両方をテストが照合する。CSS の `font-size` のほか、SVG の `font-size` 属性と `font:` の短縮形も見る・#1387）。文字を含む SVG は viewBox を固定したまま幅 100% で伸縮させない。文字も図の幅に比例して縮み、11 と書いても図の幅 340px では 7.2px で描かれる。描く前に枠の幅を測って viewBox を実寸（座標 1 = 1px）にそろえ、幅が変わったら `ResizeObserver` で描き直す（高さは固定して、描き直しが次の通知を呼ばないようにする・#1395）。
 
 **読む画面だけ広げる規則。** 15px・行間 1.8・段幅 760px は入門の解説のためのもので、業務画面へは持ち込まない。業務画面は一覧性を優先して詰める。
 
@@ -216,7 +216,7 @@ description: 暗色基調の業務画面に、操作と技術版は紫・入門�
 
 | テスト | 照合すること |
 |---|---|
-| [tests/test_templates_a11y.py](tests/test_templates_a11y.py) | 全画面が両テーマのトークンを持つ／`--text-muted` の対比が4つの面で AA 以上／`outline` を消さない／`:focus-visible` の紫の枠がある／11px の床（SVG の `font-size` 属性と `font:` の短縮形を含む・#1387）／`.term`・`.gloss` がキーボードで開き、右端では左へ開く（`placeTip` は common.js だけ）／`showNotif` を呼ぶ画面にトーストの CSS がある／9枚のトークン2ブロックが同一（#1132）／JS の inline style と色の値・テンプレートの属性と style に直書きの色が無い／JS のテンプレート文字列への `${cssVar(…)}` の焼き込みと `element.style` への `cssVar(…)` の代入が無い（#1394）／JS に `rgb`・`rgba` の数値の直書きが無く、分析画面のグラフを描く関数が描き直しを登録している（#1396）／グラフの系列色が両テーマで 4.5:1 以上（#1266）／分析画面のラベルが欄と結ばれ、題が `h2`、本文へのスキップリンク・サイドバーの `aria-current`・結果の行のボタンと企業リンクがある（#1176） |
+| [tests/test_templates_a11y.py](tests/test_templates_a11y.py) | 全画面が両テーマのトークンを持つ／`--text-muted` の対比が4つの面で AA 以上／`outline` を消さない／`:focus-visible` の紫の枠がある／11px の床（SVG の `font-size` 属性と `font:` の短縮形を含む・#1387。viewBox を固定して幅 100% で伸縮させる SVG が無い・#1395）／`.term`・`.gloss` がキーボードで開き、右端では左へ開く（`placeTip` は common.js だけ）／`showNotif` を呼ぶ画面にトーストの CSS がある／9枚のトークン2ブロックが同一（#1132）／JS の inline style と色の値・テンプレートの属性と style に直書きの色が無い／JS のテンプレート文字列への `${cssVar(…)}` の焼き込みと `element.style` への `cssVar(…)` の代入が無い（#1394）／JS に `rgb`・`rgba` の数値の直書きが無く、分析画面のグラフを描く関数が描き直しを登録している（#1396）／グラフの系列色が両テーマで 4.5:1 以上（#1266）／分析画面のラベルが欄と結ばれ、題が `h2`、本文へのスキップリンク・サイドバーの `aria-current`・結果の行のボタンと企業リンクがある（#1176） |
 | [tests/test_templates_nav.py](tests/test_templates_nav.py) | 全テンプレートがナビ有り・無しに分類済み／ナビのマークアップが `.active` 以外同一／`.active` は自分だけ／`.gnav*` の CSS がある／リンク先が実在する |
 | [tests/test_guide_links.py](tests/test_guide_links.py) | `/guide#…` のリンクが全部実在する／全プラグインに /guide の節がある／各画面の「この画面の見方」が自分の節を指し、`.help-link` の CSS がある |
 | [tests/test_security_headers.py](tests/test_security_headers.py) | テンプレートと JS が組み立てる HTML にインラインのスクリプト・イベントハンドラが無い／外部の `<script src>` が無い（CSP は `script-src 'self'`、`<style>` のために `style-src` だけ `'unsafe-inline'` を残す） |
