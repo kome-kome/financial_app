@@ -322,6 +322,65 @@ def test_js_has_no_hex_color_values():
     assert not hits, "\n".join(hits)
 
 
+# 数値で直書きした rgb(…)／rgba(…)（#1396）。分析画面のグラフの格子線は白の 5% で、ライトの白地では消えていた。
+# 半透明はトークンから作る: グラフは cssVarAlpha('--…', α)、HTML は color-mix(in srgb, var(--…) N%, transparent)、
+# 影は var(--shadow-color)。cssVarAlpha が組み立てる `rgba(${…})` は数字で始まらないので拾わない。
+_JS_RGB_LITERAL_RE = re.compile(r"rgba?\(\s*\d+\s*,\s*\d+\s*,\s*\d+")
+
+
+def test_js_has_no_rgb_literals():
+    hits = _hits(_JS_RGB_LITERAL_RE)
+    assert not hits, ("JS に rgb/rgba の数値を直書きしない。cssVarAlpha・color-mix・var(--shadow-color) で"
+                      "トークンから作る（DESIGN.md・#1396）:\n" + "\n".join(hits))
+
+
+def test_rgb_literal_detector_catches_the_old_forms():
+    # 測定器の較正: グラフの格子線・影・空白入りを拾い、cssVarAlpha の組み立てとトークンの半透明は拾わない
+    assert _JS_RGB_LITERAL_RE.search("grid:{color:'rgba(255,255,255,0.05)'}")
+    assert _JS_RGB_LITERAL_RE.search("boxShadow: '0 2px 8px rgba(0,0,0,.25)'")
+    assert _JS_RGB_LITERAL_RE.search("background:rgba(124, 58, 237, 0.14)")
+    assert _JS_RGB_LITERAL_RE.search("color:'rgb(15,23,42)'")
+    assert not _JS_RGB_LITERAL_RE.search(
+        "return `rgba(${parseInt(m[1], 16)},${parseInt(m[2], 16)},${parseInt(m[3], 16)},${alpha})`;")
+    assert not _JS_RGB_LITERAL_RE.search("borderColor: cssVarAlpha('--text', 0.9)")
+
+
+# 分析画面のグラフはテーマを切り替えたら描き直す（#1396）。Chart.js のグラフは作った時点の色（cssVar の値）を
+# 持つので、`new Chart(` を含む関数は `new Chart(` より前で `_keepRepaint(` に「最後の引数で描き直す手順」を
+# 登録し、`onThemeChange` が `_repaintCharts()` で呼び直す。登録を忘れたグラフは、切り替えても前のテーマの色のまま。
+_TOP_FUNCTION_RE = re.compile(r"^(?:async\s+)?function\s+(\w+)\s*\(", re.M)
+
+
+def _chart_functions(text):
+    """`new Chart(` を含むトップレベルの関数の (名前, 本文)。本文は次のトップレベルの function の手前まで。"""
+    starts = list(_TOP_FUNCTION_RE.finditer(text))
+    out = []
+    for m, nxt in zip(starts, starts[1:] + [None]):
+        body = text[m.start():nxt.start() if nxt else len(text)]
+        if "new Chart(" in body:
+            out.append((m.group(1), body))
+    return out
+
+
+def test_every_analysis_chart_registers_a_repaint():
+    text = _read(next(p for p in STATIC_JS if _name(p) == "analysis.js"))
+    charts = _chart_functions(text)
+    assert len(charts) >= 5, f"グラフを描く関数が見つからない（区切りの正規表現が外れた？）: {[n for n, _ in charts]}"
+    missing = [name for name, body in charts
+               if "_keepRepaint(" not in body or body.index("_keepRepaint(") > body.index("new Chart(")]
+    assert not missing, ("グラフを描く関数は new Chart( より前で _keepRepaint( に描き直しを登録する"
+                         "（テーマを切り替えたら描き直すため・#1396）: " + ", ".join(missing))
+    on_theme = re.search(r"window\.onThemeChange\s*=\s*function\s*\(\)\s*\{(.*?)\n\};", text, re.S)
+    assert on_theme and "_repaintCharts()" in on_theme.group(1), "onThemeChange が _repaintCharts() を呼んでいない"
+
+
+def test_chart_function_splitter_finds_each_function():
+    # 測定器の較正: 2 つ目の関数の new Chart は 2 つ目にだけ数え、async function も区切りにする
+    src = ("function a(){\n  _keepRepaint('a', () => a());\n  x = new Chart(c, {});\n}\n"
+           "async function b(){\n  y = new Chart(c, {});\n}\nfunction c(){ return 1; }\n")
+    assert [n for n, _ in _chart_functions(src)] == ["a", "b"]
+
+
 # テンプレートの色の直書き（トークンの 2 ブロックとコメントの外）。許されるのは塗りボタンの上の白文字だけ（DESIGN.md）
 # 色の値の位置（`:` か `=` の直後）だけを見る。本文の「Issue #513」のような番号は 3 桁の16進と同じ形なので拾わない
 _TEMPLATE_HEX_RE = re.compile(r"""[:=]\s*["']?(#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3}))\b""")

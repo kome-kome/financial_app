@@ -113,11 +113,23 @@ if (window.Chart){
   Chart.defaults.borderColor = cssVar('--border-subtle');
   Chart.defaults.font.family = "'Segoe UI', sans-serif";
 }
+// テーマを切り替えたら描き直すグラフ（#1396）。Chart.js のグラフは作った時点の色（cssVar の値）を持つので、
+// グラフを描く関数はグラフを作る（new Chart）より前で「最後の引数で描き直す手順」を登録し、onThemeChange が呼び直す。
+// 描く関数はどれも前のグラフを destroy() してから作るので、呼び直しても重ならない（tests/test_templates_a11y.py が照合）。
+const _chartRepaints = new Map();
+function _keepRepaint(key, fn) { _chartRepaints.set(key, fn); }
+function _repaintCharts() {
+  for (const [key, fn] of _chartRepaints) {
+    try { fn(); } catch (e) { console.warn('グラフの描き直しに失敗:', key, e); }
+  }
+}
+
 window.onThemeChange = function(){
   if (window.Chart){
     Chart.defaults.color = cssVar('--text-secondary');
     Chart.defaults.borderColor = cssVar('--border-subtle');
   }
+  _repaintCharts();
   fetchModelStatus();
 };
 
@@ -280,13 +292,14 @@ document.addEventListener('change', (e) => {
 
 // 横断分布: 理論 vs 実際 の散布図 ＋ 乖離率ヒストグラム
 function renderGapCharts(rows) {
+  _keepRepaint('gap', () => renderGapCharts(rows));
   const card = document.getElementById('gap-charts-card');
   if (!window.Chart) { return; }   // CDN 未読込時は静かにスキップ
 
   // 散布図（対数軸・億円）。market_cap は百万円 → /100 で億円
   const pts = rows.filter(r => (r.actual_market_cap||0) > 0 && (r.predicted_market_cap||0) > 0);
   const scatterData = pts.map(r => ({ x: r.actual_market_cap/100, y: r.predicted_market_cap/100 }));
-  const ptColors = pts.map(r => (r.predicted_market_cap >= r.actual_market_cap) ? 'rgba(16,185,129,.6)' : 'rgba(239,68,68,.6)');
+  const ptColors = pts.map(r => (r.predicted_market_cap >= r.actual_market_cap) ? cssVarAlpha('--status-good', .6) : cssVarAlpha('--val-down', .6));
   let mn = Infinity, mx = -Infinity;
   scatterData.forEach(p => { mn = Math.min(mn, p.x, p.y); mx = Math.max(mx, p.x, p.y); });
   if (!isFinite(mn) || !isFinite(mx) || mn <= 0) { mn = 1; mx = 10; }
@@ -2273,7 +2286,7 @@ function renderSectorOls(data) {
   let html = '';
   // 欠損が多く自動ドロップした説明変数の警告
   if (Array.isArray(data.dropped_features) && data.dropped_features.length) {
-    html += `<div style="margin-bottom:12px;padding:8px 12px;border-left:3px solid var(--status-warn);background:rgba(245,158,11,0.08);font-size:12px;color:var(--status-warn-text)">
+    html += `<div style="margin-bottom:12px;padding:8px 12px;border-left:3px solid var(--status-warn);background:color-mix(in srgb, var(--status-warn) 8%, transparent);font-size:12px;color:var(--status-warn-text)">
       欠損が多いため自動除外した説明変数（${data.dropped_features.length}件）:
       ${data.dropped_features.map(f => `${esc(f.label)}（NULL ${Number(f.missing_rate)}% / ${Number(f.missing)}社）`).join('、')}
     </div>`;
@@ -2283,14 +2296,14 @@ function renderSectorOls(data) {
   if (Number(data.n_excluded_missing) > 0) {
     const byCol = (data.excluded_by_feature || [])
       .map(f => `${esc(f.label)} ${Number(f.missing)}社`).join('・');
-    html += `<div style="margin-bottom:12px;padding:8px 12px;border-left:3px solid var(--status-warn);background:rgba(245,158,11,0.08);font-size:12px;color:var(--status-warn-text)">
+    html += `<div style="margin-bottom:12px;padding:8px 12px;border-left:3px solid var(--status-warn);background:color-mix(in srgb, var(--status-warn) 8%, transparent);font-size:12px;color:var(--status-warn-text)">
       説明変数が空欄のため回帰から外した会社: ${Number(data.n_excluded_missing)}社（${byCol}）。
       推測で埋めずに外しています。前回までの乖離率 ${Number(data.n_removed_stale || 0)}件を消しました。
     </div>`;
   }
   // 業種内欠損で外した説明変数の要約（業種ごとに採用列が違うことを明示・#434）
   if (Number(data.n_sectors_with_dropped_features) > 0) {
-    html += `<div style="margin-bottom:12px;padding:8px 12px;border-left:3px solid var(--accent);background:rgba(124,58,237,0.08);font-size:12px;color:var(--text-muted)">
+    html += `<div style="margin-bottom:12px;padding:8px 12px;border-left:3px solid var(--accent);background:color-mix(in srgb, var(--accent) 8%, transparent);font-size:12px;color:var(--text-muted)">
       業種内の欠損が多く、その業種の回帰からのみ外した説明変数（${Number(data.n_sectors_with_dropped_features)}業種）。
       業種ごとに別の β を推定するモデルのため、採用列も業種別になります（例: 銀行業に売上総利益は存在しない）。
     </div>`;
@@ -2716,6 +2729,7 @@ function _mrrPaintCoefBars(coefs, hostId, legendId) {
 // 「Uで絞った上位N」だけを描くとリスク方向に潰れるため、母集団を描いてフロンティアを見せる。
 // 径は固定（R1 はほぼ一定で径エンコードが無意味なため。R1 はツールチップで参照）。
 function _mrrPaintChart(v) {
+  _keepRepaint('mrr', () => _mrrPaintChart(v));
   const chartCard = document.getElementById('mrr-chart-card');
   const canvas = document.getElementById('chart-mrr-bubble');
   if (!chartCard || !canvas || !window.Chart) return;
@@ -2754,7 +2768,7 @@ function _mrrPaintChart(v) {
   const bc = pts.map(p =>
     p._pareto      ? cssVar('--val-up-text') :
     p._anti_pareto ? cssVar('--val-down-text') :
-    topSet.has(p.edinet_code) ? 'rgba(226,232,240,0.9)' : 'rgba(148,163,184,0.4)'
+    topSet.has(p.edinet_code) ? cssVarAlpha('--text', 0.9) : cssVarAlpha('--text-secondary', 0.4)
   );
   const bw = pts.map(p => (p._pareto || p._anti_pareto) ? 2.5 : (topSet.has(p.edinet_code) ? 1.2 : 0.5));
   const front = pts.filter(p => p._pareto)
@@ -2987,6 +3001,7 @@ function _rrRecompute(view) {
 }
 
 function _rrPaintChart(view, v) {
+  _keepRepaint('rr:' + view.cfg.prefix, () => _rrPaintChart(view, v));
   const c = view.cfg;
   const canvas = document.getElementById(`chart-${c.prefix}-bubble`);
   if (!canvas || !window.Chart) return;
@@ -3020,7 +3035,7 @@ function _rrPaintChart(view, v) {
     type: 'bubble',
     data: {
       datasets: [
-        { label: '全銘柄', data: bubble, backgroundColor: bg, pointStyle: G.styles, rotation: G.rots, borderColor: pts.map(p => p._pareto?cssVar('--val-up-text'):p._anti_pareto?cssVar('--val-down-text'):topSet.has(p.edinet_code)?'rgba(226,232,240,0.9)':'rgba(148,163,184,0.3)'), borderWidth: pts.map(p=>(p._pareto||p._anti_pareto)?2.5:topSet.has(p.edinet_code)?1.2:0.4) },
+        { label: '全銘柄', data: bubble, backgroundColor: bg, pointStyle: G.styles, rotation: G.rots, borderColor: pts.map(p => p._pareto?cssVar('--val-up-text'):p._anti_pareto?cssVar('--val-down-text'):topSet.has(p.edinet_code)?cssVarAlpha('--text', 0.9):cssVarAlpha('--text-secondary', 0.3)), borderWidth: pts.map(p=>(p._pareto||p._anti_pareto)?2.5:topSet.has(p.edinet_code)?1.2:0.4) },
         { label: '効率的フロンティア', data: front.sort((a,b)=>a.x-b.x), type:'line', clip: 0, borderColor:cssVar('--val-up-text'), borderWidth:1.5, pointRadius:0, fill:false, tension:0.3, order:0 },
         { label: '非効率的フロンティア', data: antiFront.sort((a,b)=>a.x-b.x), type:'line', clip: 0, borderColor:cssVar('--val-down-text'), borderWidth:1.5, pointRadius:0, fill:false, tension:0.3, order:0 },
       ]
@@ -3033,8 +3048,8 @@ function _rrPaintChart(view, v) {
         tooltip:{callbacks:{label:ctx=>{const p=ctx.raw._p;if(!p)return'';return[`${esc(p.company_name||p.edinet_code)} (${esc(p.sec_code||'')})`,...c.tooltipLines(p,axisKey),ctx.raw._clip?'▲ 軸範囲外（チャート端に境界表示）':'',p._pareto?'★ 効率的フロンティア':p._anti_pareto?'▼ 非効率的フロンティア':''].filter(Boolean)}}}
       },
       scales:{
-        x:{type:useLogX?'logarithmic':'linear',title:{display:true,text:_RR_AXIS_LABELS[axisKey]||axisKey,color:cssVar('--text-secondary'),font:{size:11}},grid:{color:'rgba(255,255,255,0.05)'},ticks:{color:cssVar('--text-muted')},...(xRange.min!=null?{min:xRange.min,max:xRange.max}:{})},
-        y:{title:{display:true,text:c.yLabel,color:cssVar('--text-secondary'),font:{size:11}},grid:{color:'rgba(255,255,255,0.05)'},ticks:{color:cssVar('--text-muted')},...(yRange.min!=null?{min:yRange.min,max:yRange.max}:{})},
+        x:{type:useLogX?'logarithmic':'linear',title:{display:true,text:_RR_AXIS_LABELS[axisKey]||axisKey,color:cssVar('--text-secondary'),font:{size:11}},grid:{color:cssVar('--border-subtle')},ticks:{color:cssVar('--text-muted')},...(xRange.min!=null?{min:xRange.min,max:xRange.max}:{})},
+        y:{title:{display:true,text:c.yLabel,color:cssVar('--text-secondary'),font:{size:11}},grid:{color:cssVar('--border-subtle')},ticks:{color:cssVar('--text-muted')},...(yRange.min!=null?{min:yRange.min,max:yRange.max}:{})},
       }
     }
   });
@@ -3509,6 +3524,7 @@ function _dlmRecompute() {
 
 // μ̂ × R_macro バブルチャート（効率的フロンティア付き）。
 function _dlmPaintBubbleChart(v) {
+  _keepRepaint('dlm-bubble', () => _dlmPaintBubbleChart(v));
   const canvas = document.getElementById('chart-dlm-bubble');
   if (!canvas || !window.Chart) return;
   if (_dlmBubbleChart) { _dlmBubbleChart.destroy(); _dlmBubbleChart = null; }
@@ -3535,7 +3551,7 @@ function _dlmPaintBubbleChart(v) {
       ? _mrrDColor(p._d, 0, dMax, 0.75)
       : _mrrUColor(p._u, uMin, uMax, topSet.has(p.edinet_code) ? 0.9 : 0.55)
   );
-  const border = pts.map(p => p._pareto ? cssVar('--val-up-text') : p._anti_pareto ? cssVar('--val-down-text') : topSet.has(p.edinet_code) ? 'rgba(226,232,240,0.9)' : 'rgba(148,163,184,0.3)');
+  const border = pts.map(p => p._pareto ? cssVar('--val-up-text') : p._anti_pareto ? cssVar('--val-down-text') : topSet.has(p.edinet_code) ? cssVarAlpha('--text', 0.9) : cssVarAlpha('--text-secondary', 0.3));
   const bw = pts.map(p => (p._pareto || p._anti_pareto) ? 2.5 : topSet.has(p.edinet_code) ? 1.2 : 0.4);
   const front     = pts.filter(p => p._pareto).sort((a, b) => a.r_macro - b.r_macro).map(p => _mrrLineXY(p, 'r_macro', xRange, useLogX));
   const antiFront = pts.filter(p => p._anti_pareto).sort((a, b) => a.r_macro - b.r_macro).map(p => _mrrLineXY(p, 'r_macro', xRange, useLogX));
@@ -3564,8 +3580,8 @@ function _dlmPaintBubbleChart(v) {
         }}}
       },
       scales: {
-        x: { type: useLogX ? 'logarithmic' : 'linear', title: { display: true, text: 'R_macro マクロ起因リスク（年率化）', color: cssVar('--text-secondary'), font: { size: 11 } }, grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: cssVar('--text-muted') }, ...(xRange.min != null ? { min: xRange.min, max: xRange.max } : {}) },
-        y: { title: { display: true, text: 'μ̂ 期待リターン（年率化アルファ）', color: cssVar('--text-secondary'), font: { size: 11 } }, grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: cssVar('--text-muted') }, ...(yRange.min != null ? { min: yRange.min, max: yRange.max } : {}) },
+        x: { type: useLogX ? 'logarithmic' : 'linear', title: { display: true, text: 'R_macro マクロ起因リスク（年率化）', color: cssVar('--text-secondary'), font: { size: 11 } }, grid: { color: cssVar('--border-subtle') }, ticks: { color: cssVar('--text-muted') }, ...(xRange.min != null ? { min: xRange.min, max: xRange.max } : {}) },
+        y: { title: { display: true, text: 'μ̂ 期待リターン（年率化アルファ）', color: cssVar('--text-secondary'), font: { size: 11 } }, grid: { color: cssVar('--border-subtle') }, ticks: { color: cssVar('--text-muted') }, ...(yRange.min != null ? { min: yRange.min, max: yRange.max } : {}) },
       }
     }
   });
@@ -3681,7 +3697,7 @@ function _dlmTableHTML(data, v) {
     const name = r.company_name || r.edinet_code;
     const btn = _rowDetailBtn(i + 1, name,
       `data-click="_dlmSelectRow" data-arg="${esc(r.edinet_code)}" aria-controls="chart-dlm" aria-pressed="${seld}"`);
-    return `<tr style="cursor:pointer;${seld ? 'background:rgba(124,58,237,0.14)' : ''}" data-click="_dlmSelectRow" data-arg="${esc(r.edinet_code)}">
+    return `<tr style="cursor:pointer;${seld ? 'background:color-mix(in srgb, var(--accent) 14%, transparent)' : ''}" data-click="_dlmSelectRow" data-arg="${esc(r.edinet_code)}">
       <td>${btn}</td>
       <td>${esc(r.sec_code || '-')}</td>
       <td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${_companyLink(r.edinet_code, name)}</td>
@@ -3712,6 +3728,7 @@ function _dlmTableHTML(data, v) {
 }
 
 function _dlmPaintChart() {
+  _keepRepaint('dlm', _dlmPaintChart);
   const canvas = document.getElementById('chart-dlm');
   if (!canvas || !window.Chart || !_dlmData) return;
   if (_dlmChart) { _dlmChart.destroy(); _dlmChart = null; }
@@ -3722,7 +3739,7 @@ function _dlmPaintChart() {
   if (!ser) return;
   const isAlpha = _dlmSeries === 'alpha';
   const title = isAlpha ? 'α（週次・潜在アルファ）' : ('β: ' + ((_dlmData.factor_labels || {})[_dlmSeries] || _dlmSeries));
-  const band = 'rgba(124,58,237,0.16)';
+  const band = cssVarAlpha('--accent', 0.16);
   _dlmChart = new Chart(canvas, {
     type: 'line',
     data: {
@@ -3741,8 +3758,8 @@ function _dlmPaintChart() {
         tooltip: { mode: 'index', intersect: false },
       },
       scales: {
-        x: { type: 'category', grid: { color: 'rgba(255,255,255,0.04)' }, ticks: { color: cssVar('--text-muted'), maxTicksLimit: 8 } },
-        y: { grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { color: cssVar('--text-muted') } },
+        x: { type: 'category', grid: { color: cssVar('--border-subtle') }, ticks: { color: cssVar('--text-muted'), maxTicksLimit: 8 } },
+        y: { grid: { color: cssVar('--border-subtle') }, ticks: { color: cssVar('--text-muted') } },
       }
     }
   });
