@@ -399,6 +399,7 @@ function renderPerf(labels, recs){
 }
 
 function drawPL(){
+  _keepRepaint('perf', drawPL);
   const { labels, recs } = plState;
   if (!recs) return;
   if (charts.perf){ charts.perf.destroy(); }
@@ -446,6 +447,7 @@ function drawPL(){
 }
 
 function renderMargin(labels, recs){
+  _keepRepaint('margin', () => renderMargin(labels, recs));
   const ctx = document.getElementById('chart-margin');
   charts.margin = new Chart(ctx, {
     type:'line',
@@ -551,6 +553,7 @@ function renderBS(labels, recs){
 }
 
 function drawBS(){
+  _keepRepaint('bs', drawBS);
   const { labels, recs } = bsState;
   if (!recs) return;
   if (charts.bs){ charts.bs.destroy(); }
@@ -584,6 +587,7 @@ function drawBS(){
 
 // ── 有形固定資産の内訳（建物/機械/その他有形）。純額是正の成果が見える ──
 function renderPPE(labels, recs){
+  _keepRepaint('ppe', () => renderPPE(labels, recs));
   const canvas = document.getElementById('chart-ppe');
   if (!canvas) return;
   const card = canvas.closest('.chart-card');
@@ -614,6 +618,7 @@ function renderPPE(labels, recs){
 //  経常利益・特別損益は JGAAP 固有のため、いずれも開示が無い企業はカード退避。
 //  税引前利益は収集カバレッジが低いため使わず、特別損益は収集済みの実額を直接描く。
 function renderProfitStages(labels, recs){
+  _keepRepaint('profitStages', () => renderProfitStages(labels, recs));
   const canvas = document.getElementById('chart-profit-stages');
   if (!canvas) return;
   const card = canvas.closest('.chart-card');
@@ -643,6 +648,7 @@ function renderProfitStages(labels, recs){
 
 // ── 研究開発費・減価償却費・EBITDA（全 null の企業はカード退避）──
 function renderRdDep(labels, recs){
+  _keepRepaint('rdDep', () => renderRdDep(labels, recs));
   const canvas = document.getElementById('chart-rd-dep');
   if (!canvas) return;
   const card = canvas.closest('.chart-card');
@@ -676,6 +682,7 @@ function renderCF(labels, recs){
 }
 
 function drawCF(){
+  _keepRepaint('cf', drawCF);
   const { labels, recs } = cfState;
   if (!recs) return;
   if (charts.cf){ charts.cf.destroy(); charts.cf = null; }
@@ -742,6 +749,7 @@ function drawCF(){
 }
 
 function renderPsh(labels, recs){
+  _keepRepaint('psh', () => renderPsh(labels, recs));
   charts.psh = new Chart(document.getElementById('chart-psh'), {
     type:'bar',
     data:{ labels, datasets:[
@@ -759,6 +767,7 @@ function renderPsh(labels, recs){
 }
 
 function renderDiv(labels, recs){
+  _keepRepaint('div', () => renderDiv(labels, recs));
   charts.div = new Chart(document.getElementById('chart-div'), {
     type:'line',
     data:{ labels, datasets:[
@@ -771,6 +780,7 @@ function renderDiv(labels, recs){
 }
 
 function renderValRatio(labels, recs){
+  _keepRepaint('valratio', () => renderValRatio(labels, recs));
   charts.valratio = new Chart(document.getElementById('chart-valratio'), {
     type:'line',
     data:{ labels, datasets:[
@@ -782,6 +792,7 @@ function renderValRatio(labels, recs){
 }
 
 function renderMcap(labels, recs){
+  _keepRepaint('mcap', () => renderMcap(labels, recs));
   charts.mcap = new Chart(document.getElementById('chart-mcap'), {
     type:'bar',
     data:{ labels, datasets:[
@@ -799,6 +810,7 @@ function renderMcap(labels, recs){
 }
 
 function renderPrice(hist){
+  _keepRepaint('price', () => renderPrice(hist));
   const box = document.getElementById('price-empty');
   if (charts.price){ charts.price.destroy(); delete charts.price; }
   if (!hist || hist.length === 0){ if (box) box.style.display = 'block'; return; }
@@ -817,6 +829,7 @@ function renderPrice(hist){
 }
 
 function renderZscore(latest){
+  _keepRepaint('zscore', () => renderZscore(latest));
   const z = latest.zscore || {};
   const keys = ['z_revenue','z_op_margin','z_roe','z_equity_ratio','z_cf_ratio','z_eps','z_de_ratio','z_nc_ratio'];
   const vals = keys.map(k => (z[k]==null || isNaN(z[k])) ? 0 : z[k]);
@@ -833,6 +846,7 @@ function renderZscore(latest){
 }
 
 function renderNC(labels, recs){
+  _keepRepaint('nc', () => renderNC(labels, recs));
   charts.nc = new Chart(document.getElementById('chart-nc'), {
     type:'bar',
     data:{ labels, datasets:[
@@ -906,12 +920,16 @@ async function loadPeers(){
     <tbody>${rows}</tbody></table>`;
 
   const names = top.map(p => p.name.length > 8 ? p.name.slice(0, 8) + '…' : p.name);
-  const colors = top.map(p => p.edinet_code === curCompany.code ? cssVar('--accent-text') : cssVar('--text-muted'));
-  peerBar('chart-peer-opm', names, top.map(p => p.latest.pl.op_margin), colors, '営業利益率(%)');
-  peerBar('chart-peer-roe', names, top.map(p => p.latest.val.roe), colors, 'ROE(%)');
+  const mine = top.map(p => p.edinet_code === curCompany.code);
+  peerBar('chart-peer-opm', names, top.map(p => p.latest.pl.op_margin), mine, '営業利益率(%)');
+  peerBar('chart-peer-roe', names, top.map(p => p.latest.val.roe), mine, 'ROE(%)');
 }
 
-function peerBar(canvasId, names, data, colors, label){
+// mine: 各棒が表示中の企業か。色は描くときに決める（前もって cssVar で決めた色を渡すと、
+// テーマを切り替えて描き直しても前のテーマの色のまま残る・#1401）。
+function peerBar(canvasId, names, data, mine, label){
+  _keepRepaint(canvasId, () => peerBar(canvasId, names, data, mine, label));
+  const colors = mine.map(m => cssVar(m ? '--accent-text' : '--text-muted'));
   if (charts[canvasId]){ charts[canvasId].destroy(); }
   charts[canvasId] = new Chart(document.getElementById(canvasId), {
     type:'bar',
@@ -937,10 +955,14 @@ async function init(){
 }
 init();
 
+// テーマを切り替えたら、今のグラフを全部消してから、登録した手順で描き直す（#1401）。財務・株価・同業は
+// 取り直さない（取り直すと画面が「読み込み中…」に置き換わり、同業比較は描き直されずに前の色で残っていた）。
+// 描く関数の中には前のグラフを消さないものがあるので、先に destroyCharts() で全部消す。
 window.onThemeChange = function(){
   if (window.Chart){
     Chart.defaults.color = cssVar('--text-secondary');
     Chart.defaults.borderColor = cssVar('--border-subtle');
   }
-  if (curCompany.code) loadCompany(curCompany.code);
+  destroyCharts();
+  _repaintCharts();
 };
