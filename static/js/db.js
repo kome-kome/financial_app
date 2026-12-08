@@ -705,12 +705,3 @@ document.getElementById('drill-code').addEventListener('keypress', e => {
   await initAuth();
   loadRelations(loadTables());
 })();
-
-// テーマ切替時、動的DOM（スキーマ・統計）を再描画する。色は #1394 で var(--…) へ移したので、
-// 色のためだけなら描き直しは要らない（外すかは #1397）。リレーション図は色を CSS クラスで当てている。
-window.onThemeChange = function(){
-  if(state.selectedTable){
-    loadSchema(state.selectedTable);
-    loadStats(state.selectedTable);
-  }
-};

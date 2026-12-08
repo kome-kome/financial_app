@@ -130,7 +130,6 @@ window.onThemeChange = function(){
     Chart.defaults.borderColor = cssVar('--border-subtle');
   }
   _repaintCharts();
-  fetchModelStatus();
 };
 
 // 期待リターンの列名（#1262・CONTEXT.md「画面の表記」）。保存済みの表と実行後の表が同じ名前を読む。

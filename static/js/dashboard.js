@@ -104,6 +104,5 @@ async function loadStats() {
 
 
 
-window.onThemeChange = loadStats;
 initAuth();
 loadStats();

@@ -409,6 +409,44 @@ def test_chart_function_splitter_finds_each_function():
     assert [n for n, _ in _chart_functions(src)] == ["a", "b"]
 
 
+# テーマ切替（`onThemeChange`）では API を取り直さない（#1397）。HTML・SVG の色は var(--…) なので
+# ブラウザが塗り替え、Chart.js のグラフは描いた時点の引数で描き直せる。取り直すと、切り替えるたびに
+# 本番では写しの DB へ問い合わせが走る。例外は理由と issue を書いて足す（空の理由は不可）。
+_ON_THEME_RE = re.compile(r"window\.onThemeChange\s*=(?!=)\s*(function\s*\(\)\s*\{.*?\n\};|[^;\n]+;)", re.S)
+_REFETCH_CALL_RE = re.compile(r"\b(?:apiFetch|fetch\w*|load\w*)\b")
+THEME_CHANGE_REFETCH_EXEMPT = {
+    "company.js": "exempt: グラフ 15 個の描き直しを loadCompany の取り直しで兼ねている。描き直しだけにするのは #1401",
+}
+
+
+def _theme_change_refetches(text):
+    return [m.group(0) for h in _ON_THEME_RE.finditer(text) for m in _REFETCH_CALL_RE.finditer(h.group(1))]
+
+
+def test_theme_change_does_not_refetch():
+    found = {_name(p): calls for p in STATIC_JS
+             for calls in [_theme_change_refetches(_read(p))]
+             if calls and _name(p) not in THEME_CHANGE_REFETCH_EXEMPT}
+    assert not found, f"onThemeChange が API を取り直している（色は var(--…)・グラフは描き直しで足りる・#1397）: {found}"
+    for name, reason in THEME_CHANGE_REFETCH_EXEMPT.items():
+        assert reason.startswith("exempt: ") and reason.strip() != "exempt:", f"{name} の例外に理由が無い"
+        # 直したのに例外が残ると、次の取り直しを見逃す
+        assert _theme_change_refetches(_read(next(p for p in STATIC_JS if _name(p) == name))), (
+            f"{name} はもう取り直していない。THEME_CHANGE_REFETCH_EXEMPT から外す")
+
+
+def test_theme_change_refetch_detector_catches_both_forms():
+    """測定器の較正: 関数を渡す形と関数の本文の両方を拾い、描き直しと呼び出し側は拾わない。"""
+    assert _theme_change_refetches("window.onThemeChange = loadStats;\n") == ["loadStats"]
+    assert _theme_change_refetches(
+        "window.onThemeChange = function(){\n  _repaintCharts();\n  fetchModelStatus();\n};\n") == ["fetchModelStatus"]
+    assert _theme_change_refetches(
+        "window.onThemeChange = function(){\n  if (window.Chart){\n    Chart.defaults.color = cssVar('--x');\n"
+        "  }\n  _repaintCharts();\n};\n") == []
+    assert _theme_change_refetches(
+        "if (typeof window.onThemeChange === 'function') window.onThemeChange();\n") == []
+
+
 # テンプレートの色の直書き（トークンの 2 ブロックとコメントの外）。許されるのは塗りボタンの上の白文字だけ（DESIGN.md）
 # 色の値の位置（`:` か `=` の直後）だけを見る。本文の「Issue #513」のような番号は 3 桁の16進と同じ形なので拾わない
 _TEMPLATE_HEX_RE = re.compile(r"""[:=]\s*["']?(#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3}))\b""")
