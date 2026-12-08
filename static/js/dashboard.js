@@ -19,16 +19,16 @@ async function loadStats() {
       const behind = d.expected_latest_year - d.latest_year;
       const periodStr = d.latest_period_end ? `期末: ${d.latest_period_end}` : '';
       if (behind <= 0) {
-        yearEl.style.color = cssVar('--status-good');
-        yearMeta.innerHTML = `${periodStr}<br><span style="color:${cssVar('--status-good-text')}">✓ 最新年度を取得済み</span>`;
+        yearEl.style.color = 'var(--status-good)';
+        yearMeta.innerHTML = `${periodStr}<br><span style="color:var(--status-good-text)">✓ 最新年度を取得済み</span>`;
         yearCard.classList.remove('warn','alert');
       } else if (behind === 1) {
-        yearEl.style.color = cssVar('--status-warn-text');
-        yearMeta.innerHTML = `${periodStr}<br><span style="color:${cssVar('--status-warn-text')}">期待: ${d.expected_latest_year}（${behind}年遅れ）</span>`;
+        yearEl.style.color = 'var(--status-warn-text)';
+        yearMeta.innerHTML = `${periodStr}<br><span style="color:var(--status-warn-text)">期待: ${d.expected_latest_year}（${behind}年遅れ）</span>`;
         yearCard.classList.add('warn'); yearCard.classList.remove('alert');
       } else {
-        yearEl.style.color = cssVar('--status-bad-text');
-        yearMeta.innerHTML = `${periodStr}<br><span style="color:${cssVar('--status-bad-text')}">期待: ${d.expected_latest_year}（${behind}年遅れ）</span>`;
+        yearEl.style.color = 'var(--status-bad-text)';
+        yearMeta.innerHTML = `${periodStr}<br><span style="color:var(--status-bad-text)">期待: ${d.expected_latest_year}（${behind}年遅れ）</span>`;
         yearCard.classList.add('alert'); yearCard.classList.remove('warn');
       }
     } else {
@@ -37,11 +37,11 @@ async function loadStats() {
 
     // データ鮮度カード
     const FRESH_LABELS = {
-      fresh:    {text: '最新',     cls: 'fr-fresh',    color: cssVar('--status-good-text')},
-      ok:       {text: '良好',     cls: 'fr-ok',       color: cssVar('--status-info-text')},
-      stale:    {text: 'やや古い', cls: 'fr-stale',    color: cssVar('--status-warn-text')},
-      outdated: {text: '古い',     cls: 'fr-outdated', color: cssVar('--status-bad-text')},
-      empty:    {text: 'データなし', cls: 'fr-empty',  color: cssVar('--text-muted')},
+      fresh:    {text: '最新',     cls: 'fr-fresh',    color: 'var(--status-good-text)'},
+      ok:       {text: '良好',     cls: 'fr-ok',       color: 'var(--status-info-text)'},
+      stale:    {text: 'やや古い', cls: 'fr-stale',    color: 'var(--status-warn-text)'},
+      outdated: {text: '古い',     cls: 'fr-outdated', color: 'var(--status-bad-text)'},
+      empty:    {text: 'データなし', cls: 'fr-empty',  color: 'var(--text-muted)'},
     };
     const f = FRESH_LABELS[d.freshness] || FRESH_LABELS.empty;
     const freshDaysEl  = document.getElementById('stat-fresh-days');

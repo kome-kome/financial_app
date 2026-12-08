@@ -15,7 +15,7 @@ async function checkApi(){
   try{
     const d = await apiFetch('/api/stats');
     document.getElementById('s-api').textContent='接続OK';
-    document.getElementById('s-api').style.color=cssVar('--status-good');
+    document.getElementById('s-api').style.color='var(--status-good)';
     document.getElementById('s-companies').textContent=d.companies.toLocaleString();
     document.getElementById('s-records').textContent=d.records.toLocaleString();
     document.getElementById('s-year').textContent=d.latest_year||'-';
@@ -27,7 +27,7 @@ async function checkApi(){
     initWizardState();
   }catch(e){
     document.getElementById('s-api').textContent='接続失敗';
-    document.getElementById('s-api').style.color=cssVar('--status-bad');
+    document.getElementById('s-api').style.color='var(--status-bad)';
     renderSchedule(null);          // 「読み込み中…」のまま残さない（足跡を読めなかったと出す）
     log('API接続失敗: '+e.message,'error');
   }
@@ -73,30 +73,30 @@ async function loadEdinetCoverage(){
   try{
     const d = await apiFetch('/api/collect/edinet-coverage');
     const pct = d.coverage_pct;
-    const barColor = pct >= 80 ? cssVar('--status-good') : pct >= 50 ? cssVar('--status-warn') : cssVar('--status-bad');
+    const barColor = pct >= 80 ? 'var(--status-good)' : pct >= 50 ? 'var(--status-warn)' : 'var(--status-bad)';
     let html = `
       <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px">
-        <div style="background:${cssVar('--bg-sunken')};border-radius:6px;padding:10px;text-align:center">
+        <div style="background:var(--bg-sunken);border-radius:6px;padding:10px;text-align:center">
           <div class="text-sm">登録企業数</div>
-          <div style="font-size:18px;font-weight:700;color:${cssVar('--accent-text')}">${d.total_companies.toLocaleString()}</div>
+          <div style="font-size:18px;font-weight:700;color:var(--accent-text)">${d.total_companies.toLocaleString()}</div>
         </div>
-        <div style="background:${cssVar('--bg-sunken')};border-radius:6px;padding:10px;text-align:center">
+        <div style="background:var(--bg-sunken);border-radius:6px;padding:10px;text-align:center">
           <div class="text-sm">財務データあり</div>
-          <div style="font-size:18px;font-weight:700;color:${cssVar('--status-good')}">${d.with_records.toLocaleString()}</div>
+          <div style="font-size:18px;font-weight:700;color:var(--status-good)">${d.with_records.toLocaleString()}</div>
         </div>
-        <div style="background:${cssVar('--bg-sunken')};border-radius:6px;padding:10px;text-align:center">
+        <div style="background:var(--bg-sunken);border-radius:6px;padding:10px;text-align:center">
           <div class="text-sm">財務データなし</div>
-          <div style="font-size:18px;font-weight:700;color:${cssVar('--status-bad')}">${d.without_records.toLocaleString()}</div>
+          <div style="font-size:18px;font-weight:700;color:var(--status-bad)">${d.without_records.toLocaleString()}</div>
         </div>
       </div>
       <div style="margin-bottom:12px">
-        <div style="display:flex;justify-content:space-between;font-size:11px;color:${cssVar('--text-muted')};margin-bottom:3px">
+        <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text-muted);margin-bottom:3px">
           <span>収録率</span><span>${pct}%</span>
         </div>
         <div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><div class="progress-fill" style="width:${pct}%;background:${barColor}"></div></div>
       </div>`;
     if(d.year_coverage && d.year_coverage.length){
-      html += `<div style="font-size:11px;color:${cssVar('--text-muted')};margin-bottom:4px">年度別収録社数（2019年以降）</div>`;
+      html += `<div style="font-size:11px;color:var(--text-muted);margin-bottom:4px">年度別収録社数（2019年以降）</div>`;
       html += '<div style="overflow-x:auto"><table style="width:100%"><thead><tr><th>年度</th><th>収録社数</th></tr></thead><tbody>';
       d.year_coverage.forEach(r=>{
         html += `<tr><td>${Number(r.year)}年度</td><td>${Number(r.count).toLocaleString()}社</td></tr>`;
@@ -104,7 +104,7 @@ async function loadEdinetCoverage(){
       html += '</tbody></table></div>';
     }
     el.innerHTML = html;
-  }catch(e){ el.innerHTML = `<p class="text-sm" style="color:${cssVar('--status-bad')};text-align:center;padding:10px">取得失敗: ${esc(e.message)}</p>`; }
+  }catch(e){ el.innerHTML = `<p class="text-sm" style="color:var(--status-bad);text-align:center;padding:10px">取得失敗: ${esc(e.message)}</p>`; }
 }
 
 // ── 株価カバレッジ ──────────────────────────────────────────────────
@@ -114,30 +114,30 @@ async function loadMarketCoverage(){
   try{
     const d = await apiFetch('/api/collect/market-coverage');
     const pct = d.coverage_pct;
-    const barColor = pct >= 80 ? cssVar('--status-good') : pct >= 50 ? cssVar('--status-warn') : cssVar('--status-bad');
+    const barColor = pct >= 80 ? 'var(--status-good)' : pct >= 50 ? 'var(--status-warn)' : 'var(--status-bad)';
     el.innerHTML = `
       <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px">
-        <div style="background:${cssVar('--bg-sunken')};border-radius:6px;padding:10px;text-align:center">
+        <div style="background:var(--bg-sunken);border-radius:6px;padding:10px;text-align:center">
           <div class="text-sm">証券コードあり</div>
-          <div style="font-size:18px;font-weight:700;color:${cssVar('--accent-text')}">${d.total_with_sec.toLocaleString()}</div>
+          <div style="font-size:18px;font-weight:700;color:var(--accent-text)">${d.total_with_sec.toLocaleString()}</div>
         </div>
-        <div style="background:${cssVar('--bg-sunken')};border-radius:6px;padding:10px;text-align:center">
+        <div style="background:var(--bg-sunken);border-radius:6px;padding:10px;text-align:center">
           <div class="text-sm">株価データあり</div>
-          <div style="font-size:18px;font-weight:700;color:${cssVar('--status-good')}">${d.with_market_data.toLocaleString()}</div>
+          <div style="font-size:18px;font-weight:700;color:var(--status-good)">${d.with_market_data.toLocaleString()}</div>
         </div>
-        <div style="background:${cssVar('--bg-sunken')};border-radius:6px;padding:10px;text-align:center">
+        <div style="background:var(--bg-sunken);border-radius:6px;padding:10px;text-align:center">
           <div class="text-sm">株価データなし</div>
-          <div style="font-size:18px;font-weight:700;color:${cssVar('--status-bad')}">${d.without_market_data.toLocaleString()}</div>
+          <div style="font-size:18px;font-weight:700;color:var(--status-bad)">${d.without_market_data.toLocaleString()}</div>
         </div>
       </div>
       <div style="margin-bottom:10px">
-        <div style="display:flex;justify-content:space-between;font-size:11px;color:${cssVar('--text-muted')};margin-bottom:3px">
+        <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text-muted);margin-bottom:3px">
           <span>取得率</span><span>${pct}%</span>
         </div>
         <div class="progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><div class="progress-fill" style="width:${pct}%;background:${barColor}"></div></div>
       </div>
       <div class="text-sm">最終更新: ${esc(d.latest_update || '未取得')}</div>`;
-  }catch(e){ el.innerHTML = `<p class="text-sm" style="color:${cssVar('--status-bad')};text-align:center;padding:10px">取得失敗: ${esc(e.message)}</p>`; }
+  }catch(e){ el.innerHTML = `<p class="text-sm" style="color:var(--status-bad);text-align:center;padding:10px">取得失敗: ${esc(e.message)}</p>`; }
 }
 
 // ── データ品質 ───────────────────────────────────────────────────────
@@ -146,14 +146,14 @@ async function loadQualityReport(){
   el.innerHTML = '<p class="text-sm" style="text-align:center;padding:40px 0"><span class="spinner"></span> チェック中...</p>';
   try{
     const d = await apiFetch('/api/collect/data-quality');
-    let html = `<div class="text-sm" style="color:${cssVar('--text-muted')};margin-bottom:12px">チェック日時: ${esc(d.checked_at)}</div>`;
+    let html = `<div class="text-sm" style="color:var(--text-muted);margin-bottom:12px">チェック日時: ${esc(d.checked_at)}</div>`;
 
     // NULL率
     html += `<div class="card" style="margin-bottom:12px">
       <div class="section-title">必須フィールドのNULL率</div>
       <div style="overflow-x:auto"><table><thead><tr><th>フィールド</th><th>NULLレコード数</th><th>NULL率</th></tr></thead><tbody>`;
     d.null_fields.forEach(r=>{
-      const color = r.null_pct < 10 ? cssVar('--status-good') : r.null_pct < 30 ? cssVar('--status-warn') : cssVar('--status-bad');
+      const color = r.null_pct < 10 ? 'var(--status-good)' : r.null_pct < 30 ? 'var(--status-warn)' : 'var(--status-bad)';
       html += `<tr><td>${esc(r.label)}</td><td>${Number(r.null_count).toLocaleString()}</td>
         <td style="color:${color};font-weight:600">${Number(r.null_pct)}%</td></tr>`;
     });
@@ -163,11 +163,11 @@ async function loadQualityReport(){
     html += `<div class="card" style="margin-bottom:12px">
       <div class="section-title">外れ値チェック</div>`;
     if(d.outliers.length === 0){
-      html += `<p class="text-sm" style="color:${cssVar('--status-good')}">外れ値は検出されませんでした ✓</p>`;
+      html += `<p class="text-sm" style="color:var(--status-good)">外れ値は検出されませんでした ✓</p>`;
     } else {
       html += '<div style="overflow-x:auto"><table><thead><tr><th>条件</th><th>件数</th></tr></thead><tbody>';
       d.outliers.forEach(r=>{
-        html += `<tr><td>${esc(r.label)}</td><td style="color:${cssVar('--status-warn')};font-weight:600">${Number(r.count).toLocaleString()}</td></tr>`;
+        html += `<tr><td>${esc(r.label)}</td><td style="color:var(--status-warn);font-weight:600">${Number(r.count).toLocaleString()}</td></tr>`;
       });
       html += '</tbody></table></div>';
     }
@@ -178,21 +178,21 @@ async function loadQualityReport(){
     html += `<div class="card">
       <div class="section-title">収録状況サマリー</div>
       <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px">
-        <div style="background:${cssVar('--bg-sunken')};border-radius:6px;padding:10px">
+        <div style="background:var(--bg-sunken);border-radius:6px;padding:10px">
           <div class="text-sm">収録企業数</div>
-          <div style="font-size:18px;font-weight:700;color:${cssVar('--accent-text')}">${Number(ys.total_companies).toLocaleString()}</div>
+          <div style="font-size:18px;font-weight:700;color:var(--accent-text)">${Number(ys.total_companies).toLocaleString()}</div>
         </div>
-        <div style="background:${cssVar('--bg-sunken')};border-radius:6px;padding:10px">
+        <div style="background:var(--bg-sunken);border-radius:6px;padding:10px">
           <div class="text-sm">3年以上データあり</div>
-          <div style="font-size:18px;font-weight:700;color:${cssVar('--status-good')}">${Number(ys.three_or_more_years).toLocaleString()}</div>
+          <div style="font-size:18px;font-weight:700;color:var(--status-good)">${Number(ys.three_or_more_years).toLocaleString()}</div>
         </div>
-        <div style="background:${cssVar('--bg-sunken')};border-radius:6px;padding:10px">
+        <div style="background:var(--bg-sunken);border-radius:6px;padding:10px">
           <div class="text-sm">1年分のみ</div>
-          <div style="font-size:18px;font-weight:700;color:${cssVar('--status-warn')}">${Number(ys.single_year_only).toLocaleString()}</div>
+          <div style="font-size:18px;font-weight:700;color:var(--status-warn)">${Number(ys.single_year_only).toLocaleString()}</div>
         </div>
-        <div style="background:${cssVar('--bg-sunken')};border-radius:6px;padding:10px">
+        <div style="background:var(--bg-sunken);border-radius:6px;padding:10px">
           <div class="text-sm">株価データなし</div>
-          <div style="font-size:18px;font-weight:700;color:${cssVar('--status-bad')}">${Number(ys.no_market_data).toLocaleString()}</div>
+          <div style="font-size:18px;font-weight:700;color:var(--status-bad)">${Number(ys.no_market_data).toLocaleString()}</div>
         </div>
       </div>
     </div>`;
@@ -201,23 +201,23 @@ async function loadQualityReport(){
     if(d.accounting_standard && d.accounting_standard.length){
       html += `<div class="card" style="margin-top:12px">
         <div class="section-title">会計基準別の品質サマリー</div>
-        <p class="text-sm" style="color:${cssVar('--text-muted')};margin-bottom:8px">IFRS と JGAAP では純資産・営業利益・1株指標の定義に差があるため、両者を混在して回帰すると係数が歪む可能性があります。</p>`;
+        <p class="text-sm" style="color:var(--text-muted);margin-bottom:8px">IFRS と JGAAP では純資産・営業利益・1株指標の定義に差があるため、両者を混在して回帰すると係数が歪む可能性があります。</p>`;
       d.accounting_standard.forEach(grp=>{
-        html += `<div style="background:${cssVar('--bg-sunken')};border-radius:6px;padding:10px;margin-bottom:8px">
+        html += `<div style="background:var(--bg-sunken);border-radius:6px;padding:10px;margin-bottom:8px">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-            <span style="font-weight:600;color:${cssVar('--accent-text')}">${esc(grp.standard)}</span>
-            <span class="text-sm" style="color:${cssVar('--text-muted')}">${Number(grp.total).toLocaleString()} 件（全体の ${grp.share_pct}%）</span>
+            <span style="font-weight:600;color:var(--accent-text)">${esc(grp.standard)}</span>
+            <span class="text-sm" style="color:var(--text-muted)">${Number(grp.total).toLocaleString()} 件（全体の ${grp.share_pct}%）</span>
           </div>
           <div style="overflow-x:auto"><table><thead><tr>
             <th>フィールド</th><th>NULL 率</th><th>外れ値 率</th>
           </tr></thead><tbody>`;
         grp.fields.forEach(f=>{
-          const nullColor = f.null_pct < 10 ? cssVar('--status-good') : f.null_pct < 30 ? cssVar('--status-warn') : cssVar('--status-bad');
+          const nullColor = f.null_pct < 10 ? 'var(--status-good)' : f.null_pct < 30 ? 'var(--status-warn)' : 'var(--status-bad)';
           const hasOutlier = (f.outlier_pct !== undefined);
-          const outColor = hasOutlier ? (f.outlier_pct < 1 ? cssVar('--status-good') : f.outlier_pct < 5 ? cssVar('--status-warn') : cssVar('--status-bad')) : cssVar('--text-muted');
+          const outColor = hasOutlier ? (f.outlier_pct < 1 ? 'var(--status-good)' : f.outlier_pct < 5 ? 'var(--status-warn)' : 'var(--status-bad)') : 'var(--text-muted)';
           const outCell = hasOutlier
             ? `<span style="color:${outColor}">${Number(f.outlier_pct).toFixed(2)}% (${Number(f.outlier_count).toLocaleString()})</span>`
-            : `<span style="color:${cssVar('--text-muted')}">—</span>`;
+            : `<span style="color:var(--text-muted)">—</span>`;
           html += `<tr>
             <td>${esc(f.label)}</td>
             <td><span style="color:${nullColor}">${Number(f.null_pct)}% (${Number(f.null_count).toLocaleString()})</span></td>
@@ -230,7 +230,7 @@ async function loadQualityReport(){
     }
 
     el.innerHTML = html;
-  }catch(e){ el.innerHTML = `<p class="text-sm" style="color:${cssVar('--status-bad')};text-align:center;padding:20px">チェック失敗: ${esc(e.message)}</p>`; }
+  }catch(e){ el.innerHTML = `<p class="text-sm" style="color:var(--status-bad);text-align:center;padding:20px">チェック失敗: ${esc(e.message)}</p>`; }
 }
 
 // ── スマート収集 ─────────────────────────────────────────────────────
@@ -246,7 +246,7 @@ async function startSmartCollection(force=false){
     const badge = document.getElementById('smart-mode-badge');
     badge.style.display   = 'block';
     badge.textContent     = '判定中...';
-    badge.style.color     = cssVar('--text-secondary');
+    badge.style.color     = 'var(--text-secondary)';
     document.getElementById('btn-smart').disabled        = true;
     document.getElementById('btn-smart-stop').style.display = '';
     _startSmartSSE();
@@ -303,13 +303,13 @@ function _startSmartSSE(){
         const badge = document.getElementById('smart-mode-badge');
         if(modeLog.includes('差分収集モード')){
           badge.textContent = '差分モード（全社収集済み）';
-          badge.style.color = cssVar('--status-good');
+          badge.style.color = 'var(--status-good)';
         } else if(modeLog.includes('初回チャンク')){
           badge.textContent = 'チャンク 1 / 25（初回収集）';
-          badge.style.color = cssVar('--accent-text');
+          badge.style.color = 'var(--accent-text)';
         } else {
           const m = modeLog.match(/チャンク(\d+)（先着(\d+)社/);
-          if(m){ badge.textContent = `チャンク ${m[1]} / 25（先着${m[2]}社）`; badge.style.color = cssVar('--status-warn'); }
+          if(m){ badge.textContent = `チャンク ${m[1]} / 25（先着${m[2]}社）`; badge.style.color = 'var(--status-warn)'; }
         }
       }
       d.new_logs.forEach(msg => log(msg,'info'));
@@ -502,7 +502,7 @@ function updatePager(total, page, limit) {
   const info = document.createElement('span');
   info.className = 'text-sm';
   info.textContent = `${page + 1} / ${totalPages}ページ`;
-  info.style.cssText = `align-self:center;color:${cssVar('--text-secondary')}`;
+  info.style.cssText = `align-self:center;color:var(--text-secondary)`;
   const next = document.createElement('button');
   next.className = 'btn btn-secondary btn-sm';
   next.textContent = '次へ →';
@@ -576,24 +576,24 @@ async function loadHistoryCoverage(){
     const d = await apiFetch('/api/collect/history/coverage');
     el.innerHTML = `
       <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px">
-        <div style="background:${cssVar('--bg-sunken')};border-radius:6px;padding:10px;text-align:center">
+        <div style="background:var(--bg-sunken);border-radius:6px;padding:10px;text-align:center">
           <div class="text-sm">収録企業数</div>
-          <div style="font-size:18px;font-weight:700;color:${cssVar('--accent-text')}">${Number(d.companies).toLocaleString()}</div>
+          <div style="font-size:18px;font-weight:700;color:var(--accent-text)">${Number(d.companies).toLocaleString()}</div>
         </div>
-        <div style="background:${cssVar('--bg-sunken')};border-radius:6px;padding:10px;text-align:center">
+        <div style="background:var(--bg-sunken);border-radius:6px;padding:10px;text-align:center">
           <div class="text-sm">総レコード数</div>
-          <div style="font-size:18px;font-weight:700;color:${cssVar('--status-info')}">${Number(d.records).toLocaleString()}</div>
+          <div style="font-size:18px;font-weight:700;color:var(--status-info)">${Number(d.records).toLocaleString()}</div>
         </div>
-        <div style="background:${cssVar('--bg-sunken')};border-radius:6px;padding:10px;text-align:center">
+        <div style="background:var(--bg-sunken);border-radius:6px;padding:10px;text-align:center">
           <div class="text-sm">最古データ日</div>
-          <div style="font-size:14px;font-weight:600;color:${cssVar('--text-secondary')}">${esc(d.oldest_date||'未収集')}</div>
+          <div style="font-size:14px;font-weight:600;color:var(--text-secondary)">${esc(d.oldest_date||'未収集')}</div>
         </div>
-        <div style="background:${cssVar('--bg-sunken')};border-radius:6px;padding:10px;text-align:center">
+        <div style="background:var(--bg-sunken);border-radius:6px;padding:10px;text-align:center">
           <div class="text-sm">最新データ日</div>
-          <div style="font-size:14px;font-weight:600;color:${cssVar('--status-good')}">${esc(d.newest_date||'未収集')}</div>
+          <div style="font-size:14px;font-weight:600;color:var(--status-good)">${esc(d.newest_date||'未収集')}</div>
         </div>
       </div>`;
-  }catch(e){ el.innerHTML = `<p class="text-sm" style="color:${cssVar('--status-bad')};text-align:center;padding:10px">取得失敗: ${esc(e.message)}</p>`; }
+  }catch(e){ el.innerHTML = `<p class="text-sm" style="color:var(--status-bad);text-align:center;padding:10px">取得失敗: ${esc(e.message)}</p>`; }
 }
 
 // ── J-Quants 収集 ───────────────────────────────────────────────────
@@ -683,11 +683,11 @@ async function loadMacroCoverage(){
     const catColor = {fx:'tag-blue', rate:'tag-amber', equity:'tag-purple', commodity:'tag-amber'};
     tbody.innerHTML = d.series.map(s => `
       <tr>
-        <td><strong>${esc(s.name)}</strong><br><span style="font-size:11px;color:${cssVar('--text-muted')}">${esc(s.code)} / ${esc(s.ticker)}</span></td>
+        <td><strong>${esc(s.name)}</strong><br><span style="font-size:11px;color:var(--text-muted)">${esc(s.code)} / ${esc(s.ticker)}</span></td>
         <td><span class="tag ${catColor[s.category]||'tag-gray'}" style="font-size:11px">${catLabel[s.category]||s.category}</span></td>
         <td>${s.rows.toLocaleString()}</td>
-        <td>${s.oldest||`<span style="color:${cssVar('--text-muted')}">—</span>`}</td>
-        <td>${s.newest||`<span style="color:${cssVar('--text-muted')}">—</span>`}</td>
+        <td>${s.oldest||`<span style="color:var(--text-muted)">—</span>`}</td>
+        <td>${s.newest||`<span style="color:var(--text-muted)">—</span>`}</td>
       </tr>
     `).join('');
   }catch(e){ /* ignore */ }
@@ -896,7 +896,7 @@ function renderScreenResults(){
       <td>${r.val?.div_yield!=null?Number(r.val.div_yield):'-'}</td>
       <td>
         <div class="score-bar">
-          <div class="score-track"><div class="score-fill" style="width:${score}%;background:${score>70?cssVar('--status-good'):score>40?cssVar('--status-warn'):cssVar('--status-bad')}"></div></div>
+          <div class="score-track"><div class="score-fill" style="width:${score}%;background:${score>70?'var(--status-good)':score>40?'var(--status-warn)':'var(--status-bad)'}"></div></div>
           <span style="font-size:11px">${score}</span>
         </div>
       </td>
@@ -957,7 +957,7 @@ function renderNorm(){
   document.getElementById('norm-content').innerHTML = `
     <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px">
       <div>
-        <div style="color:${cssVar('--accent-text')};font-weight:500;margin-bottom:8px;font-size:12px">▌ BS 再分類</div>
+        <div style="color:var(--accent-text);font-weight:500;margin-bottom:8px;font-size:12px">▌ BS 再分類</div>
         ${bsRow('流動資産', toOku(r.bs.current_assets))} ${bsRow('固定資産', toOku(r.bs.noncurrent_assets))}
         ${bsRow('現金・預金', toOku(r.bs.cash))} ${bsRow('総資産', toOku(r.bs.total_assets), true)}
         ${bsRow('流動負債', toOku(r.bs.current_liabilities))} ${bsRow('固定負債', toOku(r.bs.noncurrent_liabilities))}
@@ -965,7 +965,7 @@ function renderNorm(){
         ${bsRow('BPS', null,false,fmtYen(r.bs.bps))}
       </div>
       <div>
-        <div style="color:${cssVar('--status-good')};font-weight:500;margin-bottom:8px;font-size:12px">▌ PL 再分類</div>
+        <div style="color:var(--status-good);font-weight:500;margin-bottom:8px;font-size:12px">▌ PL 再分類</div>
         ${bsRow('売上高', toOku(r.pl.revenue))} ${bsRow('売上総利益', toOku(r.pl.gross_profit))}
         ${bsRow('営業利益', toOku(r.pl.operating_profit))} ${bsRow('経常利益', toOku(r.pl.ordinary_profit))}
         ${bsRow('当期純利益', toOku(r.pl.net_income))}
@@ -975,12 +975,12 @@ function renderNorm(){
         ${bsRow('EPS', null,false,fmtYen(r.pl.eps))}
       </div>
       <div>
-        <div style="color:${cssVar('--status-warn')};font-weight:500;margin-bottom:8px;font-size:12px">▌ CF 再分類</div>
+        <div style="color:var(--status-warn);font-weight:500;margin-bottom:8px;font-size:12px">▌ CF 再分類</div>
         ${bsRow('営業CF', toOku(r.cf.operating_cf))} ${bsRow('投資CF', toOku(r.cf.investing_cf))}
         ${bsRow('財務CF', toOku(r.cf.financing_cf))} ${bsRow('フリーCF', toOku(r.cf.free_cf))}
         ${bsRow('設備投資', toOku(r.cf.capex))} ${bsRow('CF/売上比', null,false,fmtPct(r.cf.cf_ratio))}
         <div style="margin-top:12px"></div>
-        <div style="color:${cssVar('--status-info')};font-weight:500;margin-bottom:8px;font-size:12px">▌ バリュエーション</div>
+        <div style="color:var(--status-info);font-weight:500;margin-bottom:8px;font-size:12px">▌ バリュエーション</div>
         ${bsRow('時価総額', mnToOku(r.val.market_cap))}
         ${bsRow('PER', null,false,fmtX(r.val.per))}
         ${bsRow('PBR', null,false,fmtX(r.val.pbr))}
@@ -988,7 +988,7 @@ function renderNorm(){
         ${bsRow('配当利回', null,false,fmtPct(r.val.div_yield))}
       </div>
     </div>
-    <div style="margin-top:12px;font-size:11px;color:${cssVar('--text-muted')}">Zスコア: 売上 ${r.zscore?.z_revenue?.toFixed(2)||'-'} / 営業利益率 ${r.zscore?.z_op_margin?.toFixed(2)||'-'} / ROE ${r.zscore?.z_roe?.toFixed(2)||'-'}</div>
+    <div style="margin-top:12px;font-size:11px;color:var(--text-muted)">Zスコア: 売上 ${r.zscore?.z_revenue?.toFixed(2)||'-'} / 営業利益率 ${r.zscore?.z_op_margin?.toFixed(2)||'-'} / ROE ${r.zscore?.z_roe?.toFixed(2)||'-'}</div>
   `;
 }
 
@@ -996,9 +996,9 @@ function renderNorm(){
 // 呼び出し側で見えるようにする（#911）。
 function bsRow(label, oku, bold=false, rawStr=null){
   const v = rawStr !== null ? rawStr : fmtOku(oku);
-  const col = rawStr===null && oku!=null && oku<0 ? `color:${cssVar('--status-bad')}` : '';
-  return `<div style="display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px solid ${cssVar('--border-subtle')};font-size:12px">
-    <span style="color:${cssVar('--text-secondary')}">${label}</span>
+  const col = rawStr===null && oku!=null && oku<0 ? `color:var(--status-bad)` : '';
+  return `<div style="display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px solid var(--border-subtle);font-size:12px">
+    <span style="color:var(--text-secondary)">${label}</span>
     <span style="font-weight:${bold?600:400};${col}">${v}</span></div>`;
 }
 

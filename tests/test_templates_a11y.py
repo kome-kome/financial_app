@@ -266,32 +266,41 @@ def test_js_inline_hex_detector_catches_the_old_form():
     assert not _JS_INLINE_HEX_RE.search("color:var(--accent-text)")
 
 
-# `${…cssVar(…)…}` でテンプレート文字列へ埋め込んだ色（#1387）。描いた瞬間の値が HTML に焼き付くので、
-# テーマを切り替えても塗り直されない（2026-12 時点で収集画面は `onThemeChange` を持たず、分析画面の
-# `onThemeChange` はグラフの既定色とモデルの状態だけを塗り直す）。inline style なら `var(--…)` で書けば
-# テーマに追随する。既存は件数で固定し、**増やさない・減らしたら表の数を下げる**（一度減った数へ戻さない）。
+# HTML・SVG へ解決後の色を焼き付ける 2 つの形（#1387 で件数を固定し、#1394 で 0 件にした）。
+# `cssVar()` は描いた瞬間の値（#rrggbb）を返すので、テーマを切り替えても塗り直されない。HTML に入る色は
+# `var(--…)` で書けばブラウザがテーマに合わせて塗り替える（半透明は `color-mix(in srgb, var(--…) N%, transparent)`）。
+# `cssVar` が要るのは Chart.js のように値を受け取る所だけ（`onThemeChange` で作り直す）。
+# 変数に入れてから `${col}` で埋め込む形は静的には拾えないので、DESIGN.md の規則で止める。
 _JS_BAKED_TOKEN_RE = re.compile(r"\$\{[^{}]*?\bcssVar(?:Alpha)?\(")
-BAKED_TOKEN_EMBEDS = {"analysis.js": 54, "collection.js": 56, "dashboard.js": 3, "db.js": 4}
+_JS_STYLE_ASSIGN_TOKEN_RE = re.compile(r"\.style\.[A-Za-z]+\s*=\s*[^;\n]*\bcssVar(?:Alpha)?\(")
 
 
-def test_js_does_not_add_baked_token_embeds():
-    over, under = [], []
-    for p in STATIC_JS:
-        n = len(_JS_BAKED_TOKEN_RE.findall(_read(p)))
-        allowed = BAKED_TOKEN_EMBEDS.get(_name(p), 0)
-        if n > allowed:
-            over.append(f"{_name(p)}: {n} 件（表は {allowed}）")
-        elif n < allowed:
-            under.append(f"{_name(p)}: {n} 件（表は {allowed}）")
-    assert not over, ("テンプレート文字列へ ${cssVar(…)} で色を焼き込まない。inline style は var(--…) で書く"
-                      "（DESIGN.md・#1387）:\n" + "\n".join(over))
-    assert not under, ("焼き込みが減った。BAKED_TOKEN_EMBEDS の数を今の件数へ下げる（増やす方向へ戻さないため）:\n"
-                       + "\n".join(under))
+def _hits(regex):
+    return [f"{_name(p)}:{text.count(chr(10), 0, m.start()) + 1} {m.group(0)[:80]}"
+            for p in STATIC_JS
+            for text in [_read(p)]
+            for m in regex.finditer(text)]
 
 
-def test_baked_token_table_names_existing_files():
-    """消えたファイルの行が表に残ると、同じ名前で作り直したときに古い枠が黙って効く。"""
-    assert set(BAKED_TOKEN_EMBEDS) <= {_name(p) for p in STATIC_JS}
+def test_js_does_not_bake_token_colors_into_templates():
+    hits = _hits(_JS_BAKED_TOKEN_RE)
+    assert not hits, ("テンプレート文字列へ ${cssVar(…)} で色を焼き込まない。HTML・SVG の色は var(--…) で書く"
+                      "（DESIGN.md・#1394）:\n" + "\n".join(hits))
+
+
+def test_js_does_not_assign_resolved_token_colors_to_style():
+    hits = _hits(_JS_STYLE_ASSIGN_TOKEN_RE)
+    assert not hits, ("element.style へ cssVar(…) の値を代入しない。'var(--…)' を代入する"
+                      "（DESIGN.md・#1394）:\n" + "\n".join(hits))
+
+
+def test_style_assign_detector_catches_the_assignment_forms():
+    # 測定器の較正: 単独・三項演算子・空白なしの代入を拾い、var(--…) の代入とグラフの既定色は拾わない
+    assert _JS_STYLE_ASSIGN_TOKEN_RE.search("badge.style.color     = cssVar('--text-secondary');")
+    assert _JS_STYLE_ASSIGN_TOKEN_RE.search("el.style.background = ok ? cssVar('--status-good') : cssVar('--status-bad');")
+    assert _JS_STYLE_ASSIGN_TOKEN_RE.search("document.getElementById('s-api').style.color=cssVar('--status-good');")
+    assert not _JS_STYLE_ASSIGN_TOKEN_RE.search("badge.style.color = 'var(--status-good)';")
+    assert not _JS_STYLE_ASSIGN_TOKEN_RE.search("Chart.defaults.color = cssVar('--text-secondary');")
 
 
 def test_baked_token_detector_catches_the_embedding_forms():

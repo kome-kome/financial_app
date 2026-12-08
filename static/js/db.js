@@ -386,7 +386,7 @@ async function loadSchema(name){
     });
 
     el.innerHTML = `
-      <div style="margin-bottom:10px;font-size:12px;color:${cssVar('--text-muted')}">
+      <div style="margin-bottom:10px;font-size:12px;color:var(--text-muted)">
         全 ${d.row_count.toLocaleString()} 行 / ${d.columns.length} カラム
       </div>
       <div style="overflow-x:auto">
@@ -504,7 +504,7 @@ async function loadStats(name){
     const d = await apiFetch(`/api/db/stats/${name}`);
     if(!d) return;
     el.innerHTML = `
-      <div style="margin-bottom:10px;font-size:12px;color:${cssVar('--text-muted')}">
+      <div style="margin-bottom:10px;font-size:12px;color:var(--text-muted)">
         全 ${d.row_count.toLocaleString()} 行を対象に集計
       </div>
       <div style="overflow-x:auto">
@@ -527,7 +527,7 @@ async function loadStats(name){
               return `
                 <tr>
                   <td class="col-name-cell">${esc(s.name)}</td>
-                  <td style="text-align:left;color:${cssVar('--status-info-text')}">${esc(s.type)}</td>
+                  <td style="text-align:left;color:var(--status-info-text)">${esc(s.type)}</td>
                   <td>${s.distinct!==undefined && s.distinct!==null ? s.distinct.toLocaleString()+' uniq' : '—'}</td>
                   <td class="text-type" colspan="5">（非数値カラム）</td>
                 </tr>
@@ -536,7 +536,7 @@ async function loadStats(name){
             return `
               <tr>
                 <td class="col-name-cell">${esc(s.name)}</td>
-                <td style="text-align:left;color:${cssVar('--status-info-text')}">${esc(s.type)}</td>
+                <td style="text-align:left;color:var(--status-info-text)">${esc(s.type)}</td>
                 <td>${s.count!==undefined ? s.count.toLocaleString() : '—'}</td>
                 <td>${s.min!==undefined && s.min!==null ? fmt(s.min, s.name) : '—'}</td>
                 <td>${s.avg!==undefined && s.avg!==null ? fmt(s.avg) : '—'}</td>
@@ -706,8 +706,8 @@ document.getElementById('drill-code').addEventListener('keypress', e => {
   loadRelations(loadTables());
 })();
 
-// テーマ切替時、cssVar() で色を焼き込み済みの動的DOM（スキーマ・統計）を再描画する。
-// リレーション図は色を CSS クラスで当てているので描き直さない。
+// テーマ切替時、動的DOM（スキーマ・統計）を再描画する。色は #1394 で var(--…) へ移したので、
+// 色のためだけなら描き直しは要らない（外すかは #1397）。リレーション図は色を CSS クラスで当てている。
 window.onThemeChange = function(){
   if(state.selectedTable){
     loadSchema(state.selectedTable);
