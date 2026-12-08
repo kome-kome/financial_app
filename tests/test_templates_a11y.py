@@ -166,6 +166,34 @@ def test_font_size_detectors_catch_every_form():
     assert sizes("ticks: { font: { size: 12 } }") == []
 
 
+# viewBox を固定したまま幅 100% で伸縮させる SVG（#1395）。文字も図の幅に比例して縮むので、
+# font-size 11 でも図の幅 340px では 7.2px で描かれ、上の属性の照合では拾えない。
+_SCALED_SVG_RE = re.compile(
+    r"""<svg\b(?=[^>]*\bviewBox=)(?=[^>]*\bwidth\s*(?::|=\s*["']?)\s*100%)[^>]*>""", re.I)
+
+
+def test_no_svg_scales_its_text_with_the_container():
+    scaled = [
+        f"{_name(p)}:{text.count(chr(10), 0, m.start()) + 1}"
+        for p in TEMPLATES + STATIC_JS
+        for text in [_read(p)]
+        for m in _SCALED_SVG_RE.finditer(text)
+    ]
+    assert not scaled, (
+        "幅を測って viewBox を実寸にそろえる（DESIGN.md の 11px の床・#1395）:\n" + "\n".join(scaled))
+
+
+def test_scaled_svg_detector_catches_the_old_form():
+    """測定器の較正: 伸縮する形は拾い、実寸で描く形とアイコンは拾わない。"""
+    assert _SCALED_SVG_RE.search(
+        '<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-height:160px;display:block">')
+    assert _SCALED_SVG_RE.search('<svg width="100%" viewBox="0 0 520 150">')
+    assert not _SCALED_SVG_RE.search(
+        '<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="display:block">')
+    assert not _SCALED_SVG_RE.search('<svg width="13" height="13" viewBox="0 0 24 24" fill="none">')
+    assert not _SCALED_SVG_RE.search('<svg style="width:100%" height="20">')
+
+
 def _tooltip_tag_re(cls):
     # class 属性の中の単語として照合する（`term-xxx` のような別のクラスを拾わない）
     return re.compile(rf'<[a-z]+\b[^>]*\bclass="(?:[^"]*\s)?{cls}(?:\s[^"]*)?"[^>]*>')

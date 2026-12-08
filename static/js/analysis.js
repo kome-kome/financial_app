@@ -1159,52 +1159,90 @@ function exportBtCSV() {
   dl('﻿' + h + b, 'backtest.csv');
 }
 
+// リターン分布ヒストグラム。描く前に枠の幅を測り、viewBox を実寸（座標 1 = 1px）にそろえる（#1395）。
+// viewBox を固定して width:100% で伸縮させると、文字も図の幅に比例して縮む（図の幅 340px で
+// font-size 11 が 7.2px になった）。幅が変わったら ResizeObserver で描き直す。SVG の高さは固定なので
+// 描き直しで枠の大きさは変わらず、通知は連鎖しない（冒頭の注意書きの無限再描画は起きない）。
+const BT_HIST_H = 130;
+const BT_HIST_MIN_W = 200;
+// 1 区間がこれより狭いと、境目の目盛り（11px で 1 個 約 26px）を -20%・0%・20% の 3 個に間引く。
+const BT_HIST_ALL_TICKS_MIN_BIN = 34;
+const BT_HIST_SPARSE_TICKS = new Set([-20, 0, 20]);
+let _btHist = null;           // { bins, maxN, width }: 最後に数えた区間と、描いた幅
+let _btHistObserver = null;
+
 function _renderBtHistogram(rows) {
   const el = document.getElementById('bt-histogram');
   if (!el) return;
   const vals = rows.map(r => r.return_pct).filter(v => v != null);
-  if (!vals.length) { el.innerHTML = ''; return; }
+  if (!vals.length) { _btHist = null; el.innerHTML = ''; return; }
 
   const BINS = [
-    { lo: -Infinity, hi: -20, label: '<-20%' },
+    { lo: -Infinity, hi: -20, label: '-20% 未満' },
     { lo: -20, hi: -10, label: '-20〜-10%' },
     { lo: -10, hi: -5,  label: '-10〜-5%' },
     { lo: -5,  hi: 0,   label: '-5〜0%' },
     { lo:  0,  hi: 5,   label: '0〜5%' },
     { lo:  5,  hi: 10,  label: '5〜10%' },
     { lo: 10,  hi: 20,  label: '10〜20%' },
-    { lo: 20,  hi: Infinity, label: '>20%' },
+    { lo: 20,  hi: Infinity, label: '20% 以上' },
   ];
   BINS.forEach(b => { b.n = vals.filter(v => v >= b.lo && v < b.hi).length; });
-  const maxN = Math.max(...BINS.map(b => b.n), 1);
+  _btHist = { bins: BINS, maxN: Math.max(...BINS.map(b => b.n), 1), width: 0 };
+  if (!_btHistObserver && 'ResizeObserver' in window) {
+    _btHistObserver = new ResizeObserver(() => _paintBtHistogram());
+    _btHistObserver.observe(el);
+  }
+  _paintBtHistogram();
+}
 
-  const W=520, H=150, PL=28, PB=48, PT=12, PR=8;
+function _paintBtHistogram() {
+  const el = document.getElementById('bt-histogram');
+  if (!el || !_btHist) return;
+  const cs = getComputedStyle(el);
+  const inner = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  if (!(inner > 0)) return;  // 隠れたタブでは幅 0。見えたときの通知で描く
+  const W = Math.max(Math.floor(inner), BT_HIST_MIN_W);
+  if (W === _btHist.width) return;  // 高さだけの変化など、幅が同じ通知では描き直さない
+  _btHist.width = W;
+
+  const { bins: BINS, maxN } = _btHist;
+  const H = BT_HIST_H, PL = 28, PB = 20, PT = 14, PR = 8;
   const cW = W - PL - PR, cH = H - PB - PT;
   const bW = cW / BINS.length;
+  const allTicks = bW >= BT_HIST_ALL_TICKS_MIN_BIN;
 
   const bars = BINS.map((b, i) => {
     const bH = Math.max(Math.round((b.n / maxN) * cH), b.n > 0 ? 2 : 0);
     const x = PL + i * bW + 2, y = PT + (cH - bH);
     const col = b.lo >= 0 ? 'var(--val-up)' : b.hi <= 0 ? 'var(--val-down)' : 'var(--val-neutral)';
     return [
-      `<rect x="${x}" y="${y}" width="${bW - 4}" height="${bH}" style="fill:${col}" opacity="0.85" rx="2"/>`,
+      `<rect x="${x}" y="${y}" width="${bW - 4}" height="${bH}" style="fill:${col}" opacity="0.85" rx="2"><title>${b.label}: ${b.n} 銘柄</title></rect>`,
       b.n > 0 ? `<text x="${x+(bW-4)/2}" y="${y-4}" text-anchor="middle" style="fill:var(--text)" font-size="11">${b.n}</text>` : '',
-      `<text x="${x+(bW-4)/2}" y="${PT+cH+16}" text-anchor="middle" style="fill:var(--text-muted)" font-size="11" transform="rotate(-20 ${x+(bW-4)/2} ${PT+cH+16})">${b.label}</text>`,
     ].join('');
   }).join('');
 
-  const yLines = [0, Math.ceil(maxN/2), maxN].map(v => {
+  // 横軸は区間の境目に目盛りを置く（区間ラベルは 11px で 1 個 約 53px あり、狭い幅で重なる）。
+  const ticks = BINS.slice(1).map((b, i) => {
+    if (!allTicks && !BT_HIST_SPARSE_TICKS.has(b.lo)) return '';
+    const x = PL + (i + 1) * bW;
+    return `<line x1="${x}" y1="${PT+cH}" x2="${x}" y2="${PT+cH+4}" style="stroke:var(--border-muted)" stroke-width="1"/>
+            <text x="${x}" y="${PT+cH+15}" text-anchor="middle" style="fill:var(--text-muted)" font-size="11">${b.lo}%</text>`;
+  }).join('');
+
+  const yLines = [...new Set([0, Math.ceil(maxN/2), maxN])].map(v => {
     const y = PT + cH - Math.round((v/maxN)*cH);
     return `<line x1="${PL}" y1="${y}" x2="${PL+cW}" y2="${y}" style="stroke:var(--border-subtle)" stroke-width="1"/>
             <text x="${PL-4}" y="${y+3}" text-anchor="end" style="fill:var(--text-muted)" font-size="11">${v}</text>`;
   }).join('');
 
   el.innerHTML = `
-    <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px">リターン分布ヒストグラム（銘柄数）</div>
-    <svg viewBox="0 0 ${W} ${H}" style="width:100%;max-height:160px;display:block;overflow:visible">
+    <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px">リターン分布ヒストグラム（銘柄数・左端の棒は -20% 未満、右端は 20% 以上）</div>
+    <svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="display:block;overflow:visible">
       <rect x="${PL}" y="${PT}" width="${cW}" height="${cH}" style="fill:var(--bg-sunken)" rx="2"/>
       ${yLines}
       ${bars}
+      ${ticks}
       <line x1="${PL}" y1="${PT}" x2="${PL}" y2="${PT+cH}" style="stroke:var(--border-muted)" stroke-width="1"/>
       <line x1="${PL}" y1="${PT+cH}" x2="${PL+cW}" y2="${PT+cH}" style="stroke:var(--border-muted)" stroke-width="1"/>
     </svg>`;
