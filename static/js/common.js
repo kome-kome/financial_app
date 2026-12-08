@@ -216,7 +216,7 @@ function _errDetail(e) {
       color: 'var(--status-warn-text, #fef3c7)',
       border: '1px solid var(--status-warn, #f59e0b)',
       font: '600 12px/1.4 system-ui, sans-serif',
-      boxShadow: '0 2px 8px rgba(0,0,0,.25)', pointerEvents: 'auto', cursor: 'default',
+      boxShadow: '0 2px 8px var(--shadow-color)', pointerEvents: 'auto', cursor: 'default',
     });
     document.body.appendChild(el);
   };
@@ -260,7 +260,7 @@ function _errDetail(e) {
         color: 'var(--status-warn-text, #fef3c7)',
         border: '1px solid var(--status-warn, #f59e0b)',
         font: '600 12px/1.4 system-ui, sans-serif',
-        boxShadow: '0 2px 8px rgba(0,0,0,.25)', cursor: 'default',
+        boxShadow: '0 2px 8px var(--shadow-color)', cursor: 'default',
       });
       document.body.appendChild(el);
     } catch (_) { /* サーバー再起動中などは無視 */ }
