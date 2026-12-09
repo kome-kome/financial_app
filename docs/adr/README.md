@@ -90,6 +90,7 @@
 | [0079](0079-transformer-sequence-model-joins-as-comparison.md) | **時系列 Transformer（M-7）を比較用のモデルとして足し、事前登録の判定で処遇を決める** | #1317, #1316 | accepted（2026-11-23） |
 | [0080](0080-jax-jobs-run-in-wsl2-while-smart-app-control-stays-on.md) | **jax を使う M-7 の仕事は WSL2 で回し、Smart App Control はオンのままにする** | #1316 | accepted（2026-11-27） |
 | [0081](0081-render-replica-is-replaced-nightly-from-local.md) | **Render 用の写しを、毎晩ローカル正本から丸ごと入れ替える** | #1329 | accepted（2026-11-29） |
+| [0082](0082-buy-side-stays-merged-after-unmeasurable-m2-check.md) | **買いは今のまま合算で持つ——M-2 単独への切り替えを測った計測は照合が通らず測定不能だったので、切り替えない** | #1380, #1404 | accepted（2026-12-09） |
 
 ## 運用
 
