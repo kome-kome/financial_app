@@ -32,6 +32,21 @@ class TestProfiles:
     def test_default_is_the_strict_side(self):
         assert chi.DEFAULT_PROFILE == "inference"
 
+    def test_gbdt_is_base_plus_the_m2_parts_without_the_inference_stack(self):
+        """日中枠の Windows の仕事（M-2 / M-4 / M-6 の候補）が読む部品。jax は WSL の仕事だけ（#1371・ADR-0080）。"""
+        assert _names("base") <= _names("gbdt")
+        assert "xgboost" in _names("gbdt")
+        assert not _names("gbdt") & INFERENCE_ONLY
+
+    def test_base_stays_free_of_xgboost(self):
+        """M-1・月次本体は xgboost を読まない。base に入れると、その遮断で月次が失敗扱いになる（#789 の型）。"""
+        assert "xgboost" not in _names("base") and "xgboost" not in _names("inference")
+
+    def test_gbdt_reads_the_candidate_parts_that_base_leaves_out(self):
+        """`NOT_IN_BASE` の「日中枠の M-2 / M-6 の候補だけ」が読む、拡張部品を持つ子モジュール。"""
+        parts = {"sklearn.ensemble", "sklearn.decomposition", "sklearn.model_selection"}
+        assert parts <= _names("gbdt") and parts <= set(chi.NOT_IN_BASE)
+
 
 # ── 子モジュールまで読む（#1350）──────────────────────────────────────────────────
 #
@@ -151,6 +166,92 @@ class TestMain:
     def test_unknown_profile_is_rejected(self, probed):
         with pytest.raises(SystemExit):
             chi.main(["--profile", "everything"])
+
+    def test_gbdt_probes_its_parts_and_does_not_warm_jax(self, probed):
+        assert chi.main(["--profile", "gbdt"]) == 0
+        assert probed == [name for name, _ in chi.PROFILES["gbdt"]]
+        assert "jax.devices" not in probed and "pytensor.function" not in probed
+
+    def test_gbdt_names_a_blocked_xgboost(self, monkeypatch, probed, capsys):
+        """#1371 の型: M-2 の部品が止められたら、学習の前にここで名指しして落ちる。base は通る（#789）。"""
+        monkeypatch.setattr(chi, "probe",
+                            lambda name: ("error", "ImportError: DLL load failed") if name == "xgboost"
+                            else ("ok", "1.0"))
+        assert chi.main(["--profile", "gbdt"]) == 1
+        out = capsys.readouterr().out
+        assert "xgboost: ImportError: DLL load failed" in out and "Smart App Control" in out
+        assert chi.main(["--profile", "base"]) == 0
+
+    def test_the_sac_advice_keeps_the_policy_but_not_the_old_reason(self, probed, monkeypatch, capsys):
+        """「OFF にしない」は変えない。理由の「不可逆」は 2026-04 以降は当たらない（#1371・ADR-0080）。"""
+        monkeypatch.setattr(chi, "probe", lambda name: ("error", "ImportError: blocked"))
+        assert chi.main(["--profile", "base"]) == 1
+        out = capsys.readouterr().out
+        assert "OFF にしない" in out and "不可逆" not in out
+        assert "不可逆" not in (chi.__doc__ or "")
+
+
+# ── M-2 が読む部品は gbdt で確かめる（#1371）──────────────────────────────────────
+#
+# 2026-12-05 に SAC が numba を止め、M-2 の仕事が deps_smoke を通った後に落ちた（deps_smoke は M-2 の部品を一つも
+# 見ていなかった）。守る境界: M-2・M-4・候補のファイルが直接 import する外部の部品は、gbdt か `NOT_IN_GBDT`
+# （理由付き）のどちらかに必ず載る。部品を足した PR がこの表を忘れると、ここで落ちる。
+
+M2_FILES = ("plugins/macro_gbdt.py", "plugins/macro_ensemble.py", "plugins/model_candidates.py")
+
+
+def _external_imports(text: str) -> list[str]:
+    """ソースが import する外部のモジュール名（標準ライブラリ・リポジトリ内・相対 import を除く）。"""
+    import ast
+
+    found: list[str] = []
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Import):
+            names = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            names = [node.module]
+        else:
+            continue
+        for name in names:
+            root = name.partition(".")[0]
+            if root in sys.stdlib_module_names or (ROOT / f"{root}.py").is_file() or (ROOT / root).is_dir():
+                continue
+            found.append(name)
+    return found
+
+
+def _m2_imports() -> set[str]:
+    return {name for rel in M2_FILES for name in _external_imports((ROOT / rel).read_text(encoding="utf-8"))}
+
+
+def _not_probed_by_gbdt(names) -> list[str]:
+    return sorted(set(names) - _names("gbdt") - set(chi.NOT_IN_GBDT))
+
+
+class TestGbdtCoversTheM2Files:
+    def test_every_external_import_is_probed_or_exempt(self):
+        missing = _not_probed_by_gbdt(_m2_imports())
+        assert not missing, (
+            f"M-2 / M-4 / 候補が読む部品が日中枠の deps_smoke（gbdt）に無い: {missing}。日中枠の仕事が読むなら "
+            "scripts/check_heavy_imports.py の GBDT_IMPORTS へ、読まないなら NOT_IN_GBDT へ exempt: 理由付きで足す")
+
+    def test_the_scan_finds_the_known_parts(self):
+        # 走査が空振りしていない（除外の書き損じで 0 件になっても上のテストは通ってしまう）。
+        assert {"numpy", "xgboost", "sklearn.ensemble", "scipy.optimize"} <= _m2_imports()
+
+    def test_an_unlisted_part_is_caught(self):
+        """合成: 外部の部品だけを拾い、表に無ければ名指しする（標準ライブラリ・リポジトリ内・相対は拾わない）。"""
+        src = ("import numpy as np\nimport importlib.util\nimport database\nfrom plugins import get_plugin\n"
+               "from .utils import x\ndef f():\n    import fakepkg_1371\n    from xgboost import XGBRegressor\n")
+        assert _external_imports(src) == ["numpy", "fakepkg_1371", "xgboost"]
+        assert _not_probed_by_gbdt(_external_imports(src)) == ["fakepkg_1371"]
+
+    def test_exemptions_have_reasons_are_used_and_stay_out_of_gbdt(self):
+        seen = _m2_imports()
+        for name, why in chi.NOT_IN_GBDT.items():
+            assert why.startswith("exempt:") and why[len("exempt:"):].strip(), name
+            assert name in seen, f"使われなくなった例外は外す: {name}"
+            assert name not in _names("gbdt"), name
 
 
 # ── PyTensor は compile まで踏み込む（#1352）──────────────────────────────────────

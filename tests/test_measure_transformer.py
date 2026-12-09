@@ -132,7 +132,7 @@ def test_daytime_job_carries_the_frozen_value():
     assert argv[argv.index("--prereg") + 1] == mt.PREREG
     text = (ROOT / mt.PREREG).read_text(encoding="utf-8")
     assert argv[argv.index("--prereg-sha") + 1] == prereg.recorded_sha(text) == prereg.body_sha256(text)
-    assert job.parallel_sensitive is True and job.needs_deps_smoke is True
+    assert job.parallel_sensitive is True and "measure:m7-transformer" not in rd.DEPS_SMOKE_EXEMPT
     assert job.measured_min <= rd.JOB_BUDGET_MIN
 
 

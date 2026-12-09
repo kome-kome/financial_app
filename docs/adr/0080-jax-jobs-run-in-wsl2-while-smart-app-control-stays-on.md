@@ -121,7 +121,17 @@ WSL2 へ移す手（この ADR の決定）は当てはまらない。そこで*
   出す独立した基準）と、shap が import できない状態で `execute` が完走することのテストが持つ
 
 退けた案: SAC をオフにする（この ADR の決定どおり。2026-04 以降は戻せるが、オフの間は全部のソフトで評判の判定が外れる）／
-M-2 も WSL2 で回す（夜間の `scores` と日中枠の M-2 の計測を全部 WSL へ移す手間に対して、shap を外せば足りる）。
+M-2 も WSL2 で回す（日中枠の探索の周回・`tune:macro_gbdt`・M-2 / M-4 を使う計測を全部 WSL へ移す手間に対して、shap を
+外せば足りる。夜間の `scores` は M-2 を回さない＝`nightly_scores.NIGHTLY_MODELS` は sector_ols と macro_enet だけ・
+2026-12-09 に訂正・#1371）。
+
+## 追記（2026-12-09・#1371）: 日中枠の Windows の仕事は xgboost まで確かめる
+
+上の追記で M-2 が読む native 部品は xgboost（未署名の `xgboost.dll`）だけになったが、日中枠の Windows の仕事には依存の確認が
+1 つも付いていなかった（`deps_smoke` を要る仕事は全部 WSL の jax の仕事だった）。そこで `check_heavy_imports` に
+`--profile gbdt`（base ＋ xgboost ＋ M-2 / M-6 の候補が読む sklearn の子モジュール）を足し、日中枠の Windows の仕事の前に
+置く。確認は既定で付き、外すのは `run_daytime.DEPS_SMOKE_EXEMPT` に理由を書いた仕事だけ。月次（M-1・月次本体）は M-2 を
+回さないので base のまま（使わない部品の遮断で失敗扱いにしない・#789）。この ADR の決定（SAC はオンのまま）は変えない。
 
 ## 追記（2026-12-07・#1342）: 月次本体にも WSL のステップが入った
 

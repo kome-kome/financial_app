@@ -169,6 +169,10 @@ DEPS_SMOKE_WSL = "deps_smoke_wsl"
 # WSL の venv の版を照合する固定値（`check_heavy_imports --pins`・#1324）。唯一の源は `batch_common.WSL_PINS`
 # （月次の macro_beta も同じ値を使う・#1323）。Windows の deps_smoke には付けない。
 WSL_PINS = bc.WSL_PINS
+# Windows の `deps_smoke` が確かめる範囲（`check_heavy_imports --profile`・#1371）。Windows で回す仕事の大半は
+# M-2 / M-4 / M-6 の候補を回し、xgboost と sklearn の子モジュールを読む。jax の仕事は全部 WSL（ADR-0080）なので、
+# Windows では inference（jax・pymc）を見ない——見ると、使わない jaxlib の遮断で失敗扱いになる（#789 の誤報）。
+NATIVE_SMOKE_PROFILE = "gbdt"
 
 # 2件目以降を足すかを判断するときの余裕（#707・ADR-0060）。「**所要が倍に伸びても
 # 打ち切られない**」という約束であって、実測から逆算した値ではない。
@@ -196,7 +200,8 @@ class Job:
     # 忘れたことが失敗として現れない（CLAUDE.md「増やしたら登録表へ1行足す」と同型）。
     parallel_sensitive: bool
 
-    needs_deps_smoke: bool = False
+    # 依存の確認（`deps_smoke` / `deps_smoke_wsl`）は**既定で付く**（#1371）。外すのは `DEPS_SMOKE_EXEMPT` に
+    # 理由を書いた仕事だけ——ここに旗を持たせると、新しい M-2 の仕事で付け忘れたときに黙って確認を失う。
 
     # どこで起動するか（#1316・ADR-0080）。`bc.RUNNER_WSL` は WSL2 の中の venv で起動する＝Smart App Control に
     # jaxlib を止められても回る。WSL の仕事の `argv` は `{python}` で始め、他に `{python}` を置かない（`steps_for_many`
@@ -257,7 +262,6 @@ JOBS: dict[str, Job] = {
         # Windows の実測は 379.7分（2026-09-11 日中枠・並走なし）。9/7 は並走ありで 419.2分・隔離。
         measured_min=400.9,
         parallel_sensitive=True,  # 発散 0 → 344 の実測そのもの
-        needs_deps_smoke=True,
         # 月次（run_monthly_beta）と同じく WSL2 で回す（ユーザー判断 2026-11-30・#1323・ADR-0080）。Windows では
         # jaxlib が SAC に止められ続けた（2026-11-23〜）。12 月から比較の土台が変わる（12 月が新しい基準）。Windows との
         # 数値の差は合成パネルの `bench:wsl-parity` で測った（ADR-0080 の 2026-12-08 の追記）。
@@ -1106,7 +1110,6 @@ JOBS: dict[str, Job] = {
         measured_min=440.0,
         # MCMC そのもの。並走で発散が 0 → 344 回に増えた実測がある（#618）。
         parallel_sensitive=True,
-        needs_deps_smoke=True,     # beta と同じ依存（pymc / numpyro / jax）
         runner=bc.RUNNER_WSL,      # beta と同じ理由（#1323・ADR-0080）。`.logs/bench_664_scale.jsonl` の続きも WSL で足す
     ),
 
@@ -1128,7 +1131,6 @@ JOBS: dict[str, Job] = {
         # （`.logs/daytime_20260921.log`）。済んだセルは `--resume` が飛ばすので、回し直すなら `--out` を変える。
         measured_min=71.8,
         parallel_sensitive=True,   # MCMC そのもの。並走で発散が 0 → 344 回に増えた実測がある（#618）
-        needs_deps_smoke=True,
         runner=bc.RUNNER_WSL,
     ),
 
@@ -1146,7 +1148,6 @@ JOBS: dict[str, Job] = {
         # 見積り。2026-12-08 の 250 銘柄の 2 セル（seed 1・2・操作と重ならなかった回）の 6.8・7.0 分。初回の END で差し替える。
         measured_min=14.0,
         parallel_sensitive=True,   # 並走の有無そのものを確かめる仕事
-        needs_deps_smoke=True,
         runner=bc.RUNNER_WSL,
     ),
 
@@ -1166,7 +1167,6 @@ JOBS: dict[str, Job] = {
         # 4 本で分けるので遅くなる——上限側の 2 倍で置く。初回の END で差し替える。
         measured_min=144.0,
         parallel_sensitive=True,
-        needs_deps_smoke=True,
         runner=bc.RUNNER_WSL,
     ),
     "bench:mix-draws1600": Job(
@@ -1180,7 +1180,6 @@ JOBS: dict[str, Job] = {
         # 初回の END で差し替える。
         measured_min=144.0,
         parallel_sensitive=True,
-        needs_deps_smoke=True,
         runner=bc.RUNNER_WSL,
     ),
 
@@ -1234,7 +1233,6 @@ JOBS: dict[str, Job] = {
         measured_min=18.3,
         # 学習は数値のわずかな揺れで μ̂ の順位が入れ替わりうる（所要ではなく保存する値が変わる）
         parallel_sensitive=True,
-        needs_deps_smoke=True,     # jax を使う（Smart App Control の遮断を学習の前に検出する）
         # Windows では jaxlib が SAC に止められ続けた（2026-11-23〜）ので WSL2 で回す（#1316・ADR-0080）。
         # 実データの結果がまだ無い＝Linux へ移しても比べる相手が変わらない。
         runner=bc.RUNNER_WSL,
@@ -1253,7 +1251,6 @@ JOBS: dict[str, Job] = {
         # 見積りは 330 分だった（M-7 1 回を 35〜100 分と置いていた）。
         measured_min=55.3,
         parallel_sensitive=True,   # 他の計測と同じ理由（数値の揺れが判定そのものを変える）
-        needs_deps_smoke=True,     # jax を使う
         runner=bc.RUNNER_WSL,      # model:macro_transformer と同じ理由（#1316・ADR-0080）
     ),
     # WSL の経路そのものの確認（#1316・ADR-0080）。日中枠はセッション0（S4U）で走るので、対話の画面から WSL が
@@ -1269,6 +1266,26 @@ JOBS: dict[str, Job] = {
         parallel_sensitive=False,
         runner=bc.RUNNER_WSL,
     ),
+}
+
+# 依存の確認を付けない仕事 → 理由（`exempt:` で始める・空理由は不可・#1371）。**載っていない仕事には付く**
+# （Windows は `--profile gbdt`、WSL は inference ＋版の照合）。旗を仕事ごとに立てる形だと、新しい M-2 の仕事で
+# 立て忘れたときに黙って確認を失う。逆に、ここへの載せ忘れで起きるのは「xgboost が止められた日に、使わない
+# 仕事の日でも確認が失敗する」だけで、計算は変わらない。迷う仕事は載せない（確かめる側に倒す）。
+_XGB_FREE = "exempt: M-2 / M-4 / M-6 の候補を回さない（xgboost も sklearn の候補の部品も読まない）"
+DEPS_SMOKE_EXEMPT: dict[str, str] = {
+    "check:wsl": "exempt: 中身が WSL の依存の確認そのもの（deps_smoke_wsl と同じ）",
+    "interim": _XGB_FREE + "。半期の財務の収集（collector.py）",
+    "disclosures": _XGB_FREE + "。会社予想の収集（collector.py）",
+    "refetch:financials": _XGB_FREE + "。財務の取り直し（EDINET）",
+    "tune:macro_dlm": _XGB_FREE + "。M-3（状態空間）の探索",
+    "wf:preset-weights": _XGB_FREE + "。プリセットの重みの walk-forward（scipy.optimize）",
+    "measure:de-exclusion": _XGB_FREE + "。プリセットの重みの元（factor_premia）を測る",
+    "measure:index-event-a": _XGB_FREE + "。保存済みの株価と指数イベントの台帳を読むだけ",
+    "measure:index-event-m": _XGB_FREE + "。momentum_gate が書いた OOF の CSV を読むだけ",
+    "measure:index-event-b": _XGB_FREE + "。保存済みの株価と指数イベントの台帳を読むだけ",
+    "measure:index-event-monitor": _XGB_FREE + "。保存済みの株価と指数イベントの台帳を読むだけ",
+    "measure:index-event-monitor-add": _XGB_FREE + "。保存済みの株価と指数イベントの台帳を読むだけ",
 }
 
 # ── 窓の残りで回す探索の周回（#1114・ADR-0070 決定 4・5）────────────────────────
@@ -2059,7 +2076,7 @@ def _today() -> date:
 
 # ── ステップ組み立て ─────────────────────────────────────────────────────────
 
-def steps_for_many(python: str, job_keys: Sequence[str],
+def steps_for_many(python: str, job_keys: Sequence[str], cycle: bool = False,
                    ) -> tuple[tuple[Step, ...], dict[str, str]]:
     """今日取り出した仕事ぶんのステップ列と、`{ステップ名: 仕事のキー}` の対応（#707）。
 
@@ -2070,21 +2087,27 @@ def steps_for_many(python: str, job_keys: Sequence[str],
     予算は `JOB_BUDGET_MIN` の等分で、`DEPS_SMOKE_MIN` は走るかによらず窓から引いてある。
     WSL で回す仕事（`Job.runner`・#1316）が要るときは `DEPS_SMOKE_WSL` を置き、Windows の仕事と並ぶ日は
     `DEPS_SMOKE_MIN` を2本で等分する（窓から引いた枠を増やさない）。
+
+    確認は `DEPS_SMOKE_EXEMPT` に無い仕事に**既定で付く**（#1371）。`cycle=True`（キューの後ろに探索の周回＝M-2 を
+    足す日・`main` が `cycle_step` を後ろへ足す）は、キューの仕事が除外だけでも Windows の確認を置く。
+    周回のステップそのものはここでは作らない（締切が起動時刻から決まるので `cycle_step` が作る）。
     """
-    if not job_keys:
+    if not job_keys and not cycle:
         return (), {}
 
     share = budget_share(len(job_keys))
     steps: list[Step] = []
     owner: dict[str, str] = {}
-    smoke_on = {JOBS[k].runner for k in job_keys if k in JOBS and JOBS[k].needs_deps_smoke}
+    smoke_on = {JOBS[k].runner for k in job_keys if k in JOBS and k not in DEPS_SMOKE_EXEMPT}
+    if cycle:
+        smoke_on.add(bc.RUNNER_NATIVE)      # 探索の周回は M-2（Windows・xgboost）
     smoke_min = DEPS_SMOKE_MIN / len(smoke_on) if smoke_on else 0.0
     if bc.RUNNER_NATIVE in smoke_on:
         steps.append(Step(
-            "deps_smoke", (python, "-m", "scripts.check_heavy_imports"),
-            why="重い依存（pymc / jax / numpyro 等）が実際に import できるかを確かめる。"
-                "未評価 DLL の初回ロードをここが引き受ける（2026-09-01 に Smart App Control が"
-                "jaxlib の DLL を弾いて macro_beta が exit=1 で落ちた）",
+            "deps_smoke", (python, "-m", "scripts.check_heavy_imports", "--profile", NATIVE_SMOKE_PROFILE),
+            why="M-2 / M-4 / M-6 の候補が読む部品（xgboost と sklearn の子モジュール）が実際に import できるかを、"
+                "学習の前に確かめる（#1371）。未評価 DLL の初回ロードをここが引き受け、Smart App Control が止めた"
+                "部品はここで名指しされる（2026-12-05 に numba が止められ、M-2 の仕事が途中で落ちた）",
             budget_min=smoke_min))
     if bc.RUNNER_WSL in smoke_on:
         steps.append(Step(
@@ -2400,7 +2423,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
     # `--steps` の打ち間違いも **取り除く前に** 弾く（#692）。後だと `select_steps` の
     # SystemExit で仕事が戻らない。
-    steps, owner = steps_for_many(sys.executable, job_keys)
+    steps, owner = steps_for_many(sys.executable, job_keys, cycle=cycle)
     if cycle:
         # キューの仕事の**後ろ**＝最低優先（#1114）。owner に載せない＝取り除く仕事でも in-flight でもない。
         steps = (*steps, cycle_step(sys.executable, started))

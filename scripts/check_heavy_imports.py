@@ -23,8 +23,9 @@ jaxlib 更新で入った未評価の `_ifrt_proxy.pyd` を**初回ロードで�
 - それでも落ちるなら **1分以内に失敗として現れて起票される**。180分の予算を待たない
 - 環境の実体（各パッケージの版）がログの先頭に残る
 
-**Smart App Control は切らない**。一度 OFF にすると Windows の再インストール無しには再び ON に
-できず、マルウェア防御が恒久に一段下がる。1回きりのブロックに対して不可逆な代償が大きすぎる。
+**Smart App Control は切らない**。OFF の間はこの PC の全部のソフトで評判の判定が外れ、マルウェア防御が
+一段下がる。1回きりのブロックに対して代償が大きすぎる（以前は「OFF にすると再インストール無しには ON に
+戻せない」を理由にしていたが、Microsoft の FAQ では 2026-04 以降は戻せる・docs/GOTCHAS.md の 2026-12-05 の追記・#1371）。
 
 pip でパッケージを更新した後は、**対話セッションで一度 import して評価を通しておく**こと
 （`docs/GOTCHAS.md`）。バッチはセッション0（S4U）で走り、そこで初めて触るのが一番まずい。
@@ -40,12 +41,14 @@ NUTS で使わない jaxlib 拡張（GPU/TPU 専用・#789 の `cpu/_sparse`）�
 ## バッチが使う依存だけを確かめる（#789）
 
 2026-10-03 01:00 の月次 M-1 は、SAC が `jaxlib/cpu/_sparse.pyd` を遮断して exit=1 になった。
-だが M-1（`macro_risk_return`）も月次本体（factor_premia / macro_dlm / macro_gbdt）も jax・
-numpyro・pymc を一切 import しない——使わない部品の遮断で失敗扱いになった誤報である。
+だが M-1（`macro_risk_return`）も月次本体（当時は factor_premia / macro_dlm / macro_gbdt。M-2 は #1118 で
+日中枠へ移った）も jax・numpyro・pymc を一切 import しない——使わない部品の遮断で失敗扱いになった誤報である。
 そこで `--profile` で確かめる範囲を選ぶ:
 
 - `base`: 基盤（numpy / scipy / pandas / sklearn / statsmodels）と、M-1・月次本体が読む子モジュール
   （下の「子モジュールまで読む」）。M-1 と月次本体
+- `gbdt`: base ＋ M-2 / M-4 / M-6 の候補が読む部品（xgboost と sklearn の子モジュール 3 つ・下の #1371）。
+  日中枠の Windows の仕事（`run_daytime` の `deps_smoke`）
 - `inference`（既定）: base ＋ pymc / pytensor / arviz / jax / numpyro ＋ `jax.devices()` ＋
   PyTensor の小さな関数の compile（下の #1352）。`macro_beta_inference` を回すバッチ（月次 beta・日中枠の beta / bench）
 
@@ -62,6 +65,20 @@ scipy・sklearn・statsmodels の最上位は拡張部品（`.pyd`）をほと�
 通らない子モジュールを base に入れないのは #789 と同じ理由——使わない部品の遮断で失敗扱いにしない。
 
 なお、読めていた部品の判定が反転する型（#782・#1348）はこれでは防げない（確認の後でも反転する）。
+
+## 日中枠の M-2 の仕事は `gbdt` で確かめる（#1371）
+
+2026-12-05 07:5x に SAC が numba の `_dynfunc` を止め、M-2 の予測が出せなくなった（M-2 が説明値のために読む
+shap が numba を読んでいた）。そのとき、この確認は jax 以外を全部 ok と出していた——**M-2 が読む部品を
+一つも見ていなかった**。shap・numba は #1372 で本番の経路から外したので、いま M-2（と M-2 を部品に使う M-4）が読む
+native 部品は xgboost（`xgboost/lib/xgboost.dll`・未署名）。日中枠の候補（`plugins/model_candidates.py`）は
+`NOT_IN_BASE` の sklearn の子モジュールも読む。これを `gbdt` で確かめる。
+
+- M-2 を回すのは日中枠だけ（探索の周回・`tune:macro_gbdt`・M-2 / M-4 を使う計測）。月次（M-1・月次本体）は
+  xgboost を読まないので base には足さない（#789 の誤報の型）
+- `plugins/macro_gbdt.py`・`plugins/macro_ensemble.py`・`plugins/model_candidates.py` が直接 import する外部の
+  部品は、`GBDT_IMPORTS` か `NOT_IN_GBDT`（`exempt:` 理由付き）のどちらかに必ず載る
+  （`tests/test_check_heavy_imports.py` が CI で照合する）
 
 ## PyTensor は compile まで踏み込む（#1352）
 
@@ -95,6 +112,7 @@ WSL2 の venv（ADR-0080）は Windows の venv とは別に入れてある。`r
 実行（必ず -m 形式）:
     python -m scripts.check_heavy_imports                  # inference（全部）
     python -m scripts.check_heavy_imports --profile base   # 基盤（と M-1・月次が読む子モジュール）だけ
+    python -m scripts.check_heavy_imports --profile gbdt   # 基盤 ＋ M-2 / M-4 / M-6 の候補の部品（日中枠の Windows）
     python -m scripts.check_heavy_imports --pins requirements-inference.txt   # 版の照合も
 """
 from __future__ import annotations
@@ -129,12 +147,29 @@ BASE_IMPORTS: tuple[tuple[str, str], ...] = (
 # 本番コードが import するが base では読まない子モジュール → 理由（`exempt:` で始める・空理由は不可）。
 # M-1・月次本体が通らない部品を base で読むと、その遮断で deps_smoke が失敗扱いになる（#789 の誤報）。
 NOT_IN_BASE: dict[str, str] = {
-    "sklearn.ensemble": "exempt: ExtraTrees は日中枠の M-2 / M-6 の候補（plugins/model_candidates.py）だけ",
-    "sklearn.decomposition": "exempt: PCA は日中枠の M-2 / M-6 の候補（plugins/model_candidates.py）だけ",
-    "sklearn.model_selection": "exempt: TimeSeriesSplit は日中枠の M-2 / M-6 の候補（plugins/model_candidates.py）だけ",
+    "sklearn.ensemble": "exempt: ExtraTrees は日中枠の M-2 / M-6 の候補（plugins/model_candidates.py）だけ＝gbdt で読む",
+    "sklearn.decomposition": "exempt: PCA は日中枠の M-2 / M-6 の候補（plugins/model_candidates.py）だけ＝gbdt で読む",
+    "sklearn.model_selection":
+        "exempt: TimeSeriesSplit は日中枠の M-2 / M-6 の候補（plugins/model_candidates.py）だけ＝gbdt で読む",
     "sklearn.exceptions": "exempt: 警告クラスの定義だけで拡張部品を持たない（使うのも M-2 / M-6 の候補だけ）",
     "statsmodels.tsa.arima.model":
         "exempt: 時系列の拡張部品を読む。使うのは画面の API の gap_analysis だけで、遮断されても半減期なしに倒れる（#1348）",
+}
+
+# 日中枠で M-2 / M-4 / M-6 の候補を回す仕事だけが読む部品（#1371）。月次（M-1・月次本体）は読まないので base に
+# 入れない（#789）。子モジュールは `NOT_IN_BASE` のうち拡張部品を持つもの。
+GBDT_IMPORTS: tuple[tuple[str, str], ...] = (
+    ("sklearn.model_selection", "M-2 / M-6 の候補の TimeSeriesSplit（plugins/model_candidates.py）"),
+    ("sklearn.ensemble", "M-2 / M-6 の候補の ExtraTrees"),
+    ("sklearn.decomposition", "M-2 / M-6 の候補の PCA"),
+    ("xgboost", "M-2 の学習器（M-4 も M-2 を部品に使う）。**未署名の xgboost.dll を SAC が止めうる**（#1371）"),
+)
+
+# M-2 / M-4 / 候補のファイルが直接 import するが gbdt では読まない外部の部品 → 理由（`exempt:` で始める）。
+NOT_IN_GBDT: dict[str, str] = {
+    "sklearn.exceptions": "exempt: 警告クラスの定義だけで拡張部品を持たない",
+    "lightgbm": "exempt: requirements-optional の比較候補。日中枠の仕事は回さない（scripts/candidate_bakeoff.py を手で回すときだけ）",
+    "catboost": "exempt: requirements-optional の比較候補。日中枠の仕事は回さない（scripts/candidate_bakeoff.py を手で回すときだけ）",
 }
 
 # `macro_beta_inference` だけが使う推論系。M-1（macro_risk_return）はこれが作った
@@ -150,6 +185,7 @@ INFERENCE_IMPORTS: tuple[tuple[str, str], ...] = (
 # プロファイル → 確かめる import。`inference` は `jax.devices()` まで踏み込む。
 PROFILES: dict[str, tuple[tuple[str, str], ...]] = {
     "base": BASE_IMPORTS,
+    "gbdt": BASE_IMPORTS + GBDT_IMPORTS,
     "inference": BASE_IMPORTS + INFERENCE_IMPORTS,
 }
 DEFAULT_PROFILE = "inference"
@@ -302,7 +338,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     """`argv=None` は引数なし扱い（pytest から呼んだとき pytest の sys.argv を読まない）。"""
     parser = argparse.ArgumentParser(description="重い依存が import できるかを確かめる")
     parser.add_argument("--profile", choices=sorted(PROFILES), default=DEFAULT_PROFILE,
-                        help="base＝基盤だけ（M-1・月次本体）／inference＝推論系と jax.devices() まで"
+                        help="base＝基盤だけ（M-1・月次本体）／gbdt＝基盤と M-2 / M-4 / M-6 の候補の部品"
+                             "（日中枠の Windows）／inference＝推論系と jax.devices() まで"
                              f"（既定 {DEFAULT_PROFILE}）")
     parser.add_argument("--pins", metavar="REQUIREMENTS",
                         help="入っている版を requirements の `==` の固定値と照合する（`-r` の入れ子もたどる）。"
@@ -355,7 +392,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
               "未評価の DLL なら対話セッションで一度 import して評価を通す。"
               "既に読めていた DLL の判定が反転した場合は対話でも通らず、時間を置くと戻る"
               "ことがある（#782・docs/GOTCHAS.md）。"
-              "Smart App Control は OFF にしない（不可逆）。")
+              "Smart App Control は OFF にしない（OFF の間は全部のソフトで評判の判定が外れる。"
+              "2026-04 以降は ON へ戻せるが、1回の遮断に払う代償ではない・ADR-0080）。")
     if pytensor_failed:
         # SAC の話とは別の型（#1352）。`cxx` が g++ を指していて C 拡張のビルド・リンクで落ちている。
         print("")

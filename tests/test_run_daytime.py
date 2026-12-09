@@ -72,18 +72,8 @@ def _no_process_table(monkeypatch):
     monkeypatch.setattr(sysmem, "process_alive", lambda pid, name_hint="python": None)
 
 
-# Windows で依存の確認（`deps_smoke`）を要る仕事は、macro_beta を WSL へ移した（#1323）後は JOBS に無い。
-# 経路そのものは残っている（jax を使う仕事を Windows に足せば通る）ので、テスト専用の仕事で縛る。
-NATIVE_SMOKE_KEY = "test:native-smoke"
-
-
-@pytest.fixture
-def native_smoke_job(monkeypatch):
-    job = rd.Job(name="native_smoke_job", argv=("{python}", "-m", "scripts.noop"),
-                 why="テスト専用（Windows で deps_smoke を要る仕事）", measured_min=10.0,
-                 parallel_sensitive=True, needs_deps_smoke=True)
-    monkeypatch.setitem(rd.JOBS, NATIVE_SMOKE_KEY, job)
-    return job
+# Windows で回す、M-2 / M-6 の候補を回す仕事（`deps_smoke` が `--profile gbdt` で付く・#1371）。
+NATIVE_M2_KEY = "gate:macro"
 
 
 class _FakeDB:
@@ -167,16 +157,19 @@ class TestSteps:
         names = [s.name for s in rd.steps_for("py", "beta")]
         assert names == [rd.DEPS_SMOKE_WSL, "macro_beta"]
 
-    def test_the_smoke_checks_the_inference_stack(self, native_smoke_job):
-        """deps_smoke を積むのは jax / numpyro を使う仕事だけ＝base に絞らない（#789）。"""
-        smoke = rd.steps_for("py", NATIVE_SMOKE_KEY)[0]
-        assert smoke.name == "deps_smoke" and "base" not in smoke.argv
+    def test_each_side_checks_what_its_jobs_import(self):
+        """Windows は M-2 の部品（`gbdt`）、WSL は jax まで（inference）。base に絞らない（#789・#1371）。"""
+        smoke = rd.steps_for("py", NATIVE_M2_KEY)[0]
+        assert smoke.name == "deps_smoke"
+        assert smoke.argv[smoke.argv.index("--profile") + 1] == rd.NATIVE_SMOKE_PROFILE == "gbdt"
         wsl_smoke = rd.steps_for("py", "beta")[0]
-        assert wsl_smoke.name == rd.DEPS_SMOKE_WSL and "base" not in wsl_smoke.argv
+        assert wsl_smoke.name == rd.DEPS_SMOKE_WSL
+        assert "base" not in wsl_smoke.argv and "--profile" not in wsl_smoke.argv   # 既定＝inference
 
-    def test_search_jobs_skip_the_smoke_step(self):
-        """探索は pymc を使わないので、20秒の import 確認を毎回払わない。"""
-        assert [s.name for s in rd.steps_for("py", "tune:macro_gbdt")] == ["tune:macro_gbdt"]
+    def test_the_m2_search_gets_the_smoke_first(self):
+        """M-2 の探索は xgboost を読む。SAC が xgboost.dll を止めた日は、学習の前に名指しで落ちる（#1371）。"""
+        names = [s.name for s in rd.steps_for("py", "tune:macro_gbdt")]
+        assert names == ["deps_smoke", rd.JOBS["tune:macro_gbdt"].name]
 
     def test_a_queued_job_that_lost_its_definition_fails_loudly(self):
         """定義が消えた仕事は**黙って何もしない**のではなく失敗にする。"""
@@ -184,9 +177,9 @@ class TestSteps:
         assert len(steps) == 1 and steps[0].name == "unknown:gone"
 
     def test_python_placeholder_is_substituted(self):
-        argv = rd.steps_for("/tmp/py.exe", "tune:macro_gbdt")[0].argv
-        assert argv[0] == "/tmp/py.exe"
-        assert "{python}" not in argv
+        for step in rd.steps_for("/tmp/py.exe", "tune:macro_gbdt"):
+            assert step.argv[0] == "/tmp/py.exe"
+            assert "{python}" not in step.argv
 
 
 class TestWslJobs:
@@ -207,11 +200,13 @@ class TestWslJobs:
     def test_jax_jobs_run_in_wsl(self, key):
         assert rd.JOBS[key].runner == bc.RUNNER_WSL
 
-    def test_every_jax_job_is_in_wsl(self):
-        """jax（numpyro）を使う仕事は全部 WSL。Windows に 1 本残ると、その日だけ SAC の遮断で落ちる（#1323）。"""
-        needs = {k for k, j in rd.JOBS.items() if j.needs_deps_smoke}
-        assert needs == set(self.M7 + self.BETA)
-        assert all(rd.JOBS[k].runner == bc.RUNNER_WSL for k in needs)
+    def test_the_wsl_jobs_are_exactly_the_jax_jobs_and_the_check(self):
+        """jax（numpyro）を使う仕事は全部 WSL。Windows に 1 本残ると、その日だけ SAC の遮断で落ちる（#1323）。
+
+        Windows の確認は jax を見ない（`gbdt`・#1371）ので、WSL の仕事が増えた・減ったらここで気づく。
+        """
+        wsl = {k for k, j in rd.JOBS.items() if j.runner == bc.RUNNER_WSL}
+        assert wsl == set(self.M7 + self.BETA) | {"check:wsl"}
 
     def test_daytime_and_monthly_beta_run_in_the_same_place(self):
         """日中枠の `beta` と月次の macro_beta が別の環境だと、同じ名前の別物を比べることになる。"""
@@ -252,14 +247,14 @@ class TestWslJobs:
         for step in (smoke, check):
             assert step.argv[step.argv.index("--pins") + 1] == rd.WSL_PINS
 
-    def test_the_windows_smoke_does_not_compare_versions(self, native_smoke_job):
+    def test_the_windows_smoke_does_not_compare_versions(self):
         """Windows の venv の運用は変えない（#1324 の範囲外）。"""
-        smoke = rd.steps_for("py.exe", NATIVE_SMOKE_KEY)[0]
+        smoke = rd.steps_for("py.exe", NATIVE_M2_KEY)[0]
         assert smoke.name == "deps_smoke" and "--pins" not in smoke.argv
 
-    def test_a_mixed_day_splits_the_smoke_budget_and_fits_the_window(self, native_smoke_job):
+    def test_a_mixed_day_splits_the_smoke_budget_and_fits_the_window(self):
         """Windows の仕事と WSL の仕事が並ぶ日は確認が 2 本。窓から引いた枠（`DEPS_SMOKE_MIN`）は増やさない。"""
-        keys = ["gate:macro", "measure:m7-transformer", NATIVE_SMOKE_KEY]
+        keys = ["gate:macro", "measure:m7-transformer", "gate:ttm"]
         steps, owner = rd.steps_for_many("py", keys)
         smokes = {s.name: s for s in steps if s.name in ("deps_smoke", rd.DEPS_SMOKE_WSL)}
         assert set(smokes) == {"deps_smoke", rd.DEPS_SMOKE_WSL}
@@ -269,9 +264,9 @@ class TestWslJobs:
         # 仕事のステップは従来どおり owner に載る（確認のステップは載らない）
         assert set(owner.values()) == set(keys)
 
-    def test_native_jobs_are_unchanged(self, native_smoke_job):
-        steps = rd.steps_for("py.exe", NATIVE_SMOKE_KEY)
-        assert [s.name for s in steps] == ["deps_smoke", native_smoke_job.name]
+    def test_native_jobs_are_unchanged(self):
+        steps = rd.steps_for("py.exe", NATIVE_M2_KEY)
+        assert [s.name for s in steps] == ["deps_smoke", rd.JOBS[NATIVE_M2_KEY].name]
         assert all(s.runner == bc.RUNNER_NATIVE and s.argv[0] == "py.exe" for s in steps)
 
     def test_the_session_zero_check_runs_alone_in_wsl(self):
@@ -286,6 +281,64 @@ class TestWslJobs:
         """`--steps` で名指しできる＝手で再実行できる。"""
         ns = rd.build_parser().parse_args(["--steps", rd.DEPS_SMOKE_WSL, "--dry-run"])
         assert rd.DEPS_SMOKE_WSL in str(ns.steps)
+
+
+class TestDepsSmokeIsOnByDefault:
+    """依存の確認は**既定で付き、外すなら理由を書く**（#1371）。
+
+    2026-12-05 に SAC が numba を止め、M-2 の仕事が `deps_smoke` を通った後に落ちた——Windows の仕事には確認が
+    1 つも付いておらず、付いていても M-2 の部品を見ていなかった。旗を仕事ごとに立てる形だと、新しい M-2 の仕事で
+    立て忘れても失敗として現れない。
+    """
+
+    # M-2 / M-4 を回す Windows の仕事の代表（除外に入っていたら、その仕事は確認を失っている）。
+    M2_USERS = ("tune:macro_gbdt", "gate:macro", "gate:risk-axis-m2", "measure:buy-lead-m2",
+                "measure:selection-optimism", "measure:oof-replay-portfolio", "oof:split-post-period",
+                "measure:stale-macro-impact-m2")
+
+    def test_exemptions_are_known_jobs_with_reasons(self):
+        for key, why in rd.DEPS_SMOKE_EXEMPT.items():
+            assert key in rd.JOBS, f"JOBS に無い仕事の除外は外す: {key}"
+            assert why.startswith("exempt:") and why[len("exempt:"):].strip(), key
+
+    @pytest.mark.parametrize("key", M2_USERS)
+    def test_m2_jobs_are_not_exempt(self, key):
+        assert key in rd.JOBS and key not in rd.DEPS_SMOKE_EXEMPT
+        names = [s.name for s in rd.steps_for("py", key)]
+        assert names == ["deps_smoke", rd.JOBS[key].name]
+
+    def test_only_the_check_itself_is_exempt_on_the_wsl_side(self):
+        """jax の仕事は全部 WSL で確かめる。除外できるのは確認そのもの（`check:wsl`）だけ。"""
+        wsl_exempt = {k for k in rd.DEPS_SMOKE_EXEMPT if rd.JOBS[k].runner == bc.RUNNER_WSL}
+        assert wsl_exempt == {"check:wsl"}
+
+    @pytest.mark.parametrize("key", sorted(rd.DEPS_SMOKE_EXEMPT))
+    def test_an_exempt_job_runs_alone(self, key):
+        assert [s.name for s in rd.steps_for("py", key)] == [rd.JOBS[key].name]
+
+    def test_a_cycle_day_gets_the_windows_smoke_even_without_jobs(self):
+        """探索の周回は M-2。キューが空でも、除外の仕事だけでも、Windows の確認を先頭に置く。"""
+        steps, owner = rd.steps_for_many("py", [], cycle=True)
+        assert [s.name for s in steps] == ["deps_smoke"] and owner == {}
+        assert steps[0].budget_min == rd.DEPS_SMOKE_MIN and steps[0].runner == bc.RUNNER_NATIVE
+        steps, _ = rd.steps_for_many("py", ["interim"], cycle=True)
+        assert [s.name for s in steps] == ["deps_smoke", rd.JOBS["interim"].name]
+
+    def test_a_cycle_day_with_a_wsl_job_splits_the_smoke_budget(self):
+        steps, _ = rd.steps_for_many("py", ["beta"], cycle=True)
+        smokes = [s for s in steps if s.name in ("deps_smoke", rd.DEPS_SMOKE_WSL)]
+        assert [s.name for s in smokes] == ["deps_smoke", rd.DEPS_SMOKE_WSL]
+        assert sum(s.budget_min for s in smokes) == pytest.approx(rd.DEPS_SMOKE_MIN)
+
+    def test_no_cycle_and_no_jobs_is_still_nothing(self):
+        assert rd.steps_for_many("py", []) == ((), {})
+
+    def test_the_windows_profile_exists_and_reads_xgboost(self):
+        from scripts import check_heavy_imports as chi
+
+        names = {name for name, _ in chi.PROFILES[rd.NATIVE_SMOKE_PROFILE]}
+        assert "xgboost" in names
+        assert not names & {"pymc", "pytensor", "arviz", "jax", "numpyro"}, "Windows では jax を見ない（ADR-0080）"
 
 
 class TestArgumentsMatchTheExistingBatches:
@@ -1951,7 +2004,7 @@ class TestCalendarInMain:
         capsys.readouterr().out.encode("cp932")
         rd.main([])
 
-        assert self.ran == [["gate_macro"]]
+        assert self.ran == [["deps_smoke", "gate_macro"]]
         assert rd.read_queue(db=db) == []
 
     def test_yesterdays_override_does_not_carry_over(self, db, monkeypatch):
@@ -1972,7 +2025,7 @@ class TestCalendarInMain:
 
         rd.main([])
 
-        assert self.ran == [["gate_macro"]], "表が切れた年に見送る側へ倒すとキューが止まる"
+        assert self.ran == [["deps_smoke", "gate_macro"]], "表が切れた年に見送る側へ倒すとキューが止まる"
         assert "2030" in self.log.read_text(encoding="utf-8")
 
     def test_the_scheduled_job_is_todays_run(self, db, monkeypatch):
@@ -1984,7 +2037,8 @@ class TestCalendarInMain:
 
         # 暦が積んだ `interim`(64.6分) の後ろに `oof:split-bias`(8.6分) が入る余地があるので、
         # 同じ窓で続けて回る（#707）。暦は「先頭へ積む」だけで、件数には関与しない。
-        assert self.ran == [["collect_interim", "oof_split_bias"]]
+        # `interim` は確認の除外だが `oof:split-bias` は M-2 を回すので、Windows の確認が先頭に付く（#1371）。
+        assert self.ran == [["deps_smoke", "collect_interim", "oof_split_bias"]]
         assert rd.read_queue(db=db) == []
         assert rd.read_schedule_marks(db=db) == {"disclosures": "2026-10", "interim": "2026-10"}
         assert "[schedule] interim" in self.log.read_text(encoding="utf-8")
@@ -2010,7 +2064,7 @@ class TestCalendarInMain:
         rd.main([])
 
         # どちらも短い（8.6分 / 20.1分）ので同じ窓に収まる（#707）。
-        assert self.ran == [["oof_split_bias", "gate_max_features"]]
+        assert self.ran == [["deps_smoke", "oof_split_bias", "gate_max_features"]]
         assert rd.read_queue(db=db) == []
         assert rd.read_schedule_marks(db=db) == {"disclosures": "2026-09", "interim": "2026-09"}
 
@@ -2214,7 +2268,8 @@ class TestArgumentsAreParsedBeforeTheQueue:
 
         assert rd.main(["--steps", "gate_macro", "--no-issue"]) == 0
 
-        assert self.ran == [["gate_macro"]]
+        # `run_batch` へは全ステップを渡し、`--steps` の絞り込みはその中で行う（確認も渡る・#1371）
+        assert self.ran == [["deps_smoke", "gate_macro"]]
         assert rd.read_queue(db=db) == []
 
     def test_enqueue_splits_on_commas(self, db):
@@ -2299,14 +2354,15 @@ class TestHowManyJobsFitTheWindow:
         steps, _ = rd.steps_for_many("py", ["gone"])
         assert [s.name for s in steps] == ["unknown:gone"]
 
-    def test_the_dependency_smoke_is_added_once_for_the_whole_run(self, native_smoke_job):
+    def test_the_dependency_smoke_is_added_once_for_the_whole_run(self):
         steps, _ = rd.steps_for_many("py", ["beta", "bench:rhat-scale", "gate:macro"])
         assert [s.name for s in steps].count(rd.DEPS_SMOKE_WSL) == 1
-        steps, _ = rd.steps_for_many("py", [NATIVE_SMOKE_KEY, "gate:macro", NATIVE_SMOKE_KEY])
+        steps, _ = rd.steps_for_many("py", ["gate:macro", "gate:ttm", "gate:demean"])
         assert [s.name for s in steps].count("deps_smoke") == 1
 
     def test_the_smoke_is_absent_when_nothing_needs_it(self):
-        steps, _ = rd.steps_for_many("py", ["gate:macro", "gate:ttm"])
+        """除外の仕事（xgboost を読まない）だけの日は確認を付けない（#789 の誤報を作らない・#1371）。"""
+        steps, _ = rd.steps_for_many("py", ["disclosures", "interim"])
         assert not {"deps_smoke", rd.DEPS_SMOKE_WSL} & {s.name for s in steps}
 
     def test_an_empty_queue_picks_nothing(self):
@@ -2430,6 +2486,7 @@ class TestMultiJobLifecycleInMain:
 
         assert seen == [
             ["gate:macro", "gate:ttm", "gate:demean"],
+            ["gate:macro", "gate:ttm", "gate:demean"],   # 確認（deps_smoke・#1371）は仕事ではないので縮めない
             ["gate:ttm", "gate:demean"],
             ["gate:demean"],
             [],
@@ -2445,7 +2502,9 @@ class TestMultiJobLifecycleInMain:
         died = {}
 
         def _run_batch(spec, steps, hooks, argv):
-            hooks.on_step_done(steps[0], 0)          # 1件目は終わった
+            for step in steps[:2]:                    # 確認（deps_smoke・#1371）と 1件目は終わった
+                hooks.on_step_done(step, 0)
+            assert steps[0].name == "deps_smoke"
             died["mark"] = db.store[rd.KEY_INFLIGHT]  # 2件目の途中で OS ごと消える
             raise KeyboardInterrupt
 
@@ -2832,8 +2891,9 @@ class TestTuningCycleStep:
         assert rd.main([]) == 0
 
         (steps,) = self.ran
-        assert [s.name for s in steps] == ["tune:macro_dlm", rd.CYCLE_STEP]
-        queue_step, cycle = steps
+        # M-3 は除外（xgboost を読まない）だが、周回は M-2 なので Windows の確認が先頭に付く（#1371）
+        assert [s.name for s in steps] == ["deps_smoke", "tune:macro_dlm", rd.CYCLE_STEP]
+        _, queue_step, cycle = steps
         assert queue_step.budget_min == rd.JOB_BUDGET_MIN, "周回を足したらキューの仕事の予算が削られた"
         assert cycle.budget_min is None
         window_end = timedelta(minutes=rd.WINDOW_MIN - rd.MARGIN_MIN)
@@ -2843,7 +2903,14 @@ class TestTuningCycleStep:
 
     def test_an_empty_queue_runs_the_cycle_alone(self, db):
         assert rd.main([]) == 0
-        assert [[s.name for s in steps] for steps in self.ran] == [[rd.CYCLE_STEP]]
+        assert [[s.name for s in steps] for steps in self.ran] == [["deps_smoke", rd.CYCLE_STEP]]
+
+    def test_no_smoke_when_the_cycle_is_done_and_the_queue_is_exempt(self, db):
+        """12/10 の形（`tune:macro_dlm` だけ・今月の周回は済み）は確認を付けない＝#1371 の前と同じ並び。"""
+        self._done_this_month(db, QUIET_DAY)
+        rd.write_queue(["tune:macro_dlm"], db=db)
+        assert rd.main([]) == 0
+        assert [[s.name for s in steps] for steps in self.ran] == [["tune:macro_dlm"]]
 
     def test_nothing_runs_when_the_cycle_is_done_and_the_queue_is_empty(self, db):
         self._done_this_month(db, QUIET_DAY)
