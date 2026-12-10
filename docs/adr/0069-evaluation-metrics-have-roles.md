@@ -265,7 +265,12 @@ MDE ＝ (z₀.₉₅ + z₀.₈₀) × √2 × SE（片側 α=0.05・検出力 8
 - **決定（ユーザー判断・2026-12-08）**: 補正前の表で作った月次の分を 12 月中に作り直す。M-1 の探索・
   重みの推定（`factor_premia`）は手動の 1 回で、M-3 の探索（`tune:macro_dlm`）は日中枠で回す。この文書の 10/28〜11/16 の
   数字は記録として書き換えない（補正前の表で測ったものとして読む）
+- **作り直しの結果（2026-12-10）**: 3 本とも補正後の表で回し終えた。M-1 の探索と `factor_premia` は 2026-12-08 に手動で、
+  M-3 の探索は 2026-12-10 の日中枠で回した（341.9 分・294/294・打ち切りなし）。M-3 が選んだ設定は前回の champion と同じ
+  （`state_discount` 0.995・`var_discount` 0.9・`alpha_ar1` True・`alpha_phi` 0.999）。rank-IC 0.0124（71 fold）と前回の
+  保存値 0.0127（70 fold・補正前）は別のパネルの値なので比べない（[ADR-0047](0047-tuning-gate-compares-on-one-panel.md)）
 
+## 関連
 
 - [ADR-0004](0004-m2-downstream-sell-and-oof-backtest.md)（OOF）・[ADR-0007](0007-hyperparameter-tuning-shared-engine.md)（探索の目的関数と λ の除外）・
   [ADR-0017](0017-m5-learning-to-rank.md)（学習目的を rank-IC に揃えた M-5 の退役）
