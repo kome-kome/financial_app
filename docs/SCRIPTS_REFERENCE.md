@@ -685,7 +685,7 @@ M-1 探索専用タスクの登録（既定 毎月3日 JST 01:00・16時間）�
 
 **平日日中の枠で重い計算をキューから窓に収まるだけ進める**（#707・[ADR-0060](adr/0060-the-daytime-window-takes-as-many-jobs-as-it-fits.md)）。平日 JST 08:00・窓8h（#618）。骨格は `scripts/batch_common.py` と共有。
 
-**なぜ日中なのか**: 重い計算の裏で別の作業を並走させると、同じ入力から違う答えが出る（`macro_beta` の発散が 0 → 344回・[ADR-0002](adr/0002-m1-per-stock-hierarchical-macro-beta.md)）。本番の推論経路には `bench_macro_beta.apply_thread_limits` に相当するスレッド固定が無く、XLA が使うコア数が実行時の混み具合で決まり、浮動小数の加算順序が変わるため。**キュー方式**（`app_settings.daytime_queue` に JSON 配列）にしたのは、曜日固定だと「今週はこれを先に」が効かず、都度の手動登録は積み忘れても気づけないため。
+**なぜ日中なのか**: 重い計算の裏で別の作業を並走させると、所要が延びて窓と予算を外れ、所要で採否を決める計測が汚れる。並走で答えが変わらない（決定的）と測ったのは WSL の `macro_beta` だけで、M-2・M-3 などは測っていない（#1388）。当初は「並走で `macro_beta` の発散が 0 → 344回」を根拠にしたが、比べた 2 回はパネルが 5 観測違い、交絡していた（[GOTCHAS](GOTCHAS.md#ローカルバッチの実行環境windowsタスクスケジューラ)・[ADR-0002](adr/0002-m1-per-stock-hierarchical-macro-beta.md)）。**キュー方式**（`app_settings.daytime_queue` に JSON 配列）にしたのは、曜日固定だと「今週はこれを先に」が効かず、都度の手動登録は積み忘れても気づけないため。
 
 **守ること**
 
@@ -700,7 +700,7 @@ M-1 探索専用タスクの登録（既定 毎月3日 JST 01:00・16時間）�
 - **`--peek`・`--queue`・ドライランは中断の回収を見込んだ計画を出す**（#742）。回収の判断は純関数 `plan_reclaim` に置き、実走の `reclaim_inflight` はその結果を書くだけ。読み手は `apply_schedule(write=False, preview_reclaim=True)` で同じ並びを見る（以前は `--peek` が回収予定の敏感な仕事を見落とし、`-Now` が人の作業中に実走を起動した）。
 - **キューが空の日は exit 0**（平日毎日走るので、起票すると鳴りっぱなしになる）。
 - **引数はキューに触る前に全部解析する**（#692・`build_parser` は共通パーサにキュー操作を足した上位集合）。以前は `"--x" in args` の手書き判定のあと `bc.run_batch` の中で初めて解析していたため、`--help` や打ち間違いが `take` の後で `SystemExit` になり、先頭の仕事が exit 0 のまま黙って消えた（in-flight マーカーも `finally` で消えるので回収にも掛からない）。`--steps` の検証も `take` の前。**キュー操作は互いに排他**（2つ渡すと exit 2）。`--steps` で絞った日は生き残ったステップの仕事だけを `take` する。
-- **`Job.parallel_sensitive` は「裏で作業されると同じ入力から違う答えが出るか」**を表す（所要が延びるかではない）。`beta` / `tune:*` / `gate:*` / `measure:*` / `bench:*` は True、`interim` / `disclosures` / `wf:preset-weights` / `refetch:financials` は False。**既定値を持たせない必須フィールド**（足し忘れを `TypeError` で落とす）。分岐するのは `-Now` の手動キックだけ。
+- **`Job.parallel_sensitive` は「裏で作業されると困るか」**を表す——所要が延びて窓・予算や所要の計測を外す、または並走で答えが変わらないかを測っていない（`macro_beta` は変わらないと #1388 で測った）。`beta` / `tune:*` / `gate:*` / `measure:*` / `bench:*` は True、`interim` / `disclosures` / `wf:preset-weights` / `refetch:financials` は False。**既定値を持たせない必須フィールド**（足し忘れを `TypeError` で落とす）。分岐するのは `-Now` の手動キックだけ。
 - **`JOBS` に無い名前と予算超過の仕事は `enqueue` の時点で弾く**（M-1 探索 752分は積めない＝[ADR-0046](adr/0046-steps-that-cannot-finish-get-their-own-task.md) の専用タスク）。引数は `run_monthly*.py` と同一であることをテストが照合する。
 - **仕事は手で作ったキャッシュに依存させない**（#674）。`--refresh-cache` を渡し、入力を毎回ローカル DB から作り直す。書き忘れは `tests/test_run_daytime.py::TestJobsBuildTheirOwnInputs` が落とす（経緯は [GOTCHAS.md](GOTCHAS.md)）。
 - **暦**（#681・[ADR-0056](adr/0056-the-daytime-queue-follows-a-calendar.md)）: 日付で決まる仕事は `SCHEDULE` が積む（`disclosures` は毎月1日以降、`interim` は毎月16日以降の最初の実走で**キュー先頭へ1回だけ**。判定した月は `app_settings.daytime_schedule`）。今月ぶんが入っているかは成果物の `created_at`（`h1_created_at` / `disclosure_created_at`＝`batch_freshness.PRODUCERS` と同じ読み手）で判定し、`updated_at` は使わない。測れなければ積む側へ倒す。

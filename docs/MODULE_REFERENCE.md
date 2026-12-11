@@ -382,7 +382,7 @@ Windows ローカル開発用 tkinter ランチャー（uvicorn 起動 GUI）。
 
 ## `batch_activity.py`
 
-ローカルバッチの**「いま走っているか」**＝実行中マーカー（`.logs/<log_prefix>.running.json`）の唯一の源。足跡（`*_last_run`）は終わったときにしか書かれないので、画面から heavy を回す前に並走を知る手段がこれしか無い（並走は所要ではなく**計算結果そのもの**を変える）。書き手は `scripts/batch_common.run_batch` だけ（開始時に書き、ステップ開始と heartbeat で `heartbeat_at` を更新し、`finally` で消す＝手で `python -m scripts.run_*` を叩いた分も拾う）。**書けなくてもバッチは落とさない**（警告を1回ログへ）。読み手は `routers/analysis.py`（heavy の 409・`/api/batch/activity`・`/api/plugins/{name}/preflight`）で、`batch_freshness.WATCHED` の `log_prefix` を回す。**OS ごと落ちて残ったマーカーで heavy を永久に止めない**ため、マーカー自身が書いた `heartbeat_sec` から導出した期限（`2 × heartbeat_sec + STALE_GRACE_SEC`＝既定15分）を過ぎたものは `stale`（残骸）として別に返す。テストは conftest の `batch_activity_sandbox` が置き場所を tmp へ向ける（`run_batch` を呼ぶテストが走っている本物のマーカーを消さないように）。**逆向き（画面の heavy 実行中にバッチが起動する）は防げない**——バッチ側はアプリを見ていない
+ローカルバッチの**「いま走っているか」**＝実行中マーカー（`.logs/<log_prefix>.running.json`）の唯一の源。足跡（`*_last_run`）は終わったときにしか書かれないので、画面から heavy を回す前に並走を知る手段がこれしか無い（同じ正本 DB を書き換えながら読むと**計算の入力そのもの**が変わり、そうでなくても所要が延びる・#1388）。書き手は `scripts/batch_common.run_batch` だけ（開始時に書き、ステップ開始と heartbeat で `heartbeat_at` を更新し、`finally` で消す＝手で `python -m scripts.run_*` を叩いた分も拾う）。**書けなくてもバッチは落とさない**（警告を1回ログへ）。読み手は `routers/analysis.py`（heavy の 409・`/api/batch/activity`・`/api/plugins/{name}/preflight`）で、`batch_freshness.WATCHED` の `log_prefix` を回す。**OS ごと落ちて残ったマーカーで heavy を永久に止めない**ため、マーカー自身が書いた `heartbeat_sec` から導出した期限（`2 × heartbeat_sec + STALE_GRACE_SEC`＝既定15分）を過ぎたものは `stale`（残骸）として別に返す。テストは conftest の `batch_activity_sandbox` が置き場所を tmp へ向ける（`run_batch` を呼ぶテストが走っている本物のマーカーを消さないように）。**逆向き（画面の heavy 実行中にバッチが起動する）は防げない**——バッチ側はアプリを見ていない
 
 種別: ユーティリティ ／ 依存先: scripts/batch_common.py, routers/analysis.py
 
