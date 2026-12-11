@@ -71,6 +71,10 @@ if __name__ == "__main__":
                         help="--repair-price-breaks で段差とみなす相対乖離（既定 0.01＝1%%）")
     parser.add_argument("--max-repair", type=int, default=PRICE_BREAK_MAX_REPAIR,
                         help="--repair-price-breaks で検出がこの件数を超えたら書かずに中止する")
+    parser.add_argument("--only", type=str, default=None,
+                        help="--repair-price-breaks で取り直す社を edinet_code（カンマ区切り）で絞る。"
+                             "検出と上限の判定は全社のまま。夜間の警告が名指しした社だけを直し、"
+                             "登録済みの社（DB が正しい・直さないと決めた社）を巻き込まないために使う（#1408）")
     args = parser.parse_args()
 
     if args.reparse:
@@ -106,11 +110,13 @@ if __name__ == "__main__":
     elif args.repair_price_breaks:
         async def _repair_breaks():
             db = SessionLocal()
+            only = ([c.strip() for c in args.only.split(",") if c.strip()]
+                    if args.only else None)
             try:
                 r = await repair_price_scale_breaks(
                     db, persist=args.persist, months=args.probe_months,
                     threshold=args.break_threshold, max_repair=args.max_repair,
-                    on_progress=lambda c, t, m: print(m))
+                    only=only, on_progress=lambda c, t, m: print(m))
                 mode = "書き込み済み" if r["persisted"] else "dry-run（書き込みなし）"
                 print(f"\n=== 段差検出 {r['detected']}社 / 突合 {r['compared']}件 "
                       f"/ 突合日 {len(r['probe_dates'])}日 ― {mode} ===")
@@ -120,6 +126,15 @@ if __name__ == "__main__":
                           f"{b['hits']}日  {b.get('name', '')[:24]}")
                 if len(r["breaks"]) > 40:
                     print(f"  ... 他 {len(r['breaks']) - 40}社")
+                if only is not None:
+                    # 絞ったときは、何を取り直し何を残したかを並べる（#1408）
+                    print(f"\n--only で取り直す対象 {len(r['targets'])}社: "
+                          + (", ".join(b["edinet_code"] for b in r["targets"]) or "なし"))
+                    for b in r["skipped"]:
+                        print(f"  [対象外] {b['edinet_code']} {b.get('name', '')[:24]}"
+                              "（取り直さない）")
+                    for ec in r["not_detected"]:
+                        print(f"  [未検出] {ec}（公式との段差が無い＝直すものが無い）")
                 if r["aborted"]:
                     print(f"\n上限 {args.max_repair} 超過のため中止（書き込みなし）")
                 elif r["persisted"]:
@@ -151,6 +166,8 @@ if __name__ == "__main__":
                           "     ― 検証キャッシュはデータ世代を持たず旧値を黙って返す（#454/#456）\n"
                           "（夜間バッチの週次キャッシュ（#480）は app_settings の世代印を"
                           "自動で進めたので手当て不要）")
+                elif only is not None and not r["targets"]:
+                    print("\n取り直す対象が無いので書き込まない")
                 else:
                     print("\n書き込むには --persist を付けて再実行")
             finally:

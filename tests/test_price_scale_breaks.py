@@ -580,6 +580,58 @@ class TestRepairPriceScaleBreaks:
         assert r["official_lost"] == []
         assert read_official_split_stamp(db)["fixed"] == {"E00000": 335}
 
+    def test_only_rewrites_the_named_company_and_skips_the_rest(self, db):
+        """`only` の社だけを取り直す（#1408）。
+
+        検出には夜間が除く登録済みの社（DB が正しい・直さないと決めた社）も出るので、
+        名指しした社以外は触らない。対象外の社は修復前から段差があるので、検算で
+        「新規」と誤報しない。
+        """
+        before = self._found(3)
+        after = self._found(0, breaks=[b for b in before["breaks"]
+                                       if b["edinet_code"] != "E00001"])
+        p_detect, p_yahoo, p_sleep = self._patched([before, after])
+        with p_detect, p_yahoo as yahoo, p_sleep:
+            with patch("collector_prices.record_prices_batch", return_value=1) as rec:
+                r = asyncio.run(repair_price_scale_breaks(
+                    db, "key", persist=True, only=["E00001"]))
+
+        rec.assert_called_once()
+        assert {x["edinet_code"] for x in rec.call_args.args[1]} == {"E00001"}
+        assert yahoo.call_args.args[1] == "1001.T"
+        assert [b["edinet_code"] for b in r["targets"]] == ["E00001"]
+        assert [b["edinet_code"] for b in r["skipped"]] == ["E00000", "E00002"]
+        assert r["repaired"] == 1
+        assert r["remaining"] == []
+        assert r["introduced"] == []
+
+    def test_only_naming_an_undetected_company_writes_nothing(self, db):
+        """指定した社に段差が無ければ何も書かず、検算も回さない（`not_detected` に出す）。"""
+        p_detect, p_yahoo, p_sleep = self._patched([self._found(2)])
+        with p_detect as detect, p_yahoo, p_sleep:
+            with patch("collector_prices.record_prices_batch") as rec:
+                r = asyncio.run(repair_price_scale_breaks(
+                    db, "key", persist=True, only=["E77777"]))
+
+        rec.assert_not_called()
+        assert detect.call_count == 1
+        assert r["persisted"] is False
+        assert r["targets"] == []
+        assert r["not_detected"] == ["E77777"]
+        assert [b["edinet_code"] for b in r["skipped"]] == ["E00000", "E00001"]
+
+    def test_only_does_not_bypass_the_max_repair_guard(self, db):
+        """上限は絞る前の検出の総数で見る。総数が異常に多いのは突合の前提が壊れた印。"""
+        p_detect, p_yahoo, p_sleep = self._patched([self._found(5)])
+        with p_detect, p_yahoo, p_sleep:
+            with patch("collector_prices.record_prices_batch") as rec:
+                r = asyncio.run(repair_price_scale_breaks(
+                    db, "key", persist=True, max_repair=4, only=["E00000"]))
+
+        rec.assert_not_called()
+        assert r["aborted"] is True
+        assert r["persisted"] is False
+
 
 class TestOfficialSplitStamp:
     """公式補正の印は社ごと（#1279）。掛け直しが他社の記録を消さない。"""

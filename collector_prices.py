@@ -9,7 +9,7 @@ import os
 from collections import defaultdict, deque
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
-from typing import Optional, Callable
+from typing import Optional, Callable, Sequence
 from urllib.parse import quote as urlquote  # fetch_yahoo_history のローカル変数 quote と衝突回避
 
 import httpx
@@ -2344,12 +2344,20 @@ async def repair_price_scale_breaks(
     months: int = PRICE_BREAK_PROBE_MONTHS,
     threshold: float = PRICE_BREAK_THRESHOLD,
     max_repair: int = PRICE_BREAK_MAX_REPAIR,
+    only: Optional[Sequence[str]] = None,
     on_progress: Optional[Callable] = None,
 ) -> dict:
     """段差銘柄を Yahoo の全履歴で取り直し、同じ突合日で検算する（#465）。
 
     **既定は dry-run**（検出だけして書かない）。`persist=True` で初めて weekly を上書きする。
     検出が max_repair を超えたら書かずに中止する。
+
+    `only`（edinet_code の並び）を渡すと、取り直すのはその社だけになる（#1408）。検出は全社の
+    ままで、検出されたが対象外の社は `skipped`、指定したのに検出されなかった社は `not_detected`
+    に入れて返す。検出には夜間が除く登録済みの社（`WITHHELD_OFFICIAL_ADJUSTMENTS` の DB が正しい
+    社・`PRICE_BREAK_ACCEPTED` の直さないと決めた社）も出るので、夜間の警告が名指しした社だけを
+    直すときに使う。上限（max_repair）は絞る前の検出の総数で判定する——総数が異常に多いのは
+    突合側の前提が壊れた印で、絞っても止める。
 
     修復は該当銘柄の weekly 最古日から今日までを Yahoo で取り直し、`record_prices_batch`
     （daily upsert → 触れた週を再集約 → trim）へ通す。1社ごとに trim=True で回すので
@@ -2366,10 +2374,19 @@ async def repair_price_scale_breaks(
     found = await detect_price_scale_breaks(
         db, api_key, months=months, threshold=threshold, on_progress=on_progress)
     breaks, probe_dates = found["breaks"], found["probe_dates"]
+    detected_ecs = {b["edinet_code"] for b in breaks}
+    if only is None:
+        targets, skipped, not_detected = list(breaks), [], []
+    else:
+        wanted = set(only)
+        targets = [b for b in breaks if b["edinet_code"] in wanted]
+        skipped = [b for b in breaks if b["edinet_code"] not in wanted]
+        not_detected = sorted(wanted - detected_ecs)
     out = {
         "persisted": False, "aborted": False, "detected": len(breaks),
         "compared": found["compared"], "breaks": breaks,
         "probe_dates": probe_dates, "coverage": found["coverage"],
+        "targets": targets, "skipped": skipped, "not_detected": not_detected,
         "repaired": 0, "failed": [], "remaining": [], "introduced": [],
         "official_lost": [],
     }
@@ -2382,26 +2399,29 @@ async def repair_price_scale_breaks(
     if not breaks:
         log.info(f"段差なし（突合 {found['compared']}件 / {len(probe_dates)}日）")
         return out
+    if not targets:
+        log.info(f"指定した社に段差なし（検出 {len(breaks)}社はすべて対象外・書き込みなし）")
+        return out
     if not persist:
-        log.info(f"段差 {len(breaks)}社を検出（dry-run: 書き込みなし）")
+        log.info(f"段差 {len(breaks)}社を検出・取り直す対象 {len(targets)}社（dry-run: 書き込みなし）")
         return out
 
     # --- 修復 ---
-    target_ecs = [b["edinet_code"] for b in breaks]
+    target_ecs = [b["edinet_code"] for b in targets]
     min_week = dict(
         db.query(StockPriceWeekly.edinet_code, sqla_func.min(StockPriceWeekly.trade_date))
         .filter(StockPriceWeekly.edinet_code.in_(target_ecs))
         .group_by(StockPriceWeekly.edinet_code).all()
     )
     d_to = date.today().strftime("%Y%m%d")
-    total = len(breaks)
+    total = len(targets)
     # DB の最新値（#765）。この道具が直すのは2〜10倍の分割の遡及調整もれで、100倍以上の
     # 食い違いを書くことは仕事に含まれない。Yahoo が全履歴を比率倍で揃えて返すと応答の中には
     # 段差が無いので、DB の値を基準に入れて比べる。
     anchors = latest_prices(db, target_ecs)
     official_fixed = set((read_official_split_stamp(db).get("fixed") or {}))
     async with httpx.AsyncClient(timeout=60) as session:
-        for i, b in enumerate(breaks, 1):
+        for i, b in enumerate(targets, 1):
             ec, sec = b["edinet_code"], b.get("sec_code")
             if not sec:
                 out["failed"].append({"edinet_code": ec, "reason": "sec_code なし"})
@@ -2457,10 +2477,11 @@ async def repair_price_scale_breaks(
     # --- 検算: 同じ突合日で取り直し、修復対象の乖離が消えたかを見る ---
     after = await detect_price_scale_breaks(
         db, api_key, threshold=threshold, probe_dates=probe_dates, on_progress=on_progress)
-    targets = set(target_ecs)
-    out["remaining"] = [b for b in after["breaks"] if b["edinet_code"] in targets]
-    out["introduced"] = [b for b in after["breaks"] if b["edinet_code"] not in targets]
-    log.info(f"段差修復: 検出{len(breaks)}社 → 修復{out['repaired']}社 / "
+    # 新規は「最初の検出に無かった社」。`only` で外した社は修復前から段差があるので新規に数えない
+    repaired_set = set(target_ecs)
+    out["remaining"] = [b for b in after["breaks"] if b["edinet_code"] in repaired_set]
+    out["introduced"] = [b for b in after["breaks"] if b["edinet_code"] not in detected_ecs]
+    log.info(f"段差修復: 検出{len(breaks)}社・対象{len(targets)}社 → 修復{out['repaired']}社 / "
              f"失敗{len(out['failed'])}社 / 残存{len(out['remaining'])}社 / "
              f"新規{len(out['introduced'])}社")
     return out
