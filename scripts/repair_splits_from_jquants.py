@@ -113,6 +113,8 @@ from collector_prices import (
     _jquants_fetch_code, _learn_jquants_coverage, detect_price_scale_breaks,
     # 印は Yahoo 経路（`--repair-price-breaks --persist`）も読み書きするので本番側に置く（#1279）
     OFFICIAL_SPLIT_STAMP_KEY, merge_official_split_stamp, read_official_split_stamp,
+    # 書き換えた社だけを financial_records へ反映する（#1413・Yahoo 経路の #1411 と同じ作法）
+    update_market_data_from_history,
 )
 from collector_utils import (
     JQUANTS_RATE_SLEEP,
@@ -386,6 +388,36 @@ async def collect_official(targets: list, cover: tuple, *, on_progress=None) -> 
     return out
 
 
+def finalize_apply(db, report: dict, stamp: dict, cover, *, applied_at: str) -> None:
+    """`--apply` の後始末: 世代印 → 印 → 確定 → financial_records への反映（#1413）。
+
+    補正対象が0社なら何もしない。反映は**確定の後**に置く——財務の一括書き込みは自分で
+    commit するので、前に置くと週次の書き換えと印が中途半端な形で先に確定する。
+    反映するのは**実際に1週以上書き換えた社だけ**で、`only` で絞る（無しだと全社 約4.2万件を
+    書き直す）。結果は `report["reflected"]`（社）と `report["market_updated"]`（レコード数・
+    回さなかったときは None）に入れる。反映の失敗は握らずに送出する（週次と印は確定済み）。
+    """
+    report.setdefault("reflected", [])
+    report.setdefault("market_updated", None)
+    if not report["fixed"]:
+        return
+    # **過去週を書き換えたので世代印を進める**（#480・ADR-0036）。進めないと
+    # 差分ロードのキャッシュが旧値を返し続ける——指紋（max(week_start)＋count(*)）は
+    # 「値だけの訂正」を原理的に見られない。
+    import weekly_price_cache
+    weekly_price_cache.bump_generation(db, f"#466 split repair ({len(report['fixed'])}社)")
+    D.upsert_setting(db, STAMP_KEY, json.dumps(merge_official_split_stamp(
+        stamp, {e["edinet_code"]: e.get("updated", 0) for e in report["fixed"]},
+        cover=cover, applied_at=applied_at,
+    ), ensure_ascii=False))
+    db.commit()
+    reflect = [e["edinet_code"] for e in report["fixed"] if e.get("updated")]
+    if reflect:
+        report["market_updated"] = update_market_data_from_history(
+            db, point_in_time=True, only=reflect)
+        report["reflected"] = reflect
+
+
 # ── CLI ─────────────────────────────────────────────────────────────────────
 
 async def _run(args) -> dict:
@@ -435,7 +467,8 @@ async def _run(args) -> dict:
             targets, cover, on_progress=lambda i, t, m: print(f"  {m}", flush=True))
 
         report = {"cover": list(cover), "fixed": [], "withheld": [], "skipped": [],
-                  "embargoed": [], "clean": [], "already": []}
+                  "embargoed": [], "clean": [], "already": [],
+                  "reflected": [], "market_updated": None}
         for ec, sec in targets:
             rows = weekly_rows(db, ec)
             bucket, entry, factors = judge_company(ec, sec, rows, official.get(ec) or [])
@@ -447,18 +480,9 @@ async def _run(args) -> dict:
                 entry["updated"] = apply_corrections(db, ec, rows, factors)
             report[bucket].append(entry)
 
-        if args.apply and report["fixed"]:
-            # **過去週を書き換えたので世代印を進める**（#480・ADR-0036）。進めないと
-            # 差分ロードのキャッシュが旧値を返し続ける——指紋（max(week_start)＋count(*)）は
-            # 「値だけの訂正」を原理的に見られない。
-            import weekly_price_cache
-            weekly_price_cache.bump_generation(db, f"#466 split repair ({len(report['fixed'])}社)")
-            D.upsert_setting(db, STAMP_KEY, json.dumps(merge_official_split_stamp(
-                stamp, {e["edinet_code"]: e.get("updated", 0) for e in report["fixed"]},
-                cover=cover,
-                applied_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            ), ensure_ascii=False))
-            db.commit()
+        if args.apply:
+            finalize_apply(db, report, stamp, cover,
+                           applied_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
         return report
     finally:
         db.close()
@@ -524,9 +548,17 @@ def print_report(rep: dict, applied: bool) -> None:
 
     print("\n※ この後の検出（--repair-price-breaks の dry-run）は"
           "上記「修正しないと決めた」ぶんが残るためゼロにはならない。")
-    if applied:
-        print("※ 週次キャッシュの世代印を進めた。scripts/.cache/weekly_prices_*.pkl の退避と")
-        print("   update_market_data_from_history(point_in_time=True) をセットで回すこと（#465）。")
+    if applied and not rep["fixed"]:
+        print("（補正対象が無いので何も書いていない）")
+    elif applied:
+        # 書き換えた社だけを同じ実行で financial_records へ反映した（#1413）
+        if rep.get("reflected"):
+            print(f"※ financial_records へ反映: {len(rep['reflected'])}社 / "
+                  f"{rep.get('market_updated')}件（株価・PER/PBR/時価総額を期末近傍の週次で再計算）")
+        else:
+            print("※ financial_records へは反映していない（書き換えた週が無い）")
+        print("※ 週次キャッシュの世代印を進めた。scripts/.cache/weekly_prices_*.pkl を退避すること"
+              "（検証キャッシュはデータ世代を持たない・#454/#456）。")
     else:
         print("（ドライラン。1バイトも書いていない）")
 

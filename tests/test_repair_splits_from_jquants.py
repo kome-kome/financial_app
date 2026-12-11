@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 
@@ -401,3 +402,67 @@ class TestSafetyDefaults:
                                 [("2025-01-06", "2025-01-06", 100.0)],
                                 {"2025-01-06": 1.0})
         assert n == 0 and executed == []
+
+
+# ── --apply の後始末（#1413）────────────────────────────────────────────────
+
+class TestFinalizeApply:
+    """書き換えた社だけを、確定の後に financial_records へ反映する（#1413）。
+
+    DB には触れない: 世代印・印・確定・反映をすべて差し替え、呼ばれた順に記録する。
+    反映を確定の前に置くと、財務の一括書き込みが自分で commit するため、週次の書き換えと
+    印が中途半端な形で先に確定する。`only` 無しで回すと全社（約4.2万件）を書き直す。
+    """
+
+    COVER = ("2024-12-01", "2026-12-01")
+
+    @pytest.fixture
+    def log(self, monkeypatch):
+        import weekly_price_cache
+        calls: list = []
+        monkeypatch.setattr(weekly_price_cache, "bump_generation",
+                            lambda db, reason: calls.append(("generation",)))
+        monkeypatch.setattr(R.D, "upsert_setting",
+                            lambda db, key, value: calls.append(("stamp", key, json.loads(value))))
+
+        def market(db, *, point_in_time, only):
+            calls.append(("market", point_in_time, list(only)))
+            return 9
+
+        monkeypatch.setattr(R, "update_market_data_from_history", market)
+        return calls
+
+    @staticmethod
+    def _db(calls):
+        class _Db:
+            def commit(self):
+                calls.append(("commit",))
+        return _Db()
+
+    def test_reflects_only_rewritten_companies_after_commit(self, log):
+        report = {"fixed": [{"edinet_code": "E00001", "updated": 3},
+                            {"edinet_code": "E00002", "updated": 0}]}
+        R.finalize_apply(self._db(log), report, {"fixed": {"E09999": 5}}, self.COVER,
+                         applied_at="2026-12-12T00:00:00+00:00")
+
+        assert [c[0] for c in log] == ["generation", "stamp", "commit", "market"]
+        assert log[-1] == ("market", True, ["E00001"])     # 0週の社は週次が変わっていない
+        stamp = log[1]
+        assert stamp[1] == R.STAMP_KEY
+        assert stamp[2]["fixed"] == {"E09999": 5, "E00001": 3, "E00002": 0}   # 他社の記録を残す
+        assert report["reflected"] == ["E00001"]
+        assert report["market_updated"] == 9
+
+    def test_nothing_to_fix_writes_nothing(self, log):
+        report = {"fixed": []}
+        R.finalize_apply(self._db(log), report, {}, self.COVER, applied_at="t")
+
+        assert log == []
+        assert report["reflected"] == [] and report["market_updated"] is None
+
+    def test_no_rewritten_week_means_no_reflection(self, log):
+        report = {"fixed": [{"edinet_code": "E00001", "updated": 0}]}
+        R.finalize_apply(self._db(log), report, {}, self.COVER, applied_at="t")
+
+        assert [c[0] for c in log] == ["generation", "stamp", "commit"]
+        assert report["reflected"] == [] and report["market_updated"] is None

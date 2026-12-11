@@ -157,8 +157,7 @@ if __name__ == "__main__":
                             print(f"  [公式補正消失] {b['edinet_code']} {b.get('name', '')[:24]}")
                         print(f"  → python -m scripts.repair_splits_from_jquants --only {ecs}"
                               " で確かめてから --apply で掛け直す")
-                        print(f"  → 掛け直したら update_market_data_from_history(db, point_in_time=True,"
-                              f" only=[...]) で {ecs} を反映し直す")
+                        print("  （掛け直しの --apply が financial_records への反映まで行う・#1413）")
                     # 週次を書き換えても financial_records は追随しないので、直せた社だけを
                     # この実行の中で反映した（#1411）。残存・失敗の社は直っていない値なので広げない。
                     if r["reflected"]:
