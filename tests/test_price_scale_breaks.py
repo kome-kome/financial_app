@@ -402,6 +402,12 @@ class TestDetectPriceScaleBreaks:
 class TestRepairPriceScaleBreaks:
     """修復の安全弁と検算（#465）。"""
 
+    @pytest.fixture(autouse=True)
+    def market(self):
+        """financial_records への反映（#1411）は全テストで差し替える（本物の一括 UPDATE へ届かせない）。"""
+        with patch("collector_prices.update_market_data_from_history", return_value=7) as m:
+            yield m
+
     @staticmethod
     def _found(n, **over):
         r = {
@@ -631,6 +637,61 @@ class TestRepairPriceScaleBreaks:
         rec.assert_not_called()
         assert r["aborted"] is True
         assert r["persisted"] is False
+
+    def test_reflects_only_the_companies_that_were_fixed(self, db, market):
+        """直せた社だけを同じ実行で financial_records へ反映する（#1411）。
+
+        書けなかった社（失敗）と、取り直しても段差が残った社（残存）は直っていない値なので
+        広げない。全社で回すと約4.2万件を書き直すので必ず `only` で絞る。
+        """
+        before = self._found(3)
+        after = self._found(0, breaks=[b for b in before["breaks"] if b["edinet_code"] == "E00002"])
+
+        def write(db_, recs, trim):
+            if recs[0]["edinet_code"] == "E00000":
+                raise RuntimeError("書き込み失敗")
+            return 1
+
+        p_detect, p_yahoo, p_sleep = self._patched([before, after])
+        with p_detect, p_yahoo, p_sleep:
+            with patch("collector_prices.record_prices_batch", side_effect=write):
+                r = asyncio.run(repair_price_scale_breaks(db, "key", persist=True))
+
+        assert [f["edinet_code"] for f in r["failed"]] == ["E00000"]
+        assert [b["edinet_code"] for b in r["remaining"]] == ["E00002"]
+        market.assert_called_once_with(db, point_in_time=True, only=["E00001"])
+        assert r["reflected"] == ["E00001"]
+        assert r["market_updated"] == 7
+
+    @pytest.mark.parametrize("persist, max_repair, yahoo_rows", [
+        (False, 30, None),      # dry-run は書かない
+        (True, 4, None),        # 上限超過で中止
+        (True, 30, []),         # Yahoo が空＝全社失敗
+    ], ids=["dry-run", "aborted", "all-failed"])
+    def test_does_not_reflect_when_nothing_was_fixed(self, db, market, persist, max_repair,
+                                                     yahoo_rows):
+        p_detect, p_yahoo, p_sleep = self._patched([self._found(5), self._found(5)],
+                                                   yahoo_rows=yahoo_rows)
+        with p_detect, p_yahoo, p_sleep:
+            with patch("collector_prices.record_prices_batch", return_value=1):
+                r = asyncio.run(repair_price_scale_breaks(
+                    db, "key", persist=persist, max_repair=max_repair))
+
+        market.assert_not_called()
+        assert r["reflected"] == []
+        assert r["market_updated"] is None
+
+    def test_does_not_reflect_companies_whose_break_remains(self, db, market):
+        """書けても検算で段差が残った社は反映しない（分割以外の要因で、直っていない）。"""
+        p_detect, p_yahoo, p_sleep = self._patched([self._found(2), self._found(2)])
+        with p_detect, p_yahoo, p_sleep:
+            with patch("collector_prices.record_prices_batch", return_value=1):
+                r = asyncio.run(repair_price_scale_breaks(db, "key", persist=True))
+
+        assert r["repaired"] == 2
+        assert len(r["remaining"]) == 2
+        market.assert_not_called()
+        assert r["reflected"] == []
 
 
 class TestOfficialSplitStamp:

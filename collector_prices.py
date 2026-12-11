@@ -2370,6 +2370,12 @@ async def repair_price_scale_breaks(
     消える（#1279）。取り直しは止めない（新しい分割は Yahoo で直す必要がある）が、`official_lost`
     に入れて報告し、印からその社を外す——外すので `repair_splits_from_jquants --only <社> --apply`
     を `--force` 無しで掛け直せ、他社の記録も消えない。
+
+    週次を書き換えても `financial_records` の株価・PER/PBR/時価総額は追随しないので、検算の後に
+    **書けた社から失敗・残存を除いた社だけ**を `update_market_data_from_history(point_in_time=True,
+    only=…)` で反映する（#1411・`repair_consolidation_prices` と同じ作法）。残存の社は直っていない
+    値なので広げない。反映した社は `reflected`、更新したレコード数は `market_updated`（反映を
+    回さなかったときは None）に入る。反映の失敗は握らずに送出する（要約は先にログへ出ている）。
     """
     found = await detect_price_scale_breaks(
         db, api_key, months=months, threshold=threshold, on_progress=on_progress)
@@ -2388,7 +2394,7 @@ async def repair_price_scale_breaks(
         "probe_dates": probe_dates, "coverage": found["coverage"],
         "targets": targets, "skipped": skipped, "not_detected": not_detected,
         "repaired": 0, "failed": [], "remaining": [], "introduced": [],
-        "official_lost": [],
+        "official_lost": [], "reflected": [], "market_updated": None,
     }
 
     if len(breaks) > max_repair:
@@ -2420,6 +2426,7 @@ async def repair_price_scale_breaks(
     # 段差が無いので、DB の値を基準に入れて比べる。
     anchors = latest_prices(db, target_ecs)
     official_fixed = set((read_official_split_stamp(db).get("fixed") or {}))
+    written: list = []      # 週次を書けた社（検算の後に財務へ反映する候補・#1411）
     async with httpx.AsyncClient(timeout=60) as session:
         for i, b in enumerate(targets, 1):
             ec, sec = b["edinet_code"], b.get("sec_code")
@@ -2448,6 +2455,7 @@ async def repair_price_scale_breaks(
                     # 1社ごとに trim=True：daily を保持窓外に溜めない（容量安全）
                     record_prices_batch(db, recs, trim=True)
                     out["repaired"] += 1
+                    written.append(ec)
                     if ec in official_fixed:
                         # 書けた直後に1社ずつ印から外す（途中で落ちても、印は「補正が載っている」
                         # と言い張る側＝掛け直しを拒む安全側にしか残らない）
@@ -2484,6 +2492,18 @@ async def repair_price_scale_breaks(
     log.info(f"段差修復: 検出{len(breaks)}社・対象{len(targets)}社 → 修復{out['repaired']}社 / "
              f"失敗{len(out['failed'])}社 / 残存{len(out['remaining'])}社 / "
              f"新規{len(out['introduced'])}社")
+
+    # --- financial_records へ反映（#1411）: 書けて、失敗にも残存にも入らなかった社だけ ---
+    # 全社で回すと約4.2万件を書き直すので必ず `only` で絞る（#765 と同じ）。
+    not_fixed = ({f["edinet_code"] for f in out["failed"]}
+                 | {b["edinet_code"] for b in out["remaining"]})
+    reflect = [ec for ec in written if ec not in not_fixed]
+    if reflect:
+        out["market_updated"] = update_market_data_from_history(
+            db, point_in_time=True, only=reflect)
+        out["reflected"] = reflect
+        log.info(f"段差修復: financial_records へ反映 {len(reflect)}社 / "
+                 f"{out['market_updated']}件")
     return out
 
 

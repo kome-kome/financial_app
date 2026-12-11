@@ -116,7 +116,7 @@ python collector.py --macro --macro-series JP10Y_FRED    # 指定系列のみ（
 # 夜間ログ／watchdog の「未調整の分割・併合: N社」（#1253）が出たらこの2本。--persist の前に見本の社で
 # Yahoo の履歴が分割の比で調整済みかを読み比べる（#1254 の手順）。後処理は出力の案内どおり（point-in-time・キャッシュ退避）
 python collector.py --repair-price-breaks                # 週次株価の分割段差を検出（dry-run）
-python collector.py --repair-price-breaks --persist      # 同上＋該当銘柄をYahooで取り直し検算
+python collector.py --repair-price-breaks --persist      # 同上＋該当銘柄をYahooで取り直し検算＋直せた社を financial_records へ反映（#1411）
 python collector.py --repair-price-breaks --only E37456 --persist  # 名指しの社だけ取り直す（登録済みの社を巻き込まない・#1408）
 
 # Yahoo が遡及反映しない分割を公式(J-Quants AdjFactor)の裏付け付きで直す（#466）。既定はドライラン

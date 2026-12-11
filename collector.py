@@ -157,12 +157,20 @@ if __name__ == "__main__":
                             print(f"  [公式補正消失] {b['edinet_code']} {b.get('name', '')[:24]}")
                         print(f"  → python -m scripts.repair_splits_from_jquants --only {ecs}"
                               " で確かめてから --apply で掛け直す")
-                    # 週次を書き換えても financial_records の株価・PER/PBR/時価総額は
-                    # 自動では追随しない。同じ作業内で必ず反映する（#465）。
-                    print("\n次の2つを実行して修復を反映させること:\n"
-                          "  1) update_market_data_from_history(db, point_in_time=True)\n"
-                          "     ― financial_records の株価・PER/PBR/時価総額を再計算\n"
-                          "  2) scripts/.cache/weekly_prices_*.pkl を退避\n"
+                        print(f"  → 掛け直したら update_market_data_from_history(db, point_in_time=True,"
+                              f" only=[...]) で {ecs} を反映し直す")
+                    # 週次を書き換えても financial_records は追随しないので、直せた社だけを
+                    # この実行の中で反映した（#1411）。残存・失敗の社は直っていない値なので広げない。
+                    if r["reflected"]:
+                        print(f"\nfinancial_records へ反映: {len(r['reflected'])}社 / "
+                              f"{r['market_updated']}件（株価・PER/PBR/時価総額を期末近傍の週次で再計算）")
+                    else:
+                        print("\nfinancial_records へは反映していない（直せた社が無い）")
+                    held = sorted({f["edinet_code"] for f in r["failed"]}
+                                  | {b["edinet_code"] for b in r["remaining"]})
+                    if held:
+                        print(f"  反映しなかった社（失敗・残存）: {', '.join(held)}")
+                    print("\n残りの手当て: scripts/.cache/weekly_prices_*.pkl を退避\n"
                           "     ― 検証キャッシュはデータ世代を持たず旧値を黙って返す（#454/#456）\n"
                           "（夜間バッチの週次キャッシュ（#480）は app_settings の世代印を"
                           "自動で進めたので手当て不要）")
