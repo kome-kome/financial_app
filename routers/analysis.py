@@ -58,8 +58,8 @@ def _batch_running_message(running: list[dict]) -> str:
 def _refuse_heavy_while_unsafe(job_name: str, label: str) -> None:
     """heavy を始めてよいかの関所（409）。**`_run_with_progress` を呼ぶ直前に、await を挟まずに**呼ぶ。
 
-    1. ローカルバッチ（夜間・日中・月次…）の実行中マーカーがあれば断る。並走は所要ではなく
-       結果を変える（seed 固定でも MCMC の発散が 0→344）。マーカーは `batch_activity` が唯一の源。
+    1. ローカルバッチ（夜間・日中・月次…）の実行中マーカーがあれば断る。並走すると同じ正本 DB を
+       書き換えながら読み（入力が変わる）、所要も延びる。マーカーは `batch_activity` が唯一の源。
     2. 同じ heavy がこのアプリ内で既に走っていれば断る。2タブで押すと JobState も保存先の表も
        取り合いになる。チェックと `reset_for_run` の間に await が無いので、イベントループ上で
        2つの要求がすり抜けることはない。

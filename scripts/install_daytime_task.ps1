@@ -5,7 +5,7 @@
 .DESCRIPTION
     平日 8:00 起動・上限8時間（16:00 まで）。夜間バッチ（17:20）まで 80分空ける。
     窓を 9時間に広げると余裕が 20分になり、日中枠が長引いた日に夜間とメモリを取り合う。
-    それは 2026-09-07 に macro_beta の発散を 0 -> 344 回へ増やした条件そのものなので広げない。
+    両方の所要が延びて窓と予算を外れうるので広げない（#1388）。
 
     トリガは -Weekly -DaysOfWeek Monday..Friday（install_backup_task.ps1 と同じ形）。
     New-ScheduledTaskTrigger に -Monthly が無いため月次側は XML を直接組んでいるが、

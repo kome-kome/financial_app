@@ -158,7 +158,7 @@ def terminate_wsl(echo=None, run=None) -> None:
     """WSL のディストリビューションごと止める（予算超過の打ち切りの後・#1316）。例外は投げない。
 
     `wsl.exe` を `taskkill /T` で落としても、Linux 側のプロセスは残りうる（消えるのは Windows 側の中継だけ）。
-    残ると、予算で切ったはずの計算が翌日の仕事と並走する（#618 で発散が 0 → 344 回に増えた種類の事故）。
+    残ると、予算で切ったはずの計算が翌日の仕事と並走する（翌日の仕事の所要が延びて窓を外れる・#1388）。
     `--terminate` はそのディストリビューションの全プロセスを止める——日中枠の仕事のほかに Linux 側で
     走らせるものは無い前提で、人が開いた WSL の画面も閉じる。
     """
@@ -712,7 +712,7 @@ def run_batch(spec: BatchSpec, steps: Sequence[Step], hooks: Hooks,
     results: dict[str, int] = {}
     # 実行中マーカー（`batch_activity`）。画面から重い分析を回す前に「いまバッチが走っているか」
     # を知るための唯一の手掛かり——足跡は終わったときにしか書かれないので、これが無いと
-    # 並走（＝計算結果そのものが変わる）を画面側で止められない。書けなくてもバッチは続ける。
+    # 並走（同じ正本 DB を書き換えながら読むと入力が変わり、所要も延びる）を画面側で止められない。書けなくてもバッチは続ける。
     # 置き場所は `batch_activity.LOG_DIR` だけで決める（読み手と同じ場所・テストはそこを差し替える）。
     marker = batch_activity.RunningMarker(
         batch_activity.marker_path(spec.log_prefix), HEARTBEAT_SEC)
