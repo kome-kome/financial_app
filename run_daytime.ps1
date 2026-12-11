@@ -4,8 +4,9 @@
 
 .DESCRIPTION
     重い計算の裏で別の作業をすると所要が延び（macro_beta は 1.56 倍）、窓と予算を外れうる。
-    並走で答えが変わらないと測ったのは WSL の macro_beta だけで、M-2・M-3 などは測っていない（#1388）。
-    当初の根拠「2026-09-07 に並走で発散が 0 -> 344 回」は、比べた 2 回のパネルが違い交絡していた。
+    並走で答えが変わらないと測れたのは WSL・合成 250 銘柄の macro_beta だけで、本番規模や M-2・M-3
+    などは測っていない（#1388）。当初の根拠「2026-09-07 に並走で発散が 0 -> 344 回」は Windows・
+    本番規模の 1 組の比較で、今の経路では再現していない。
 
     つまり「重い計算の裏で作業をしない」という運用条件は、所要と未測定の仕事のために残している。
     人が会社に居て PC を触らない平日 8:00-16:00 は、その条件が構造的に満たされる唯一の
@@ -188,7 +189,7 @@ if ($Now) {
         }
         Write-Host ""
         Write-Host "  重い計算の裏で PC を使うと所要が延び（macro_beta は 1.56 倍）、窓と予算を外れえます。" -ForegroundColor Gray
-        Write-Host "  macro_beta 以外の仕事は、並走で答えが変わらないかをまだ測っていません（#1388）。" -ForegroundColor Gray
+        Write-Host "  並走で答えが変わらないと確かめたのは、小規模の macro_beta だけです（#1388）。" -ForegroundColor Gray
         Write-Host ""
         Write-Host "  叩いたあと PC を触らないなら: ./run_daytime.ps1 -Now -Force" -ForegroundColor Cyan
         Write-Host "  触るなら、平日8時の自動枠に任せてください。" -ForegroundColor Cyan
