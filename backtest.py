@@ -12,7 +12,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 # 分割補正の向き（×F か ÷F か）と、期末後分割の年の基準の遅れを当てる列。VIEW と同じ表を読む（書き写さない・#1248）
-from corporate_actions import BASIS_LAG_COLUMN, COLUMN_DIRECTION
+from corporate_actions import view_basis
 from database import FinancialMetric, MacroData, StockPriceWeekly, prices_on_or_after, latest_prices
 # 決算日から公表までの遅れ。M 系のモデルと同じ値を読む（書き写さない・#1226）
 from plugins.macro_snapshots import FINANCIAL_LAG_DAYS
@@ -186,19 +186,6 @@ def tradable_at_start(records: list, closes: Optional[dict]) -> tuple[list, int]
     return [r for r in records if r.edinet_code not in unpriced], len(unpriced)
 
 
-def _view_basis(r, col: str, raw: Optional[float]) -> Optional[float]:
-    """生の値へ VIEW と同じ分割補正（F と、期末後分割の年の基準の遅れ）を当てる（#1248）。
-
-    向き（×F か ÷F か）は `corporate_actions.COLUMN_DIRECTION`、どの遅れを当てるかは `BASIS_LAG_COLUMN` が
-    唯一の源。係数は VIEW の行の `split_factor` / `split_<遅れ>`（無ければ 1.0＝VIEW の COALESCE と同じ）。
-    """
-    if raw is None:
-        return None
-    lag = BASIS_LAG_COLUMN[col]
-    k = (r.split_factor or 1.0) * ((getattr(r, f"split_{lag}") or 1.0) if lag else 1.0)
-    return raw * k if COLUMN_DIRECTION[col] > 0 else raw / k
-
-
 def asof_row(r, close: float, gap_ratio: Optional[float]):
     """as-of の行の株価を使う列を、開始日の終値で作り直した行（#1248）。他の列は VIEW の値のまま。
 
@@ -210,7 +197,7 @@ def asof_row(r, close: float, gap_ratio: Optional[float]):
 
     raw = _compute_market_values(close, r.pl_eps, r.bs_bps, r.issued_shares, r.bs_total_equity, r.dps)
     vals = r._asdict()
-    vals.update({col: _view_basis(r, col, raw.get(col)) for col in ASOF_REPRICED_COLUMNS})
+    vals.update({col: view_basis(r, col, raw.get(col)) for col in ASOF_REPRICED_COLUMNS})
     vals["gap_ratio"] = gap_ratio
     return SimpleNamespace(**vals)
 
