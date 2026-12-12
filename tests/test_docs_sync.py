@@ -1,11 +1,12 @@
 """ドキュメントが実体から静かに乖離するのを守る（Issue #472・#575）。
 
-本ファイルは3つの照合を持つ。いずれも**乖離しても失敗が出ない**型の穴で、
+本ファイルは4つの照合を持つ。いずれも**乖離しても失敗が出ない**型の穴で、
 気づく手段が人間の定期点検（`/tidy`）しか無かったものを機械化している。
 
 1. `docs/MODELS.md` の章 ⇔ 初心者向け副読本の章立て（#472・#1129・下記の `GUIDES`）
 2. `docs/SKILLS_AND_AGENTS.md` ⇔ ディスク上のスキル／エージェント実体（#575・後半のクラス）
-3. `docs/MODELS.md` の章 ⇔ `templates/models.html` の節（#712・末尾のクラス）
+3. `docs/MODELS.md` の章 ⇔ `templates/models.html` の節（#712）
+4. `docs/MODEL_REENTRY.md`（モデルの状態の台帳）⇔ コードの `hidden` / `PRODUCTION_MODELS`（ADR-0083・末尾のクラス）
 
 ## 1. 副読本の章立て同期（#472・#1129）
 
@@ -610,3 +611,83 @@ class TestModelsPageTracksModelsDoc:
             f"{broken} が指す節が {MODELS_HTML.name} に無い。"
             "アンカーを改名したらリンク側も直すこと（切れても失敗として現れない）"
         )
+
+
+# ---------------------------------------------------------------------------
+# 4. モデルの状態の台帳（ADR-0083）
+# ---------------------------------------------------------------------------
+#
+# M-2 は ADR-0052 で「アクションへ繋がらない」と決めた後、決めた記録の無いまま買いの半分へ
+# 戻っていた。台帳とコードを照合しておけば、`hidden` や `PRODUCTION_MODELS` だけを動かした PR が落ちる。
+
+REENTRY_MD = DOCS / "MODEL_REENTRY.md"
+REENTRY_SECTION = "いまの状態"
+REENTRY_STATES = frozenset({"現職", "見習い", "比較用", "退役"})
+MAX_INCUMBENTS = 2      # ADR-0083 決定 1（現職は 2 本まで）
+
+
+def reentry_ledger(text: str) -> dict[str, dict[str, str]]:
+    """台帳の「いまの状態」の表から {識別子: {state, reason, condition}}。列は見出しの名前で引く。"""
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.strip() == f"## {REENTRY_SECTION}"), None)
+    assert start is not None, f"{REENTRY_MD.name} に「## {REENTRY_SECTION}」が無い"
+    rows: list[list[str]] = []
+    for line in lines[start + 1:]:
+        if line.startswith("## "):
+            break
+        if line.startswith("|"):
+            rows.append([cell.strip() for cell in line.strip().strip("|").split("|")])
+    assert len(rows) > 2, f"{REENTRY_MD.name} の「{REENTRY_SECTION}」に表が無い"
+    header, body = rows[0], rows[2:]
+    col = {name: header.index(name) for name in ("識別子", "状態", "理由と根拠", "再挑戦の条件")}
+    out: dict[str, dict[str, str]] = {}
+    for row in body:
+        assert len(row) == len(header), f"台帳の列の数が見出しと違う: {row[:2]}"
+        name = row[col["識別子"]].strip("`")
+        assert name not in out, f"台帳に {name} が 2 行ある"
+        out[name] = {"state": row[col["状態"]], "reason": row[col["理由と根拠"]],
+                     "condition": row[col["再挑戦の条件"]]}
+    return out
+
+
+class TestModelReentryLedger:
+    """モデルの状態の台帳が、コードの実際の扱いと一致しているか（ADR-0083）。"""
+
+    @staticmethod
+    def _ledger() -> dict[str, dict[str, str]]:
+        return reentry_ledger(REENTRY_MD.read_text(encoding="utf-8"))
+
+    def test_every_comparison_model_and_hidden_plugin_is_listed(self):
+        """比較ファミリーと `hidden` のプラグインが、過不足なく台帳にある。"""
+        from model_comparison import COMPARISON_MODELS
+        from plugins import list_plugins
+        want = {name for name, _ in COMPARISON_MODELS} | {p.name for p in list_plugins() if p.hidden}
+        assert len(want) >= 5, f"照合する相手を拾えていない: {sorted(want)}"
+        assert set(self._ledger()) == want, (
+            f"{REENTRY_MD.name} とコードのモデルが違う。足りない: {sorted(want - set(self._ledger()))} / "
+            f"余分: {sorted(set(self._ledger()) - want)}")
+
+    def test_states_and_texts_are_filled(self):
+        """状態が 4 つのどれかで、理由と再挑戦の条件が空でない。"""
+        for name, row in self._ledger().items():
+            assert row["state"] in REENTRY_STATES, f"{name} の状態「{row['state']}」は {sorted(REENTRY_STATES)} に無い"
+            for key, label in (("reason", "理由と根拠"), ("condition", "再挑戦の条件")):
+                assert row[key].strip("-—– "), f"{name} の「{label}」が空。何が変われば測り直してよいかを書くこと"
+
+    def test_retired_state_matches_hidden(self):
+        """台帳の「退役」と `hidden=True` が同じ集合。"""
+        from plugins import list_plugins
+        retired = {n for n, row in self._ledger().items() if row["state"] == "退役"}
+        hidden = {p.name for p in list_plugins() if p.hidden}
+        assert retired == hidden, f"台帳の退役 {sorted(retired)} と hidden {sorted(hidden)} が違う"
+
+    def test_incumbents_match_production_models(self):
+        """台帳の「現職」と `PRODUCTION_MODELS` が同じ集合で、2 本を超えない。"""
+        os.environ.setdefault("APP_SECRET_KEY", "test-secret-key")   # import 時の未設定警告を避ける
+        import api  # noqa: F401  先に読まないと routers.analysis が循環 import で落ちる
+        from routers.analysis import PRODUCTION_MODELS
+        incumbents = {n for n, row in self._ledger().items() if row["state"] == "現職"}
+        assert incumbents == set(PRODUCTION_MODELS), (
+            f"台帳の現職 {sorted(incumbents)} と PRODUCTION_MODELS {sorted(PRODUCTION_MODELS)} が違う。"
+            "売買に使うモデルを変えるときは ADR-0083 の関門を通し、同じ PR で台帳も直すこと")
+        assert len(incumbents) <= MAX_INCUMBENTS, f"現職は {MAX_INCUMBENTS} 本まで（ADR-0083 決定 1）"

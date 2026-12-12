@@ -8,6 +8,11 @@ accepted（2026-09-07）。Issue [#572](https://github.com/kome-kome/financial_a
 [ADR-0004](0004-m2-downstream-sell-and-oof-backtest.md)（M-2 を `mu_source` トグルへ連動させた決定）を
 **`mu_source` の部分についてのみ supersede する**（OOF 連動・producer 契約・R1' はそのまま生きる）。
 
+**2026-12-12 追記**: 下の Consequences の「M-2 は『アクションへ繋がらないモデル』になった」は、買いについては今は当たらない。
+M-2 の上位 10 社は買い候補の半分になっている（[ADR-0070](0070-search-selects-in-two-stages-for-top-k-buying.md)・
+[ADR-0078](0078-portfolio-construction-stays-merged-equal-weight.md)）。売りの供給者から降ろした決定は有効のまま。
+位置づけと今後の判定は [ADR-0083](0083-retired-models-return-through-a-ledger-and-two-gates.md) 決定 7。
+
 ## Context
 
 ADR-0044 で M-4（統合）と M-5（ランク学習）を退役させた結果、**M-2 の位置づけが宙に浮いた**。
