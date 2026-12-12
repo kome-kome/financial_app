@@ -448,6 +448,23 @@ JOBS: dict[str, Job] = {
         measured_min=47.0,
         parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
     ),
+    # M-6 のマクロ 53 列を、学習の答えから月平均を引くだけで置き換えられるか（#1421）。判定の規則は事前登録
+    # （docs/prereg/macro-demean.md）に凍結した。**積むのは、過去の行の書き戻し（#1429）と割安の指標の採否（#1420）が
+    # 決まり、採用なら本番の切り替えも済んでから**（同 §5）。
+    "gate:macro-demean": Job(
+        name="gate_macro_demean",
+        argv=("{python}", "-m", "scripts.momentum_gate", "--macro-demean",
+              "--stride", "1", "--allow-full-pull", "--refresh-cache",
+              "--prereg", "docs/prereg/macro-demean.md",
+              "--prereg-sha", "2bbbf54fcf1ba84d4fd455c3d945e4dc4be5652ff8b5309703fda9043e497218"),
+        why="M-6 の本番（財務＋マクロ・素の答え＝macro_raw）と、財務だけ（fin_raw＝対照）と、財務だけで学習の答えから月ごとの"
+            "全社平均を引いた形（fin_demean＝候補）を共通域で比べる（#1421）。判定は事前登録の規則（EWC・対照が落ちることを"
+            "確かめてから、候補の低下が 0.01 以内で有意な悪化が無いかを見る）。凍結値が合わなければ exit 2。",
+        # 見積り。M-6 だけを測る `gate:inner-cv-score`（2 条件・72 列どうし）の 2026-11-05 の実測 15.8 分から置いた。3 条件だが、
+        # うち 2 つは 19 列で軽い（2026-10-06 の CV は 72 列 157 秒・19 列 35 秒）。実走したら実測へ差し替える。
+        measured_min=20.0,
+        parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
+    ),
     "gate:valid-split": Job(
         name="gate_valid_split",
         argv=("{python}", "-m", "scripts.momentum_gate", "--valid-split",
