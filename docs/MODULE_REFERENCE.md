@@ -456,7 +456,7 @@ ADR-0050・#604）は、いずれも「重い推論/探索バッチが結果だ�
 
 ## `prediction_snapshots.py`
 
-**本番予測の月次の写し**（#1005・親 #1001）。`nightly_scores.py` が全モデルの後に `snapshot_month` を呼び、当月分が無い源（全 mu_source と sector_ols の gap と S2・#1208）だけを `prediction_snapshots` へ写す（写すだけ・新しい推定はしない・追記のみ）。空・読めない源は失敗として返し（S2 の空だけは見送り）、接続先がローカルでなければ写さない。手で写すのは `python -m prediction_snapshots`（`--dry-run` で行数だけ）。実測（2026-10-21）: enet 3,169・gbdt 1,704・dlm 3,598・M-1 3,839・gap 3,634 行＝月約 1.6 万行
+**本番予測の月次の写し**（#1005・親 #1001）。`nightly_scores.py` が全モデルの後に `snapshot_month` を呼び、当月分が無い源（全 mu_source と sector_ols の gap と S2・#1208 と単純な基準線・#1430）だけを `prediction_snapshots` へ写す（写すだけ・新しい推定はしない・追記のみ）。**単純な基準線（源 `simple_baseline`）だけは保存表が無いので、写す夜に点を作る**（`_read_baseline`・`baseline_points`）: M-6 が予測を出した社について、M-6 の現断面と同じ決め方（最後の週次足の日付から見て使える最新の決算・`apply_fin_fill` の後）で 3 指標を読み、社の中の順位を平均する。M-6 の社の 1%（`BASELINE_MAX_MISSING`）を超えて読めなければ失敗、`FIN_EARNINGS_YIELD` が外れていれば向きが逆になるので失敗。定義は `scripts/simple_baseline_gate.py` と同じで、テストが一致を照合する。空・読めない源は失敗として返し（S2 の空だけは見送り）、接続先がローカルでなければ写さない。手で写すのは `python -m prediction_snapshots`（`--dry-run` で行数だけ）。実測（2026-10-21）: enet 3,169・gbdt 1,704・dlm 3,598・M-1 3,839・gap 3,634 行＝月約 1.6 万行
 
 種別: ユーティリティ ／ 依存先: database.py, plugins/__init__.py, collector_utils.py（JST）
 
@@ -464,7 +464,7 @@ ADR-0050・#604）は、いずれも「重い推論/探索バッチが結果だ�
 
 （[ARCHITECTURE.md](ARCHITECTURE.md) §3 の前置きから移した・#1300）
 
-**`prediction_snapshots`（#1005・親 #1001）**: 全置換で最新しか持たない `*_scores`（μ̂）と `regression_results`（gap_ratio）を、月に1回その時点の値のまま (写した日 × 源 × 社) で**追記**する。源は永続化している全ての mu_source（`macro_enet` / `macro_gbdt` / `macro_dlm` / `macro_risk_return`）と `sector_ols` の gap と売り専用の候補 S2（源 `sell_quantile`・値は `mu` 列に q20・M-6 と断面の日付がそろう夜だけ写す・#1208）（退役した M-4 は除く）。書き手は `prediction_snapshots.snapshot_month` だけで、夜間バッチ（`nightly_scores.py`）が全モデルの後に呼び、**源ごとに当月分が無いときだけ**写す（初回の夜に失敗しても翌晩に取り直す）。読む入口は画面・売りランキングと同じ（`read_producer_scores`・各社の最新年度の `financial_metrics.gap_ratio`）で、新しい推定はしない。空・読めない源は `prediction_snapshots:<源>` で非ゼロ終了（**S2 の空だけは見送り**＝予測が全社同値の夜は表が空で全置換されるので失敗にせず、翌晩また試す・`EMPTY_IS_NORMAL`）、接続先がローカルでなければ写さない（行はローカル正本だけ）。表は `init_db()` を待たず書き込み側でも `checkfirst` で作る。手で写すときは `python -m prediction_snapshots`（`--dry-run` で行数だけ）。前進は `batch_freshness.PRODUCERS`（源ごとの最新の写しの最古・月の最長31日＋夜間の窓）が見る（見る源は `prediction_snapshots.WATCHED_SOURCES`＝S2 を除く。仕様どおり空の月に起票しないため・#1208）。答え合わせは `scripts/measure_live_oos.py`（#1157・読むだけ）で、52 週の起点は写した日（`data_asof` ではない）。
+**`prediction_snapshots`（#1005・親 #1001）**: 全置換で最新しか持たない `*_scores`（μ̂）と `regression_results`（gap_ratio）を、月に1回その時点の値のまま (写した日 × 源 × 社) で**追記**する。源は永続化している全ての mu_source（`macro_enet` / `macro_gbdt` / `macro_dlm` / `macro_risk_return`）と `sector_ols` の gap と売り専用の候補 S2（源 `sell_quantile`・値は `mu` 列に q20・M-6 と断面の日付がそろう夜だけ写す・#1208）と単純な基準線（源 `simple_baseline`・値は `mu` 列に 0〜1 の点・#1430）（退役した M-4 は除く）。書き手は `prediction_snapshots.snapshot_month` だけで、夜間バッチ（`nightly_scores.py`）が全モデルの後に呼び、**源ごとに当月分が無いときだけ**写す（初回の夜に失敗しても翌晩に取り直す）。読む入口は画面・売りランキングと同じ（`read_producer_scores`・各社の最新年度の `financial_metrics.gap_ratio`）で、新しい推定はしない。空・読めない源は `prediction_snapshots:<源>` で非ゼロ終了（**S2 の空だけは見送り**＝予測が全社同値の夜は表が空で全置換されるので失敗にせず、翌晩また試す・`EMPTY_IS_NORMAL`）、接続先がローカルでなければ写さない（行はローカル正本だけ）。表は `init_db()` を待たず書き込み側でも `checkfirst` で作る。手で写すときは `python -m prediction_snapshots`（`--dry-run` で行数だけ）。前進は `batch_freshness.PRODUCERS`（源ごとの最新の写しの最古・月の最長31日＋夜間の窓）が見る（見る源は `prediction_snapshots.WATCHED_SOURCES`＝S2 を除く。仕様どおり空の月に起票しないため・#1208）。答え合わせは `scripts/measure_live_oos.py`（#1157・読むだけ）と、買いの 2 本を基準線と年 1 回比べる `scripts/incumbent_check.py`（#1430・読むだけ）で、52 週の起点は写した日（`data_asof` ではない）。
 
 ## `macro_health.py`
 

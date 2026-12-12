@@ -1246,7 +1246,8 @@ class TestParallelSensitivity:
                                      "measure:oof-replay", "measure:oof-replay-bands",
                                      "measure:oof-replay-portfolio", "measure:oof-replay-ties",
                                      "measure:label-audit", "measure:selection-optimism",
-                                     "measure:delisting-redesign", "measure:live-oos", "bench:rhat-scale",
+                                     "measure:delisting-redesign", "measure:live-oos",
+                                     "measure:incumbent-check", "bench:rhat-scale",
                                      "bench:wsl-parity", "bench:determinism", "bench:mix-chains4",
                                      "bench:mix-draws1600"])
     def test_computations_are_sensitive(self, key):

@@ -10,7 +10,8 @@
 - **写すだけ**。新しい推定はしない（ADR-0061 決定1）。読む入口は画面・売りランキングと同じ
   （μ̂ は `read_producer_scores`、gap は各社の最新年度の `financial_metrics.gap_ratio`、売り専用の候補 S2 は
   `get_sell_quantile_scores`・#1208）——別の読み方を書くと、写した値が画面の値とずれる。S2 は M-6 と断面の
-  日付がそろう夜だけ写す（売りの並びが M-6 へ倒す断面は写さない）。M-1 は保存表を持たず読むたびに `macro_beta` から計算するので、
+  日付がそろう夜だけ写す（売りの並びが M-6 へ倒す断面は写さない）。**単純な基準線だけは保存表が無いので、写す夜に
+  M-6 と同じ入力から点を作る**（`_read_baseline`・#1430。学習はしない）。M-1 は保存表を持たず読むたびに `macro_beta` から計算するので、
   同じ入口で写すしかない。
 - **源ごとに、当月分が無いときだけ書く**。定常では「月初の最初の夜間」と同じで、その夜に失敗しても
   翌晩に取り直せる。同じ月の 2 回目は書かない（追記のみ・更新も削除もしない）。
@@ -30,13 +31,14 @@ from __future__ import annotations
 import argparse
 import logging
 import math
+import statistics
 import sys
 from datetime import date, datetime
 from typing import Callable, Optional, Sequence
 
 logger = logging.getLogger("prediction_snapshots")
 
-# 写す源。永続化している全ての mu_source と sector_ols の gap と売り専用の候補 S2。macro_ensemble（M-4）は退役
+# 写す源。永続化している全ての mu_source と sector_ols の gap と売り専用の候補 S2 と単純な基準線。macro_ensemble（M-4）は退役
 # （#570・ADR-0044）で 2026-08 から更新されないので写さない。
 MU_SOURCES: tuple = ("macro_enet", "macro_gbdt", "macro_dlm", "macro_risk_return")
 # μ̂ を保存する producer（`database._PRODUCER_SCORE_MODELS`）のうち、写さないもの。
@@ -51,14 +53,27 @@ GAP_SOURCE = "sector_ols"
 # ので写して、`tests/test_prediction_snapshots.py` が一致を照合する。
 S2_SOURCE = "sell_quantile"
 S2_BASE = "macro_enet"           # S2 を同じパネルで解く M-6。断面の日付がこれと違う S2 は写さない
-SOURCES: tuple = MU_SOURCES + (GAP_SOURCE, S2_SOURCE)
+# 単純な基準線（配当利回り・PBR の低さ・益利回りの順位の平均・#1430）。買いの 2 本を年 1 回比べる相手で
+# （ADR-0086・docs/prereg/incumbent-check.md）、予測ではないが点を `mu` 列に入れる（S2 と同じく列を足さない）。
+BASELINE_SOURCE = "simple_baseline"
+BASELINE_BASE = "macro_enet"     # 点を付ける社と入力の行は M-6 にそろえる
+SOURCES: tuple = MU_SOURCES + (GAP_SOURCE, S2_SOURCE, BASELINE_SOURCE)
 # 前進を watchdog が見る源（`batch_freshness._prediction_snapshots_at`）。**S2 は入れない**——S2 の表は予測が全社同値の
 # 夜に空で全置換される（#1204・売りの並びは M-6 へ倒す）ので、空の月は「写しが無い」が正しい状態。入れると、
 # 仕様どおりの空の月に起票される（ユーザー判断・2026-11-14・#1208）。S2 の本当の失敗（M-6 と断面の日付が違う・
 # 読めない）は夜間の非ゼロ終了（`prediction_snapshots:sell_quantile`）で現れる。
-WATCHED_SOURCES: tuple = MU_SOURCES + (GAP_SOURCE,)
+WATCHED_SOURCES: tuple = MU_SOURCES + (GAP_SOURCE, BASELINE_SOURCE)
 # 空でも失敗にしない源（上と同じ理由）。当月分は無いままなので、翌晩また試す。
 EMPTY_IS_NORMAL: tuple = (S2_SOURCE,)
+
+# 単純な基準線の指標（M-6 の入力の列の名前・向き）。向きは「+1＝大きいほど割安」。列 `per` の中身は益利回り E/P
+# （`macro_snapshots.FIN_EARNINGS_YIELD`・名前だけ per のまま）なので +1。
+# 定義は計測の `scripts/simple_baseline_gate.py`（`INDICATORS`・`baseline_scores`）と同じ。本番のコードは scripts/ を
+# import しないので書き直し、`tests/test_prediction_snapshots.py` が一致を照合する。
+BASELINE_INDICATORS: tuple = (("div_yield", +1), ("pbr", -1), ("per", +1))
+# M-6 の社のうち、3 指標を読めない社がこの割合を超えたら写さずに失敗とする（超えなければ除いて写す）。M-6 は財務が
+# 1 つでも空欄の社を予測しないので、同じ夜に読めば 0 社のはず。少しの欠けで 1 か月分を失うほうが損なので 0 にはしない。
+BASELINE_MAX_MISSING = 0.01
 
 STATUS_WROTE = "wrote"
 STATUS_EXISTS = "exists"        # 当月分が既にある（書かない・正常）
@@ -148,8 +163,64 @@ def _read_s2(db) -> list:
             for ec, v in sorted(q20.items())]
 
 
+def baseline_points(values: dict) -> dict:
+    """単純な基準線の点 `{社: 点}`（高いほど割安・0〜1）。`values` は `{社: (配当利回り, PBR, 益利回り)}`。
+
+    指標ごとに渡された社の中での順位（同値は平均順位）を社数で割り、同じ重みで平均する。PBR が 0 以下（債務超過）の
+    社は最も割高の側に置く。`simple_baseline_gate.baseline_scores` の 1 期ぶんと同じ値になる。
+    """
+    from plugins.macro_snapshots import _avg_ranks
+
+    ecs = sorted(values)
+    if not ecs:
+        return {}
+    ranks = []
+    for j, (col, sign) in enumerate(BASELINE_INDICATORS):
+        ranks.append(_avg_ranks([
+            float("-inf") if col == "pbr" and not values[ec][j] > 0 else sign * values[ec][j] for ec in ecs]))
+    return {ec: statistics.mean(r[k] for r in ranks) / len(ecs) for k, ec in enumerate(ecs)}
+
+
+def _read_baseline(db) -> list:
+    """単純な基準線の点を、M-6 が予測を出した社の中で付ける（#1430）。点を `mu` に入れて返す。
+
+    社ごとの財務の行は、M-6 の現断面（`build_snapshots` の `is_current`）と同じ決め方＝最後の週次足の日付から見て
+    使える最新の決算。空欄の埋め方も M-6 と同じ入口（`apply_fin_fill`）を通す。別の経路で引くと、同じ社でも違う
+    決算や株価を見て「単純な並べ方」と「モデル」の差ではないものが混ざる。
+
+    益利回りは列 `per` に入っている。切替（`FIN_EARNINGS_YIELD`）が外れると本物の PER になり、**向きが逆なのに例外なく
+    計算が通る**ので止める。
+    """
+    from plugins.macro_snapshots import FIN_EARNINGS_YIELD, _find_applicable_fin, apply_fin_fill, load_data
+
+    if not FIN_EARNINGS_YIELD:
+        raise ValueError("FIN_EARNINGS_YIELD が外れている＝列 per が益利回りではない（向きが逆になるので写さない）")
+    base = _read_mu(db, BASELINE_BASE)
+    if not base:
+        return []
+    prices_by_co, fin_by_co, _companies = load_data(db, with_volume=False)
+    fin_by_co, _n_filled = apply_fin_fill(db, fin_by_co)
+    values: dict = {}
+    for row in base:
+        ec = row["edinet_code"]
+        bars = prices_by_co.get(ec)
+        rec = _find_applicable_fin(fin_by_co.get(ec, []), bars[-1].trade_date) if bars else None
+        got = tuple(_num(getattr(rec, col, None)) for col, _sign in BASELINE_INDICATORS)
+        if all(v is not None for v in got):
+            values[ec] = got
+    n_missing = len(base) - len(values)
+    if n_missing > BASELINE_MAX_MISSING * len(base):
+        raise ValueError(f"M-6 の {len(base)} 社のうち {n_missing} 社で 3 指標を読めない（M-6 の入力と食い違っている）")
+    if n_missing:
+        logger.warning("%s: M-6 の %d 社のうち %d 社は 3 指標を読めないので除いて写す",
+                       BASELINE_SOURCE, len(base), n_missing)
+    asof = base[0]["data_asof"]
+    return [{"edinet_code": ec, "mu": p, "r1_prime": None, "gap_ratio": None, "data_asof": asof}
+            for ec, p in sorted(baseline_points(values).items())]
+
+
 def value_column(source: str) -> str:
-    """その源の予測の値の列（μ̂ の源と S2 は `mu`・sector_ols は `gap_ratio`）。"""
+    """その源の値の列（μ̂ の源・S2・単純な基準線は `mu`・sector_ols は `gap_ratio`）。"""
     return "gap_ratio" if source == GAP_SOURCE else "mu"
 
 
@@ -159,6 +230,8 @@ def read_source(db, source: str) -> list:
         return _read_gap(db)
     if source == S2_SOURCE:
         return _read_s2(db)
+    if source == BASELINE_SOURCE:
+        return _read_baseline(db)
     return _read_mu(db, source)
 
 

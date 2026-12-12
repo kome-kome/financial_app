@@ -8,6 +8,9 @@ from __future__ import annotations
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -298,6 +301,135 @@ class TestNightlyHook:
         monkeypatch.setattr(PS, "snapshot_month", boom)
         snap = nightly_scores.snapshot_predictions(db, code_version="x")
         assert nightly_scores.snapshot_failed_labels(snap) == ["prediction_snapshots:*"]
+
+
+class TestBaselinePoints:
+    """単純な基準線の点（#1430）。計測の定義（`scripts/simple_baseline_gate.py`）と同じ値になる。"""
+
+    def test_same_points_as_the_gate(self):
+        """同値・債務超過（PBR が 0 以下）・無配・赤字を混ぜた 200 社で、計測の定義と全社が一致する。"""
+        import random
+
+        from scripts import simple_baseline_gate as G
+
+        rng = random.Random(1430)
+        values = {f"E{i:05d}": (rng.choice([0.0, 0.01, 0.02, 0.03, rng.random() * 0.08]),
+                                rng.choice([-0.4, 0.0, 0.5, 1.0, rng.random() * 5]),
+                                rng.choice([-0.2, 0.05, rng.random() * 0.2])) for i in range(200)}
+        ecs = sorted(values)
+        by_label = {label: {("2027-01", ec): values[ec][j] for ec in ecs} for j, label in enumerate(G.INDICATORS)}
+        gate = G.baseline_scores(by_label, {"2027-01": ecs})
+        points = PS.baseline_points(values)
+        assert points == pytest.approx({ec: gate[("2027-01", ec)] for ec in ecs}, abs=1e-12)
+        assert len(set(points.values())) > 50
+
+    def test_indicators_are_the_gates(self):
+        from scripts import simple_baseline_gate as G
+
+        assert PS.BASELINE_INDICATORS == tuple(G.INDICATORS.values())
+        assert PS.BASELINE_SOURCE == G.BASELINE
+
+    def test_hand_computed(self):
+        """利回り・益利回りは高いほど、PBR は低いほど上。債務超過の C の PBR は最も割高の側に置く。"""
+        points = PS.baseline_points({"A": (0.05, 0.5, 0.10), "B": (0.03, 1.0, 0.08), "C": (0.01, -2.0, -0.50)})
+        assert points == pytest.approx({"A": 1.0, "B": 2 / 3, "C": 1 / 3})
+        assert PS.baseline_points({}) == {}
+
+
+class TestReadBaseline:
+    """点を付ける社と入力の行は M-6 の現断面にそろえる（#1430）。"""
+
+    N = 120
+    LAST_BAR = "2026-10-16"
+
+    def _rec(self, k, pe="2026-03-31", **kw):
+        d = {"period_end": pe, "div_yield": 0.01 + k * 1e-4, "pbr": 0.5 + k * 0.01, "per": 0.02 + k * 1e-4, **kw}
+        return SimpleNamespace(**d)
+
+    @pytest.fixture(autouse=True)
+    def _production_per(self, monkeypatch):
+        """テストの既定は差し替え OFF（conftest の `fin_earnings_yield_off`）なので、本番と同じ ON に戻す。"""
+        import plugins.macro_snapshots as ms
+
+        monkeypatch.setattr(ms, "FIN_EARNINGS_YIELD", True)
+
+    @pytest.fixture
+    def inputs(self, db, monkeypatch):
+        import plugins.macro_snapshots as ms
+
+        codes = [f"E{k:05d}" for k in range(self.N)]
+        database.replace_macro_enet_scores(
+            db, [{"edinet_code": ec, "mu": 0.1, "r1_prime": 0.3} for ec in codes],
+            snapshot_date=self.LAST_BAR, snapshot_date_min="2026-10-09", n_stale=0)
+        prices = {ec: [SimpleNamespace(trade_date="2026-10-09"), SimpleNamespace(trade_date=self.LAST_BAR)]
+                  for ec in [*codes, "E99999"]}
+        fins = {ec: [self._rec(k)] for k, ec in enumerate([*codes, "E99999"])}
+        calls = []
+
+        def fake_load(_db, with_volume=True):
+            calls.append(with_volume)
+            return prices, fins, {}
+
+        monkeypatch.setattr(ms, "load_data", fake_load)
+        monkeypatch.setattr(ms, "apply_fin_fill", lambda _db, f: (f, {}))
+        return SimpleNamespace(codes=codes, prices=prices, fins=fins, calls=calls, ms=ms)
+
+    def test_points_are_written_for_the_m6_companies(self, db, inputs):
+        """M-6 が予測を出していない社（E99999）は点を付けず、順位の社数にも入れない。出来高は引かない。"""
+        result = run(db, sources=(PS.BASELINE_SOURCE,), reader=None)
+        assert result[PS.BASELINE_SOURCE][0] == PS.STATUS_WROTE
+        rows = stored(db, PS.BASELINE_SOURCE)
+        assert [r.edinet_code for r in rows] == inputs.codes
+        want = PS.baseline_points({ec: (r.div_yield, r.pbr, r.per)
+                                   for ec in inputs.codes for r in inputs.fins[ec]})
+        assert {r.edinet_code: r.mu for r in rows} == pytest.approx(want)
+        assert {(r.r1_prime, r.gap_ratio, r.data_asof) for r in rows} == {(None, None, self.LAST_BAR)}
+        assert inputs.calls == [False]
+
+    def test_reads_the_fiscal_year_usable_on_the_last_bar(self, db, inputs):
+        """期末から日が浅い決算は使わない（M-6 の現断面と同じ・`_find_applicable_fin`）。"""
+        ec = inputs.codes[0]
+        inputs.fins[ec] = [self._rec(0, div_yield=0.09), self._rec(0, pe="2026-09-30", div_yield=0.0)]
+        points = {r["edinet_code"]: r["mu"] for r in PS.read_source(db, PS.BASELINE_SOURCE)}
+        values = {c: (inputs.fins[c][0].div_yield, inputs.fins[c][0].pbr, inputs.fins[c][0].per) for c in inputs.codes}
+        assert points == pytest.approx(PS.baseline_points(values))
+
+    def test_uses_the_filled_rows(self, db, inputs, monkeypatch):
+        """M-6 と同じ入口（`apply_fin_fill`）を通した行から読む。通す前の per は PER で、向きが逆になる。"""
+        filled = {ec: [SimpleNamespace(**{**vars(r), "per": 1.0 - r.per}) for r in recs]
+                  for ec, recs in inputs.fins.items()}
+        monkeypatch.setattr(inputs.ms, "apply_fin_fill", lambda _db, f: (filled, {}))
+        points = {r["edinet_code"]: r["mu"] for r in PS.read_source(db, PS.BASELINE_SOURCE)}
+        values = {c: (filled[c][0].div_yield, filled[c][0].pbr, filled[c][0].per) for c in inputs.codes}
+        assert points == pytest.approx(PS.baseline_points(values))
+
+    def test_one_missing_company_is_dropped(self, db, inputs, caplog):
+        """120 社中 1 社（0.8%）の欠けでは、その月を失わない。除いた数をログに残す。"""
+        inputs.fins[inputs.codes[3]] = [self._rec(3, pbr=None)]
+        rows = PS.read_source(db, PS.BASELINE_SOURCE)
+        assert len(rows) == self.N - 1 and inputs.codes[3] not in {r["edinet_code"] for r in rows}
+        assert "1 社は 3 指標を読めない" in caplog.text
+
+    def test_many_missing_companies_fail(self, db, inputs):
+        """2 社（1.7%）は 1% を超える。M-6 の入力と食い違っているので写さない。"""
+        inputs.prices.pop(inputs.codes[3])
+        inputs.fins[inputs.codes[4]] = []
+        result = run(db, sources=(PS.BASELINE_SOURCE,), reader=None)
+        assert result[PS.BASELINE_SOURCE][0] == PS.STATUS_ERROR and "2 社で 3 指標" in result[PS.BASELINE_SOURCE][1]
+        assert stored(db) == [] and PS.failed_sources(result) == [PS.BASELINE_SOURCE]
+
+    def test_real_per_is_refused(self, db, inputs, monkeypatch):
+        """切替が外れると per は本物の PER（低いほど割安）になる。例外なく逆向きの点が出るので止める。"""
+        monkeypatch.setattr(inputs.ms, "FIN_EARNINGS_YIELD", False)
+        result = run(db, sources=(PS.BASELINE_SOURCE,), reader=None)
+        assert result[PS.BASELINE_SOURCE][0] == PS.STATUS_ERROR and "FIN_EARNINGS_YIELD" in result[PS.BASELINE_SOURCE][1]
+        assert inputs.calls == []
+
+    def test_empty_m6_is_a_failure(self, db):
+        """M-6 の保存表が空なら点も作れない。S2 と違い、空は正常ではない。"""
+        result = run(db, sources=(PS.BASELINE_SOURCE,), reader=None)
+        assert result[PS.BASELINE_SOURCE][0] == PS.STATUS_EMPTY
+        assert PS.failed_sources(result) == [PS.BASELINE_SOURCE]
 
 
 class TestFreshness:

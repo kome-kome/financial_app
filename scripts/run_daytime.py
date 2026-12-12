@@ -836,6 +836,20 @@ JOBS: dict[str, Job] = {
         measured_min=5.0,
         parallel_sensitive=True,   # 他の計測と同じ理由（読み込みの途中に夜間の書き込みが入ると入力が変わる）
     ),
+    # 買いの 2 本（M-6・M-2）を単純な基準線と年 1 回比べる点検（#1430・ADR-0086）。積むのは毎年 12 月（最初は 2028-12）。
+    "measure:incumbent-check": Job(
+        name="incumbent_check",
+        argv=("{python}", "-m", "scripts.incumbent_check",
+              "--prereg", "docs/prereg/incumbent-check.md",
+              "--prereg-sha", "45285db7c30b4929304cda30ec81c22ccfa9fc9ecd93b27a4c68352a5fca4a3f"),
+        why="prediction_snapshots の写しを 52 週先の答えで採点し、M-6・M-2 が単純な基準線（写しの源 simple_baseline）を"
+            "2 年続けて下回っていないかを点検する（#1430・ADR-0086）。12 月の写しの答えが出そろった年だけを判定し、"
+            "点検の記録へ足す行を出す。DB へも文書へも書かない。凍結値が合わなければ exit 2、写しか週次株価が空なら "
+            "exit 3。結果は scripts/.cache/incumbent_check.json。",
+        # 見積り: measure:live-oos と同じ読み込み（写しの全行と週次株価）で、採点は 1 版だけ。**次の実走で差し替える。**
+        measured_min=5.0,
+        parallel_sensitive=True,   # 他の計測と同じ理由（読み込みの途中に夜間の書き込みが入ると入力が変わる）
+    ),
     # OOF 運用再現（#1045・親 #1040・ADR-0069 の参考）。判定には使わない。
     "measure:oof-replay": Job(
         name="oof_portfolio_replay",
