@@ -115,7 +115,6 @@ class TestReach:
         assert src.count("macro_demean=args.macro_demean") == 2           # build_conditions / mode_of
         assert 'mode in ("demean_target", "macro_demean")' in src
         assert "macro_demean_reach_problems(feats_by_cond, macro_names_for(" in src
-        assert "macro_demean_decision(common_results)" in src
         assert "default_models = MACRO_DEMEAN_MODELS" in src
 
 
@@ -168,11 +167,17 @@ def _bt(ic=0.0, short=0.0, n=19):
             "short_side_spread_by_period": {p: short + NOISE[(i + 3) % 8] for i, p in enumerate(PERIODS[:n])}}
 
 
-def _decide(control, candidate, n=19):
+def _decide(control, candidate, n=19, flat=None):
     zero = {"rank_ic_by_period": {p: 0.0 for p in PERIODS[:n]},
             "short_side_spread_by_period": {p: 0.0 for p in PERIODS[:n]}}
     return G.macro_demean_decision({f"{BASE}|elasticnet": zero, f"{CONTROL}|elasticnet": control,
-                                    f"{CANDIDATE}|elasticnet": candidate})
+                                    f"{CANDIDATE}|elasticnet": candidate},
+                                   {f"{c}|elasticnet": (flat or {}).get(c, []) for c in G.MACRO_DEMEAN_CONDS})
+
+
+def _without(bt, periods):
+    """その期の値が抜けた系列（予測が全社で同じ期を `oof_backtest` が外した形）。"""
+    return {k: {p: v for p, v in by.items() if p not in periods} for k, by in bt.items()}
 
 
 class TestDecision:
@@ -218,10 +223,58 @@ class TestDecision:
         assert got["decision"] == "undecidable" and got["control_dropped"] is None
         assert len(got["undecidable_tests"]) == 3
 
+    def test_periods_without_a_ranking_count_as_zero(self):
+        """順位を付けられなかった期を外すと、候補の失敗が消えて分母と同じに見える。0 として数えると残る。"""
+        early = PERIODS[:11]
+        base = _bt(ic=0.15, short=0.07)
+        results = {f"{BASE}|elasticnet": base, f"{CONTROL}|elasticnet": _without(base, early),
+                   f"{CANDIDATE}|elasticnet": _without(base, early)}
+        flat = {f"{BASE}|elasticnet": [], f"{CONTROL}|elasticnet": early, f"{CANDIDATE}|elasticnet": early}
+        got = G.macro_demean_decision(results, flat)
+        sig = got["tests"][f"{CANDIDATE}|rank_ic"]
+        assert sig["n_common"] == 19 and sig["mean"] == pytest.approx(-0.15 * 11 / 19, abs=2e-3)
+        assert got["decision"] == "keep" and got["flat_periods"][CANDIDATE] == early
+        dropped = G.macro_demean_decision(results, {k: [] for k in flat})        # 外した場合は 8 期しか残らない
+        assert dropped["decision"] == "undecidable"
+
+    def test_zero_replaces_a_value_that_rounding_left_behind(self):
+        """中立化の後の丸めの差で順位が付いてしまっても、中立化の前に同じ値だった期は 0 にする。"""
+        noisy = _bt()
+        noisy["rank_ic_by_period"][PERIODS[0]] = 0.9
+        got = _decide(self.DROPPED, noisy, flat={CANDIDATE: [PERIODS[0]]})
+        plain = _decide(self.DROPPED, _bt(), flat={CANDIDATE: [PERIODS[0]]})
+        assert got["tests"][f"{CANDIDATE}|rank_ic"] == plain["tests"][f"{CANDIDATE}|rank_ic"]
+
+    def test_a_period_both_sides_cannot_rank_is_a_zero_difference(self):
+        got = _decide(self.DROPPED, _bt(), flat={BASE: [PERIODS[0]], CONTROL: [PERIODS[0]], CANDIDATE: [PERIODS[0]]})
+        assert got["tests"][f"{CANDIDATE}|rank_ic"]["n_common"] == 19
+
     def test_recovery_is_candidate_minus_control_and_only_a_reference(self):
         got = _decide(self.DROPPED, _bt())
         assert got["recovery"]["rank_ic"]["mean"] == pytest.approx(0.04, abs=1e-3)
         assert "recovery" not in " ".join(got["tests"])
+
+
+class TestFlatPredictionPeriods:
+    def test_only_periods_with_a_single_prediction_value(self):
+        resid = {"2021-05": [(0.1, 0.0), (0.1, 0.5)], "2021-02": [(0.1, 0.0), (0.1, 0.2)],
+                 "2021-08": [(0.1, 0.0), (0.2, 0.5)], "2021-11": []}
+        assert G.flat_prediction_periods(resid) == ["2021-02", "2021-05"]
+
+    def test_the_backtest_drops_exactly_those_periods(self):
+        """`oof_backtest` の期別系列から抜ける期と一致する（0 を入れるのは抜けた期だけ）。"""
+        rng = random.Random(2)
+        resid = {f"2021-{m:02d}": [(0.1 if m < 6 else rng.gauss(0, 1), rng.gauss(0, 1)) for _ in range(40)]
+                 for m in (2, 5, 8, 11)}
+        bt = oof_backtest(resid, n_quantiles=5)
+        for _metric, key in G.METRICS:
+            assert set(resid) - set(bt[key]) == set(G.flat_prediction_periods(resid)) == {"2021-02", "2021-05"}
+
+    def test_main_looks_before_the_size_neutralization(self):
+        src = inspect.getsource(G.main)
+        at = src.index("flat_prediction_periods(part[0])")
+        assert at < src.index("neutralize_size_by_ym(part[0], part[1], prod_logcap[cond])", at)
+        assert "macro_demean_decision(common_results, flat_periods)" in src
 
 
 class TestPrereg:
@@ -253,6 +306,7 @@ class TestPrereg:
         body, _ = prereg.split_document(PREREG_TEXT)
         assert body.count("−0.01 を下回") == 2 and G.MACRO_DEMEAN_MIN_IC_DIFF == -0.01
         assert "両側 5%" in body and G.MACRO_DEMEAN_ALPHA == 0.05
+        assert "予測が全社で同じ期は 0 として数える" in body
         for cond in G.MACRO_DEMEAN_CONDS:
             assert f"`{cond}`" in body
         for decision in ("candidate", "keep", "undecidable"):

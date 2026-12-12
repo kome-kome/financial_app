@@ -460,6 +460,9 @@ rank-IC が落ちた（2026-10-06・`gate:macro-m6`・ADR-0050）。マクロ列
 マクロを使っていない／列が想定と違う（`macro_demean_reach_problems`）／月平均が 0 になっていない（`demean_reach_problems`）。
 rank-IC・売り側spread・上位10社超過は月内で完結するので、月平均を引いても定義は変わらない。**採否は事前登録の規則
 （`macro_demean_decision`・EWC・ADR-0084）で読み**、下の検定の表と verdict の行は他のモードと同じ形の参考。
+**予測が全社で同じ期**（財務の係数がすべて 0 になった fold）は順位が付かず、下の表では対の比較から黙って外れる。判定では
+その条件のその期の値を 0（でたらめに並べたときの平均）として数える（`flat_prediction_periods`）——外すと、順位を
+付けられなかった側の失敗が消えて有利に見える（ADR-0045 と同じ形）。
 財務の列からは月平均を引かない。引かない影響の大きさは、列の分散のうち月平均の動きが占める割合
 （`between_month_share`）を出して読む。日中キューの名前は `gate:macro-demean`（**積むのは #1420 の採否が決まってから**）。
 
@@ -2486,11 +2489,25 @@ def value_asof_decision(common_results: dict, models: list[str] = VALUE_ASOF_MOD
             "alpha": VALUE_ASOF_ALPHA, "min_rank_ic_diff": VALUE_ASOF_MIN_IC_DIFF}
 
 
-def macro_demean_decision(common_results: dict, model: str = MACRO_DEMEAN_MODELS[0]) -> dict:
+def flat_prediction_periods(resid_by_ym: dict) -> list[str]:
+    """予測が全社で同じ値の期を返す（#1421）。`resid_by_ym` は {ym: [(予測, 実現), …]}。行の無い期は数えない。
+
+    M-6 は学習 fold で係数がすべて 0 になると全社に切片だけの同じ値を出す。rank-IC も分位も定義できないので
+    `oof_backtest` の期別系列からその期が抜ける。**規模の中立化の前の予測を渡す**（中立化の後だと、丸めの差で
+    同じ値でなくなることがある・`macro_enet` の S2 と同じ判定の場所）。
+    """
+    return sorted(ym for ym, pairs in resid_by_ym.items()
+                  if pairs and min(p for p, _y in pairs) == max(p for p, _y in pairs))
+
+
+def macro_demean_decision(common_results: dict, flat_periods: dict[str, list[str]],
+                          model: str = MACRO_DEMEAN_MODELS[0]) -> dict:
     """事前登録（`docs/prereg/macro-demean.md` §4）の判定を、共通域の期別系列から機械的に出す（#1421）。
 
     分母（`macro_raw`）に対する対照 `fin_raw` と候補 `fin_demean` の差を EWC で検定する（ADR-0084・両側・**検定の数で
-    補正しない**——補正すると悪化を見つけにくくなり、候補に甘くなる）。規則（幅 0.01 は 2026-12-13 のユーザー判断）:
+    補正しない**——補正すると悪化を見つけにくくなり、候補に甘くなる）。`flat_periods` は {"条件|モデル": 予測が全社で
+    同じ期}（`flat_prediction_periods`）で、**その期の値は 0 として数える**（外すと、順位を付けられなかった失敗が消える）。
+    規則（幅 0.01 と 0 として数えることは 2026-12-13 のユーザー判断）:
 
       1. 判定に使う検定が出ない（共通の期が 15 未満）なら `undecidable`
       2. 対照の rank-IC の差の平均が `MACRO_DEMEAN_MIN_IC_DIFF` を下回らなければ `undecidable`——マクロ列の効き自体が
@@ -2500,9 +2517,12 @@ def macro_demean_decision(common_results: dict, model: str = MACRO_DEMEAN_MODELS
 
     `recovery`（候補 − 対照）は参考で、判定に使わない。**規則を変えるなら文書を凍結し直す**。
     """
+    def _series(cond, key):
+        name = f"{cond}|{model}"
+        return {**(common_results[name].get(key) or {}), **{ym: 0.0 for ym in flat_periods[name]}}
+
     def _diff(cond, other, key):
-        return paired_ewc_significance(common_results[f"{cond}|{model}"].get(key) or {},
-                                       common_results[f"{other}|{model}"].get(key) or {}, alpha=MACRO_DEMEAN_ALPHA)
+        return paired_ewc_significance(_series(cond, key), _series(other, key), alpha=MACRO_DEMEAN_ALPHA)
 
     tests = {f"{cond}|{metric}": _diff(cond, MACRO_DEMEAN_BASE_COND, key)
              for cond in (MACRO_DEMEAN_CONTROL_COND, MACRO_DEMEAN_CANDIDATE_COND) for metric, key in METRICS}
@@ -2523,6 +2543,7 @@ def macro_demean_decision(common_results: dict, model: str = MACRO_DEMEAN_MODELS
     decision = ("undecidable" if missing or not control_dropped else "keep" if worse else "candidate")
     return {"decision": decision, "control_dropped": control_dropped, "worse": worse, "undecidable_tests": missing,
             "tests": tests, "recovery": recovery,
+            "flat_periods": {c: flat_periods[f"{c}|{model}"] for c in MACRO_DEMEAN_CONDS},
             "alpha": MACRO_DEMEAN_ALPHA, "min_rank_ic_diff": MACRO_DEMEAN_MIN_IC_DIFF}
 
 
@@ -3653,6 +3674,7 @@ def main() -> None:
                for cond in conds for kind in kinds}
     cparts: dict[str, tuple] = {}
     cruns: dict[str, dict] = {}
+    flat_periods: dict[str, list[str]] = {}     # `macro_demean` だけが使う（#1421）
     cran: dict[tuple, tuple] = {}       # 共通月パネルでも `Cond` 単位に畳む（上と同じ理由）
     for cond in conds:
         for kind in kinds:
@@ -3672,6 +3694,9 @@ def main() -> None:
                                                                  index_calendar))
                 cran[memo] = (fresh, fresh.pop("_parts"))
             out, part = cran[memo]
+            if mode == "macro_demean":
+                # 判定が 0 として数える期。規模の中立化の前の予測で見る（#1421）。
+                flat_periods[f"{cond}|{model}"] = flat_prediction_periods(part[0])
             if m6_production_post(model, mode):
                 # 主判定が読む共通月の run にも本番の後処理を当てる（#995・上と同じ）。共通域・検定・内訳・
                 # OOF の CSV はすべて `cparts` から読むので、ここで当てれば下流は M-6 の本番の予測を測る。
@@ -3855,7 +3880,11 @@ def main() -> None:
               f"cannot judge: {', '.join(prereg_decision['undecidable_tests']) or '-'})", flush=True)
     if mode == "macro_demean":
         # 事前登録の判定（EWC）と、参考（判定に使わない）の「月平均を引いて取り戻した分」と上位10社超過（#1421）。
-        prereg_decision = macro_demean_decision(common_results)
+        prereg_decision = macro_demean_decision(common_results, flat_periods)
+        print("\n=== periods where every company gets the same prediction (counted as 0 below) ===", flush=True)
+        for cond, yms in prereg_decision["flat_periods"].items():
+            print(f"  {cond:<{cw}} {len(yms)}/{common_results[f'{cond}|elasticnet']['n_periods']} "
+                  f"{' '.join(yms) or '-'}", flush=True)
         print_prereg_tests(MACRO_DEMEAN_PREREG, MACRO_DEMEAN_ALPHA, prereg_decision["tests"])
         print(f"=== reference (not used for the decision): {MACRO_DEMEAN_CANDIDATE_COND} - {MACRO_DEMEAN_CONTROL_COND} "
               + " ".join(f"{k}={'-' if s is None else _num(s['mean'])}" for k, s in prereg_decision["recovery"].items())
