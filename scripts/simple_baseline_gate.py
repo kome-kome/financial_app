@@ -198,6 +198,38 @@ def similarity(preds: dict, base: dict, order: dict, periods: Sequence[str]) -> 
             "mean_top_overlap": statistics.mean(overlap) if overlap else None, "n_periods": len(overlap)}
 
 
+def judge(m6: dict, production: dict, time_ordered: dict, y: dict, order: dict, values: dict,
+          choice_months: Sequence[str], recorded_ic: dict) -> dict:
+    """経路 +0 か月の採点・照合・判定をまとめて出す（予測はどれも `{(ym, 社): 値}`）。
+
+    M-6 は共通域の全 test 月、時間順に選んだ M-2 は設定を選べた期（`choice_months`）で、それぞれ基準線と**同じ行**で
+    採点する。後者の行は 12/7 の計測と同じ「M-6・M-2*・M-2(時間順)・答えがそろう行」＝照合にも同じ採点を使う。
+    """
+    months = sorted(order)
+    base = baseline_scores(values, order)
+    singles = {f"指標: {label}": baseline_scores({label: vals}, order) for label, vals in values.items()}
+    full, n_full = compare({M6: m6, BASELINE: base, **singles}, y, order, months)
+    sel_periods = sorted(set(choice_months) & set(order))
+    sel, n_sel = compare({M6: m6, PRODUCTION: {k: v for k, v in production.items() if k in y},
+                          TIME_ORDERED: time_ordered, BASELINE: base}, y, order, sel_periods)
+    reproduction = reproduction_check(sel, recorded_ic)
+    decision = decide({M6: (full[M6], full[BASELINE]), TIME_ORDERED: (sel[TIME_ORDERED], sel[BASELINE])})
+    if not reproduction["passed"]:
+        # 照合が通らない＝作り直した予測が 12/7 の記録と別物。判定を出さない（事前登録 §4 の 1）
+        decision = {"judged": False, "decision": None, "reasons": ["照合が通らない（測定不能）"], "tests": {},
+                    "rule": decision["rule"]}
+    return {
+        "scores_full": {n: metrics_row(o) for n, o in full.items()},
+        "scores_selected": {n: metrics_row(o) for n, o in sel.items()},
+        "series_full": {n: {"rank_ic": _ic(o), "top_k_excess": _top(o)} for n, o in full.items()},
+        "series_selected": {n: {"rank_ic": _ic(o), "top_k_excess": _top(o)} for n, o in sel.items()},
+        "n_rows_full": n_full, "n_rows_selected": n_sel,
+        "similarity": {M6: similarity(m6, base, order, months),
+                       TIME_ORDERED: similarity(time_ordered, base, order, sel_periods)},
+        "reproduction": reproduction, "prereg_decision": decision,
+    }
+
+
 def replay_summary(paths: dict) -> dict:
     """{構成: {対 TOPIX の年率の超過・最大下落の経路ごとの値と平均}}（参考・検定しない）。"""
     keys = list(dict.fromkeys(k for p in paths.values() for k in p["rows"]))
@@ -305,27 +337,8 @@ def run(panel, db, src: dict, recorded_ic: dict, industry_of: dict) -> dict:
             prod, prod_info = op.production_predictions(panel, db, test_yms)
             if prod is None:
                 raise InputMissing(f"本番の設定の M-2 が出せない（{prod_info}）")
-            singles = {f"指標: {label}": baseline_scores({label: vals}, order) for label, vals in r["values"].items()}
-            full, n_full = compare({M6: preds_m4[M6], BASELINE: r["base"], **singles}, y, order, test_yms)
-            sel_periods = sorted(set(configs) & set(order))
-            sel, n_sel = compare({M6: preds_m4[M6], PRODUCTION: {k: v for k, v in prod.items() if k in y},
-                                  TIME_ORDERED: time_ordered, BASELINE: r["base"]}, y, order, sel_periods)
-            out = {
-                "scores_full": {n: metrics_row(o) for n, o in full.items()},
-                "scores_selected": {n: metrics_row(o) for n, o in sel.items()},
-                "series_full": {n: {"rank_ic": _ic(o), "top_k_excess": _top(o)} for n, o in full.items()},
-                "series_selected": {n: {"rank_ic": _ic(o), "top_k_excess": _top(o)} for n, o in sel.items()},
-                "n_rows_full": n_full, "n_rows_selected": n_sel, "production": prod_info,
-                "similarity": {M6: similarity(preds_m4[M6], r["base"], order, test_yms),
-                               TIME_ORDERED: similarity(time_ordered, r["base"], order, sel_periods)},
-                "reproduction": reproduction_check(sel, recorded_ic),
-                "prereg_decision": decide({M6: (full[M6], full[BASELINE]),
-                                           TIME_ORDERED: (sel[TIME_ORDERED], sel[BASELINE])}),
-            }
-    if not out["reproduction"]["passed"]:
-        # 照合が通らない＝作り直した予測が 12/7 の記録と別物。判定を出さない（事前登録 §4 の 1）
-        out["prereg_decision"] = {"judged": False, "decision": None, "reasons": ["照合が通らない（測定不能）"],
-                                  "tests": {}, "rule": out["prereg_decision"]["rule"]}
+            out = {"production": prod_info,
+                   **judge(preds_m4[M6], prod, time_ordered, y, order, r["values"], list(configs), recorded_ic)}
     return {**out, "paths": paths, "replay_summary": replay_summary(paths)}
 
 

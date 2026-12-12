@@ -158,6 +158,58 @@ class TestDecide:
         assert X.decide({m: _scores(*self.WIN, n=15) for m in X.MODELS})["judged"]
 
 
+class TestJudge:
+    """採点 → 照合 → 判定の一続き（作り物の 20 期・60 社）。"""
+
+    MONTHS = [f"{2021 + (1 + 3 * i) // 12}-{(1 + 3 * i) % 12 + 1:02d}" for i in range(20)]
+    ECS = [f"E{i:02d}" for i in range(60)]
+
+    def _inputs(self):
+        rng = random.Random(7)
+        order = {m: list(self.ECS) for m in self.MONTHS}
+        keys = [(m, ec) for m in self.MONTHS for ec in self.ECS]
+        y = {k: rng.gauss(0, 1) for k in keys}
+        values = {label: {k: rng.uniform(0.1, 5) for k in keys} for label in X.INDICATORS}     # 答えと無関係
+        good = {k: v + rng.gauss(0, 0.5) for k, v in y.items()}                                # 答えに近い予測
+        bad = {k: rng.gauss(0, 1) for k in keys}
+        return order, y, values, good, bad
+
+    def _judge(self, m6, m2, recorded=None, months=None):
+        order, y, values, good, bad = self._inputs()
+        pick = {"good": good, "bad": bad}
+        months = months or self.MONTHS[5:]
+        args = (pick[m6], bad, {k: v for k, v in pick[m2].items() if k[0] in months}, y, order, values, months)
+        if recorded is None:
+            series = X.judge(*args, {})["series_selected"]
+            recorded = {m: series[m]["rank_ic"] for m in X.MODELS}
+        return X.judge(*args, recorded)
+
+    def test_a_model_close_to_the_answer_is_confirmed_and_noise_is_not(self):
+        got = self._judge("good", "bad")
+        d = got["prereg_decision"]
+        assert got["reproduction"]["passed"] and d["judged"]
+        assert d["decision"] == "one_confirmed" and d["confirmed"] == [X.M6]
+
+    def test_each_model_is_compared_on_its_own_periods(self):
+        got = self._judge("good", "good")
+        assert got["prereg_decision"]["tests"][X.M6]["rank_ic"]["n_common"] == 20
+        assert got["prereg_decision"]["tests"][X.TIME_ORDERED]["rank_ic"]["n_common"] == 15
+        assert got["scores_selected"][X.PRODUCTION]["n_periods"] == 15
+        assert set(got["scores_full"]) == {X.M6, X.BASELINE, *(f"指標: {label}" for label in X.INDICATORS)}
+
+    def test_failed_reproduction_withholds_the_decision(self):
+        off = {m: dict.fromkeys(self.MONTHS[5:], 0.0) for m in X.MODELS}
+        got = self._judge("good", "good", recorded=off)
+        assert not got["reproduction"]["passed"] and got["prereg_decision"]["judged"] is False
+        assert "照合が通らない" in got["prereg_decision"]["reasons"][0] and got["prereg_decision"]["tests"] == {}
+
+    def test_months_without_a_choice_are_not_judged(self):
+        """選択の月と test 月の格子がずれると M-2 の期が 0 になる（社数を絞った動作確認で起きる形）。落ちずに判定しない。"""
+        got = self._judge("good", "good", recorded={}, months=["2022-01", "2022-04"])
+        assert got["scores_selected"][X.TIME_ORDERED]["n_periods"] == 0
+        assert got["prereg_decision"]["judged"] is False
+
+
 class TestSimilarity:
     def test_same_order_and_reversed_order(self):
         ecs = [f"E{i:02d}" for i in range(40)]
