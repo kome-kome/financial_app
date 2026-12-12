@@ -8,6 +8,8 @@
 実測から決め、その時点で accepted へ更新する（該当する K が無ければ拒否権は導入せず、その旨を追記する）。
 [ADR-0021](0021-sibling-model-candidate-menu.md)（昇格）・[ADR-0044](0044-retire-underperforming-models-by-hiding.md)（退役）・
 [ADR-0063](0063-significance-is-p-below-corrected-alpha.md)（有意の規則）の判定は変えない。
+2026-11-14 の決定のうち「成功指標の判定は売買の記録の実現成績で行う」は、2026-12-12 に
+[ADR-0085](0085-success-is-measured-by-a-virtual-portfolio-not-actual-trades.md) が仮想運用へ置き換えた（OOF 運用再現は参考のまま）。
 
 ## Context
 

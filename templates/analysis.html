@@ -759,6 +759,64 @@ details.rerun[open]>summary{margin-bottom:8px}
   </div>
 </div>
 
+<div id="tab-virtual_portfolio" class="hidden">
+  <div class="card">
+    <div class="flex-between" style="margin-bottom:12px">
+      <h2 class="section-title" style="margin-bottom:0">仮想運用 — モデルどおりに売買した場合と TOPIX の比較</h2>
+      <a class="co-link" href="/guide#virtual_portfolio" target="_blank" rel="noopener" style="font-size:12px;font-weight:400">❓ やさしい解説</a>
+    </div>
+    <div class="info-box" style="margin-bottom:14px">
+      毎月の初めに写した予測だけを使い、<b>今の買い方どおりに売買したと仮定した成績</b>です。実際の売買は使いません。
+      入力も操作も要らず、開くたびに最新の株価で計算し直します。<br>
+      <span id="vp-rule"></span>
+    </div>
+    <div id="vp-empty" class="text-sm" role="status">読み込んでいます…</div>
+    <div id="vp-notes" class="text-sm" style="margin-bottom:12px"></div>
+    <div id="vp-body" class="hidden">
+      <div id="vp-judge" class="text-sm" style="margin-bottom:12px;line-height:1.7"></div>
+      <div style="overflow-x:auto">
+        <table>
+          <thead>
+            <tr><th>持ち方</th><th style="text-align:right">成績</th><th style="text-align:right">同じ期間の TOPIX</th><th style="text-align:right">TOPIX との差</th><th style="text-align:right">最大下落</th><th style="text-align:right">TOPIX の最大下落</th></tr>
+          </thead>
+          <tbody id="vp-groups"></tbody>
+        </table>
+      </div>
+      <div class="text-sm" style="margin-top:12px;line-height:1.7">
+        ※ M-6 と M-2 のどちらが良いかは、この表では決めません。前もって決めた判定を 2030 年の末に行います（途中の差は運の影響が大きいため）。<br>
+        ※ 成績は週末の終値で測ります（週の途中の下落は出ません）。TOPIX は連動 ETF（1306）の値動きです。どちらも配当は含みません。
+      </div>
+    </div>
+  </div>
+
+  <div class="card hidden" id="vp-detail-card">
+    <h2 class="section-title">内訳</h2>
+    <div class="text-sm" style="margin-bottom:10px">始めた月をずらした 3 本それぞれの、TOPIX との差です。3 本の差が大きいほど、始めた時期の運の影響が大きいことを表します。</div>
+    <div style="overflow-x:auto">
+      <table>
+        <thead>
+          <tr><th>始めた月</th><th style="text-align:right">売買した回数</th><th style="text-align:right">合算</th><th style="text-align:right">M-6 だけ</th><th style="text-align:right">M-2 だけ</th></tr>
+        </thead>
+        <tbody id="vp-paths"></tbody>
+      </table>
+    </div>
+    <details style="margin-top:14px">
+      <summary style="cursor:pointer;font-size:12px;color:var(--text-secondary)">月ごとの成績（合算）</summary>
+      <div style="overflow-x:auto;margin-top:10px">
+        <table>
+          <thead><tr><th>月</th><th style="text-align:right">仮想運用</th><th style="text-align:right">TOPIX</th><th style="text-align:right">差</th></tr></thead>
+          <tbody id="vp-months"></tbody>
+        </table>
+      </div>
+    </details>
+    <details style="margin-top:14px">
+      <summary style="cursor:pointer;font-size:12px;color:var(--text-secondary)">仮想運用の今の保有（合算）</summary>
+      <div id="vp-holdings" style="margin-top:10px"></div>
+    </details>
+  </div>
+</div>
+<!-- /tab-virtual_portfolio -->
+
 <div id="tab-model_comparison" class="hidden">
   <div class="card">
     <div class="flex-between" style="margin-bottom:12px">

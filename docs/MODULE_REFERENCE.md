@@ -31,6 +31,7 @@
 | [`index_event_study.py`](#index_event_studypy) | バックエンド |
 | [`index_event_notes.py`](#index_event_notespy) | バックエンド |
 | [`portfolio_ledger.py`](#portfolio_ledgerpy) | バックエンド |
+| [`virtual_portfolio.py`](#virtual_portfoliopy) | バックエンド |
 | [`sbi_holdings.py`](#sbi_holdingspy) | バックエンド |
 | [`index_events.py`](#index_eventspy) | バックエンド |
 | [`ttm_composite.py`](#ttm_compositepy) | バックエンド |
@@ -212,9 +213,15 @@ DBテーブル定義・upsert。主要テーブル（Company / FinancialRecord /
 
 ## `portfolio_ledger.py`
 
-**売買の記録からの保有・損益・期間リターン**（#1222）。運用の成功指標（[VISION.md](VISION.md)）を測る層で、予測ではなく**実際に持った銘柄**の成績を出す。純関数ブロック（`validate_entry` / `prepare_entry` / `effective_entries` / `to_current_scale` / `positions` / `performance` / `split_warnings`・database を import しない）と、読むだけの DB ブロック（`load_*` / `summary`）に分かれる。記録（`trade_ledger`）は追記のみで、訂正は取消の行（`side=void`）を足す。保有の表は持たず毎回導出する。**株価の水準**: DB の株価は分割があると過去の値も今の水準へ直るが、記録は当時の生の値なので、分割を 1 行（`side=split`）として書いてもらい、その行より前の売買を今の水準へ直してから計算する。公式の係数（`jquants_adj_factor_events`）は**補正には使わず**、保有中の銘柄に分割の記録があるのに行が無いときの警告にだけ使う（係数の表が覆っていない所で黙って間違うのを避ける）。**期間リターン**は週ごとの時間加重（その週の買いは週の初め・売りは週の終わりとみなす＝買い増しを増減と読まず、買値・売値までの値動きも落とさない）で、比べる相手は `macro_data` の `TOPIX`（1306.T・配当なし）を**同じ週だけ**つなぐ。全履歴があるのは週次の株価だけなので、週の途中の下落は見えない。書く口は `routers/collect.py`（閲覧専用の環境で 403）、読む口は `routers/portfolio.py`。**画面は分析画面の「保有を見直す」タブ**（`templates/analysis.html` の「売買の記録」「保有と運用成績」・`static/js/analysis.js` の同名の節）で、タブを開いたときに読み、記録の保有を売り候補の入力欄へ写せる。取消は画面内の確認を通す。配線は `tests/test_portfolio_screen.py` が照合する。Render の断面には行が無い（空の結果を返す）。週次のバックアップには含める（`SYNC_PLAN`）
+**売買の記録からの保有・損益・期間リターン**（#1222）。予測ではなく**実際に持った銘柄**の成績を出す任意の機能で、運用の成功指標の判定には使わない（判定は [`virtual_portfolio.py`](#virtual_portfoliopy)・[ADR-0085](adr/0085-success-is-measured-by-a-virtual-portfolio-not-actual-trades.md)）。純関数ブロック（`validate_entry` / `prepare_entry` / `effective_entries` / `to_current_scale` / `positions` / `performance` / `split_warnings`・database を import しない）と、読むだけの DB ブロック（`load_*` / `summary`）に分かれる。記録（`trade_ledger`）は追記のみで、訂正は取消の行（`side=void`）を足す。保有の表は持たず毎回導出する。**株価の水準**: DB の株価は分割があると過去の値も今の水準へ直るが、記録は当時の生の値なので、分割を 1 行（`side=split`）として書いてもらい、その行より前の売買を今の水準へ直してから計算する。公式の係数（`jquants_adj_factor_events`）は**補正には使わず**、保有中の銘柄に分割の記録があるのに行が無いときの警告にだけ使う（係数の表が覆っていない所で黙って間違うのを避ける）。**期間リターン**は週ごとの時間加重（その週の買いは週の初め・売りは週の終わりとみなす＝買い増しを増減と読まず、買値・売値までの値動きも落とさない）で、比べる相手は `macro_data` の `TOPIX`（1306.T・配当なし）を**同じ週だけ**つなぐ。全履歴があるのは週次の株価だけなので、週の途中の下落は見えない。書く口は `routers/collect.py`（閲覧専用の環境で 403）、読む口は `routers/portfolio.py`。**画面は分析画面の「保有を見直す」タブ**（`templates/analysis.html` の「売買の記録」「保有と運用成績」・`static/js/analysis.js` の同名の節）で、タブを開いたときに読み、記録の保有を売り候補の入力欄へ写せる。取消は画面内の確認を通す。配線は `tests/test_portfolio_screen.py` が照合する。Render の断面には行が無い（空の結果を返す）。週次のバックアップには含める（`SYNC_PLAN`）
 
 種別: バックエンド ／ 依存先: database.py（遅延 import）
+
+## `virtual_portfolio.py`
+
+**仮想運用**（#1424・[ADR-0085](adr/0085-success-is-measured-by-a-virtual-portfolio-not-actual-trades.md)）。運用の成功指標（[VISION.md](VISION.md)）を測る層で、`prediction_snapshots` の M-6・M-2・S2 の写しだけを使い、今の買い方どおりに売買したと仮定した成績を、合算・M-6 だけ・M-2 だけの 3 つについて TOPIX と比べる。純関数ブロック（`rebalance` / `plan_path` / `value_path` / `blend` / `judge` / `simulate`・database を import しない）と、読むだけの DB ブロック（`load_*` / `report`）に分かれる。**始まりは `START_MONTH`（2027-01）で、過去へ動かさない**（それより前の写しは株式分割で歪んでいる・#1336）。入れ替えの間隔ぶん始める月をずらした 3 本を作り、まとめの値は動いている本の週ごとのリターンの平均をつなぐ。**先を読まない**: 買えるのは写した日以前の 14 日に株価がある社だけ（今の上場状態は見ない）、売買は写した日より後の最初の週末の終値、使うのは終わった週だけ。売買の手順は `scripts/oof_portfolio_replay.py::replay_combined` と同じで、本番から `scripts/` を import しないため書き直しており、`tests/test_virtual_portfolio.py` が保有とコストの一致を照合する。S2 が無い・全社同値の回は M-6 の予測で売る社を選ぶ（`sell_ranking.choose_sell_keys` と同じ倒し方）。写しが欠けた月・S2 の代用・買える社の不足・1 週で 3 倍を超える値動きは `problems` に出す（黙って飛ばさない）。結果は保存せず、読むたびに計算する（株価の修復の後に食い違わない）。**Render では計算しない**（予測の写しが最新の月しか無い・口は `routers/portfolio.py` が理由だけ返す）。画面は分析画面の「仮想運用」タブ
+
+種別: バックエンド ／ 依存先: portfolio_ledger.py（系列名）、prediction_snapshots.py・database.py（遅延 import）
 
 ## `sbi_holdings.py`
 

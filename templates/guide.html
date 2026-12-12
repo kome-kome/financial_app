@@ -198,6 +198,7 @@ td code,p code,li code,dd code{background:var(--bg-sunken);border:1px solid var(
     <a href="#macro_enet">正則化線形（M-6）</a>
     <a href="#macro_transformer">時系列 Transformer（M-7）</a>
     <div class="toc-group">戦略を検証</div>
+    <a href="#virtual_portfolio">仮想運用</a>
     <a href="#backtest">バックテスト</a>
     <a href="#model_comparison">モデル比較</a>
     <div class="toc-group">保有を見直す</div>
@@ -657,6 +658,33 @@ td code,p code,li code,dd code{background:var(--bg-sunken);border:1px solid var(
   <div class="more">→ もっと詳しく：<a href="/models#m7">モデル解説：バックテスト</a></div>
 </div>
 
+<!-- 仮想運用 ───────────────────────── -->
+<div class="model-section" id="virtual_portfolio">
+  <h2>仮想運用 <span class="model-tag">戦略を検証</span></h2>
+
+  <h3>🟢 ひとことで言うと</h3>
+  <div class="analogy">
+    「このアプリの予測<strong>どおりに</strong>売買していたら、市場全体（TOPIX）をただ買うより良かったか」を、予測を<strong>先に書き留めてから</strong>採点する仕組みです。封をした予想を、後から実際の結果と照らし合わせるのに似ています。
+  </div>
+
+  <h3>📊 何が分かる？</h3>
+  <p>毎月の初めに写した予測を使い、今の買い方（<a href="#macro_enet">M-6</a> と <a href="#macro_gbdt">M-2</a> の上位 10 社ずつを等しい金額で持ち、3 か月ごとに各 2 社を入れ替える）で売買したと仮定した成績が、TOPIX と並んで出ます。両方を合わせた「合算」のほか、M-6 だけ・M-2 だけで売買した場合も並べます。このアプリの運用が成功しているかは、<strong>合算が TOPIX を上回るか</strong>で判定します。</p>
+
+  <h3>🛠 どう使う？</h3>
+  <ul class="steps">
+    <li>画面を開くだけです。入力も、実行ボタンもありません。開くたびに最新の株価で計算し直します。</li>
+    <li>「TOPIX との差」がプラスなら市場に勝っています。成否は 12 か月ごとに判定し、2 回続けて下回ったら運用の方法を見直します。</li>
+    <li>高値から 30% を超えて下落したら、新規の買いを止める決まりです。そのときは画面に注意が出ます。</li>
+    <li>「内訳」で、始めた月を 1 か月ずつずらした 3 本の差を見ます。3 本がばらばらなら、成績は始めた時期の運に左右されています。</li>
+  </ul>
+  <div class="info-box"><strong>2027 年 1 月の予測から始まります。</strong> それより前に写した予測は、株式分割の扱いの誤りで順位が歪んでいたため使いません。最初の 12 か月の判定は 2028 年 1 月です。</div>
+  <div class="info-box"><strong>バックテストとの違い:</strong> バックテストは過去の時点を作り直して試すので、良い設定を選んだ後の過去で採点してしまいがちです。仮想運用は、<strong>予測を写した後の株価だけ</strong>で採点します。</div>
+
+  <h3>⚠ 注意点・落とし穴</h3>
+  <div class="warn-box">M-6 と M-2 のどちらが良いかは、この画面では決めません。差は運でも大きく動くため、前もって決めた方法で 2030 年の末に判定します。</div>
+  <div class="warn-box">配当・税金は入っていません。売買の少ない会社を思った値段で買えるとは限らないことも、入っていません。数年の成績では、実力と運を完全には区別できません。</div>
+</div>
+
 <!-- モデル比較 ───────────────────────── -->
 <div class="model-section" id="model_comparison">
   <h2>モデル比較 <span class="model-tag">戦略を検証</span></h2>
@@ -707,7 +735,7 @@ td code,p code,li code,dd code{background:var(--bg-sunken);border:1px solid var(
   <div class="info-box"><strong>「方針後」の列（CSV を入れたとき）:</strong> CSV には口座（特定口座・NISA）が書いてあるので、「売却」の札の横に、持ち方の方針を当てはめた結果を出します。<strong>NISA の株は保有</strong>（期間は見ません）、<strong>特定口座の優待株は保有</strong>、<strong>特定口座の優待なしだけを「売却候補」</strong>にします。同じ銘柄を特定口座と NISA の両方で持っていれば、売却候補は特定口座の株数だけです。優待の有無は手元の優待一覧（<code>.portfolio/yutai.csv</code>）から読み、一覧に無い銘柄は「優待未確認」と出します。<strong>札と並び順そのものは変えていません</strong>（過去の検証は「保有全体の下から 1/5」で測ったため）。</div>
 
   <h3>🧾 売買の記録と運用成績</h3>
-  <p>同じ画面の「売買の記録」に、実際に買った・売った内容（証券コード・日付・単価・株数）を 1 行ずつ入れると、<strong>今の保有と運用成績</strong>が出ます。成績は TOPIX（連動 ETF の値動き）と並べて表示するので、「このツールを使った運用が、市場全体をただ買うより良かったか」を確かめられます。</p>
+  <p>同じ画面の「売買の記録」に、実際に買った・売った内容（証券コード・日付・単価・株数）を 1 行ずつ入れると、<strong>今の保有と運用成績</strong>が出ます。成績は TOPIX（連動 ETF の値動き）と並べて表示します。<strong>入力は任意です</strong>。モデルどおりの運用が市場全体をただ買うより良いかは、入力の要らない<a href="#virtual_portfolio">仮想運用</a>で確かめます（実際の売買には、株主優待など別の目的のものが混ざるためです）。</p>
   <ul class="steps">
     <li>買ったら「買い」、売ったら「売り」を記録します。単価と株数は<strong>約定したときの値</strong>をそのまま入れます。</li>
     <li>保有中に株式分割・併合があったら「分割・併合」を 1 行足します（1 株が 2 株になったなら 2）。足し忘れていそうなときは画面に注意が出ます。</li>

@@ -109,6 +109,16 @@ SPECIAL_ANALYSES = [
         "href": "/collection?tab=screen",  # 画面は収集ページのスクリーニングのタブ（collection.js が ?tab= を読む）
     },
     {
+        "name": "virtual_portfolio",
+        "label": "仮想運用",
+        "description": "毎月写した予測だけで、今の買い方どおりに売買したと仮定した成績を TOPIX と比べます（運用の成功指標・ADR-0085）",
+        "depends_on": [],
+        "heavy": False,
+        "category": "戦略を検証",
+        "ui_order": 600,
+        "params_schema": {},  # 入力は無い（開くと GET /api/portfolio/virtual を読むだけ）
+    },
+    {
         "name": "backtest",
         "label": "バックテスト",
         "description": "過去時点でのスコアリング（おすすめ／バリュエーション／ネットキャッシュ）の期待リターン（その後の株価変化）を検証します",

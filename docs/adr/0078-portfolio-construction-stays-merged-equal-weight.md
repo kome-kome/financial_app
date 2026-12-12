@@ -4,6 +4,8 @@
 
 **accepted（2026-11-19）**。#1227。事前登録 [`docs/prereg/portfolio-construction.md`](../prereg/portfolio-construction.md)
 §4 の機械的な判定（C＝今のまま）に従う。判定に従わずに覆すときは、新しい ADR で理由を添える（同 §4）。
+Consequences の「見直しの根拠は、売買の記録からの実際の成績」は、2026-12-12 に
+[ADR-0085](0085-success-is-measured-by-a-virtual-portfolio-not-actual-trades.md) が仮想運用の成績へ置き換えた（買い方は変えない）。
 
 ## Context
 
