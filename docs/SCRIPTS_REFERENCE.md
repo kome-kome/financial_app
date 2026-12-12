@@ -54,6 +54,7 @@
 | [`scripts/buy_lead_watch.py`](#scriptsbuy_lead_watchpy) | 検証（計測） |
 | [`scripts/measure_selection_optimism.py`](#scriptsmeasure_selection_optimismpy) | 検証（計測） |
 | [`scripts/measure_buy_lead_m2.py`](#scriptsmeasure_buy_lead_m2py) | 検証（計測） |
+| [`scripts/simple_baseline_gate.py`](#scriptssimple_baseline_gatepy) | 検証（計測） |
 | [`scripts/measure_live_oos.py`](#scriptsmeasure_live_oospy) | 検証（計測） |
 | [`scripts/measure_transformer.py`](#scriptsmeasure_transformerpy) | 検証（計測） |
 | [`scripts/measure_stale_macro_impact.py`](#scriptsmeasure_stale_macro_impactpy) | 検証（計測） |
@@ -342,6 +343,17 @@ M-4 の**基底構成**（M-1+M-2 vs M-1+M-2+M-6）の OOF 横並び実測（#39
 - 判定（`decide`）: 3 経路すべてで B の最大下落が C 以下、かつ B − C の TOPIX に対する年率の超過の 3 経路平均が 0 以上なら `B`、それ以外は `C`。本番は変えない
 
 種別: 検証（計測） ／ 依存先: scripts/oof_portfolio_replay.py（`run_portfolio`・`predictions_with_params`・`production_predictions`・`shifted_min_train`・S2）、scripts/measure_selection_optimism.py（`compare`・結果の JSON）、scripts/ensemble_base_bakeoff.py、scripts/run_daytime.py、scripts/prereg.py ／ テスト: tests/test_measure_buy_lead_m2.py
+
+## `scripts/simple_baseline_gate.py`
+
+**M-6・M-2 が「割安の指標の順位を足すだけ」の並べ方を上回るかを測る**（#1417・事前登録 `docs/prereg/simple-baseline.md`）: `python -m scripts.simple_baseline_gate --prereg docs/prereg/simple-baseline.md --prereg-sha <凍結値> [--source <selection_optimism.json>] [--smoke] [--allow-full-pull] [--refresh-cache] [--out <json>]`。日中枠 `measure:simple-baseline`（並走に敏感・単独で積む）。結果は `scripts/.cache/simple_baseline.json`。
+
+- **単純な基準線の定義の唯一の源は `baseline_scores`**（配当利回り・PBR の低さ・益利回りの期内の順位の平均）。ADR-0083 の関門・降格が言う「単純な基準線」もこれを指すので、別の式を書かない。3 指標の値は M-6 のレグが受け取った入力から読む（`capture_m6_args`）。列 `per` の中身は益利回りで、`FIN_EARNINGS_YIELD` が外れていれば向きが逆になるので止まる
+- 時間順に選んだ M-2 は `measure_buy_lead_m2` と同じ作り方（12/7 の記録が選んだ設定だけを回し直す）。照合は rank-IC の**期平均**で取る（許容 0.01）。期ごとの上位 10 社超過で取ると、夜間の更新で 1 期の社が入れ替わるだけで外れる（ADR-0082）
+- 判定（`decide`）: モデルごとに、rank-IC の差が EWC 検定（成分 3・ADR-0084）の片側 p < 0.10、かつ上位 10 社超過の差の平均が正なら「上積みを確認」。共通 15 期未満は判定しない。**どの結果でも本番の買い方は変えない**
+- 参考: 指標 1 つずつの並べ方、モデルとの順位相関と上位 10 社の重なり、3 経路の運用再現と売買代金の帯の内訳
+
+種別: 検証（計測） ／ 依存先: scripts/oof_portfolio_replay.py（`run_portfolio`・`replay`・`capture_m6_args`・`band_breakdown`）、scripts/measure_buy_lead_m2.py、scripts/measure_selection_optimism.py（`compare`・結果の JSON）、scripts/ensemble_base_bakeoff.py、model_stats.py、scripts/run_daytime.py、scripts/prereg.py ／ テスト: tests/test_simple_baseline_gate.py
 
 ## `scripts/measure_live_oos.py`
 

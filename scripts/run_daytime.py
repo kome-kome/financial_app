@@ -756,6 +756,23 @@ JOBS: dict[str, Job] = {
         measured_min=119.3,
         parallel_sensitive=True,   # 他の計測と同じ理由（読み込みの途中に夜間の書き込みが入ると入力が変わる）
     ),
+    # M-6・M-2 が、割安の 3 指標の順位を足すだけの並べ方（単純な基準線）を上回るかを測る（#1417・ADR-0083）。
+    "measure:simple-baseline": Job(
+        name="simple_baseline",
+        argv=("{python}", "-m", "scripts.simple_baseline_gate",
+              "--allow-full-pull", "--refresh-cache",
+              "--prereg", "docs/prereg/simple-baseline.md",
+              "--prereg-sha", "e90e1c174dc6315264bc673ea210f471d97bbf61717ff656453f18e6f8fcf5a4"),
+        why="配当利回り・PBR・益利回りの順位の平均だけで並べた単純な基準線と、M-6・時間順に選んだ M-2（12/7 の "
+            "measure:selection-optimism が選んだ設定を回し直す）を、同じ社・同じ期の rank-IC（EWC 検定・片側 0.10・"
+            "ADR-0084）と上位10社超過で比べる（#1417）。参考に 3 経路の運用再現も出す。本番の買い方は変えない。凍結値・"
+            "12/7 の記録が合わない・照合が通らなければ exit 2、経路や設定を回せなければ exit 3。"
+            "結果は scripts/.cache/simple_baseline.json。",
+        # 見積り: 中身は measure:buy-lead-m2（実測 119.3 分）から本番の設定の M-2 を 2 経路ぶん引いた形。
+        # **次の実走で差し替える。**
+        measured_min=120.0,
+        parallel_sensitive=True,   # 他の計測と同じ理由（読み込みの途中に夜間の書き込みが入ると入力が変わる）
+    ),
     # 本番予測の月次の写しを写した後の答えで採点する（#1157）。13 週の中間点検は 2027-01-25 以降、52 週は毎年 10 月下旬。
     "measure:live-oos": Job(
         name="live_oos",
