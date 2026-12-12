@@ -86,9 +86,12 @@
 
 ## Consequences
 
-- 道具がそろうまで挑戦は受け付けない。関門 1 の検定と単純な基準線は、この ADR に続く PR で用意する
-- 差の無いモデルが両方の関門を通る確率は、関門 1 が約 10%、関門 2 が約半分で、合わせて約 5% を見込む。続く PR の
-  シミュレーションで確かめ、大きく違えばこの ADR に追記して線を直す
+- 道具がそろうまで挑戦は受け付けない。関門 1 の検定は `model_stats.paired_ewc_significance`
+  （[ADR-0084](0084-overlapping-oof-differences-are-tested-with-ewc.md)・共通 15 期未満は判定しない）。単純な基準線は
+  [kome-kome/financial_app#1417](https://github.com/kome-kome/financial_app/issues/1417) で定義する
+- 差の無いモデルが両方の関門を通る確率は、関門 1 が約 10%、関門 2 が約半分で、合わせて約 5% を見込む。
+  **2026-12-12 のシミュレーションでは約 6.5%**（19 期・rank-IC だけで数えた場合。基準線と上位 10 社超過の条件も
+  加えると約 2%）で、見込みと大きく違わないので線は変えない（ADR-0084・`tests/test_model_stats.py::TestReentryGates`）
 - 復帰には最短でも約 1 年かかる。急いで戻したい場合の抜け道は作らない
 - `tests/test_docs_sync.py::TestModelReentryLedger` が、`hidden` のプラグインと比較ファミリーの全員が台帳にあること、
   再挑戦の条件が空でないこと、台帳の「現職」が `PRODUCTION_MODELS` と一致することを照合する

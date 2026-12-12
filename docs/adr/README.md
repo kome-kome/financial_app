@@ -92,6 +92,7 @@
 | [0081](0081-render-replica-is-replaced-nightly-from-local.md) | **Render 用の写しを、毎晩ローカル正本から丸ごと入れ替える** | #1329 | accepted（2026-11-29） |
 | [0082](0082-buy-side-stays-merged-after-unmeasurable-m2-check.md) | **買いは今のまま合算で持つ——M-2 単独への切り替えを測った計測は照合が通らず測定不能だったので、切り替えない** | #1380, #1404 | accepted（2026-12-09） |
 | [0083](0083-retired-models-return-through-a-ledger-and-two-gates.md) | **棄却・退役したモデルは、台帳に書いた条件を満たしたときだけ、2 つの関門を一段ずつ通って戻す** | #570, #572 | accepted（2026-12-12） |
+| [0084](0084-overlapping-oof-differences-are-tested-with-ewc.md) | **答えが重なる期別の差は、ブートストラップでなく EWC 検定で読む**——過去の判定は覆さず、次の事前登録から使う | #1157, #1416 | accepted（2026-12-12） |
 
 ## 運用
 
