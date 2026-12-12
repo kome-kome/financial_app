@@ -55,6 +55,7 @@
 | [`scripts/measure_selection_optimism.py`](#scriptsmeasure_selection_optimismpy) | 検証（計測） |
 | [`scripts/measure_buy_lead_m2.py`](#scriptsmeasure_buy_lead_m2py) | 検証（計測） |
 | [`scripts/simple_baseline_gate.py`](#scriptssimple_baseline_gatepy) | 検証（計測） |
+| [`scripts/sell_rule_gate.py`](#scriptssell_rule_gatepy) | 検証（計測） |
 | [`scripts/measure_live_oos.py`](#scriptsmeasure_live_oospy) | 検証（計測） |
 | [`scripts/measure_transformer.py`](#scriptsmeasure_transformerpy) | 検証（計測） |
 | [`scripts/measure_stale_macro_impact.py`](#scriptsmeasure_stale_macro_impactpy) | 検証（計測） |
@@ -307,6 +308,8 @@ M-4 の**基底構成**（M-1+M-2 vs M-1+M-2+M-6）の OOF 横並び実測（#39
 
 売りの並びの S2（#1238・参考）: **`--sell-source s2_quantile_low`** で、売りの並びを本番のキー S2（ADR-0076）にする（既定は M-6 の μ̂ のまま）。`capture_m6_args` が M-4 の M-6 のレグ（`MacroEnsemblePlugin._m6_cv`）の入力を捕まえ、`s2_predictions` が同じパネル・fold で計測道具の学習関数（`sell_mu_source_bakeoff.sell_candidate_fit_predict`）を回して `candidate_on_common` で共通域にそろえる（行が欠ける・実現リターンが食い違えば止まる）。経路をずらした回は `shifted_min_train` の内側で回す＝M-6 と同じ区切り。予測が全社同じ値の期は、その期だけ M-6 の μ̂ で並べる（`s2_sell_keys`・期の中で混ぜない・倒した期と学習の要約は JSON の `sell`）。S2 の 19 fold は 1 経路あたり約 17 分（#1158 の実測）
 
+売り方の指定（#1419・事前登録 `docs/prereg/sell-scale.md`）: `replay_combined` の `sell_scope` は売る社を選ぶ範囲で、`"leg"`（既定）は運用ごとに下位 k 社、`"union"` は画面と同じく保有全体（和集合）の下位 1/5（切り方は `plugins/sell_ranking.py::n_to_sell` を借りる）。`"union"` で売った社は、どの運用もその期に買い戻さない。`keep_top` を渡すと、売りに当たった社のうちモデルの上位 `keep_top` 社に入っている社を外し、次に低い社で埋めない。既定のままなら行は変わらない（`virtual_portfolio.py` のテストが既定の動きと照合している）。測るのは `scripts/sell_rule_gate.py`。
+
 種別: 検証（計測） ／ 依存先: scripts/sell_mu_source_bakeoff.py、scripts/ensemble_base_bakeoff.py、plugins/macro_snapshots.py（`month_end_indices`）、model_comparison.py（`_production_config`）、model_stats.py、plugins/macro_ensemble.py（`walk_forward_cv_monthly` を包む）、scripts/measure_index_event.py（`load_turnover`・帯ありのときだけ）、portfolio_ledger.py（`BENCHMARK_SERIES`）、database.py（`aggregate_weeks`）、scripts/prereg.py（`--portfolio` のときだけ） ／ テスト: tests/test_oof_portfolio_replay.py
 
 ## `scripts/measure_label_audit.py`
@@ -354,6 +357,18 @@ M-4 の**基底構成**（M-1+M-2 vs M-1+M-2+M-6）の OOF 横並び実測（#39
 - 参考: 指標 1 つずつの並べ方、モデルとの順位相関と上位 10 社の重なり、3 経路の運用再現と売買代金の帯の内訳
 
 種別: 検証（計測） ／ 依存先: scripts/oof_portfolio_replay.py（`run_portfolio`・`replay`・`capture_m6_args`・`band_breakdown`）、scripts/measure_buy_lead_m2.py、scripts/measure_selection_optimism.py（`compare`・結果の JSON）、scripts/ensemble_base_bakeoff.py、model_stats.py、scripts/run_daytime.py、scripts/prereg.py ／ テスト: tests/test_simple_baseline_gate.py
+
+## `scripts/sell_rule_gate.py`
+
+**「今も買い候補の社は売らない」を、今の売りの規則と比べる**（#1419・事前登録 `docs/prereg/sell-scale.md`）: `python -m scripts.sell_rule_gate --prereg docs/prereg/sell-scale.md --prereg-sha <凍結値> [--source <selection_optimism.json>] [--smoke] [--allow-full-pull] [--refresh-cache] [--out <json>]`。日中枠 `measure:sell-rule`（並走に敏感・単独で積む）。結果は `scripts/.cache/sell_rule_gate.json`。
+
+- 行は 6 つ（`RULES`）。U0＝画面と同じ「保有全体の S2 の下位 1/5」（基準）、U10・U20＝そこから、どちらかのモデルの上位 10・20 社に入っている社を外す（候補）。L0・L10・L20 は運用ごとに 2 社を売る形（ADR-0078 の計測・仮想運用と同じ）で参考。売り方は `oof_portfolio_replay.replay_combined` の `sell_scope`・`keep_top` で変え、再現の仕組みは書き直さない
+- **判定は時間順に選んだ M-2 で行う**。本番の設定の M-2 は採点と同じ期間の答えで選んでいるので、「M-2 が高く並べる社を売らない」案に有利に働く（参考の行 `reference_m2_star` に出す）
+- 食い違いの量（`conflict_stats`）: 買った当日に同じ規則で「売却」になる社の割合（判定に使う）と、売った社のうちその日も買い候補だった割合・次の入れ替えで売った割合（参考）
+- 照合: L0 が `run_portfolio` の合算の行と保有・リターンまで一致すること（`wiring_check`・同じ実行の中）と、rank-IC の期平均が 12/7 の記録と 0.01 以内であること（`simple_baseline_gate.reproduction_check`）。どちらかが外れれば判定しない（終了コード 2）
+- 判定（`decide`）: 食い違いが減り、対 TOPIX の年率の超過の低下（3 経路の平均）と最悪の下落の悪化がどちらも 2 ポイント以内なら採る候補。両方なら U10。**どの結果でも画面・仮想運用は変えない**
+
+種別: 検証（計測） ／ 依存先: scripts/oof_portfolio_replay.py（`replay_combined`・`sell_picks`・`top_names`・`run_portfolio`）、scripts/measure_buy_lead_m2.py、scripts/measure_selection_optimism.py（`compare`・結果の JSON）、scripts/simple_baseline_gate.py、plugins/sell_ranking.py（`n_to_sell`）、model_stats.py、scripts/run_daytime.py、scripts/prereg.py ／ テスト: tests/test_sell_rule_gate.py・tests/test_oof_portfolio_replay.py
 
 ## `scripts/measure_live_oos.py`
 
