@@ -16,6 +16,13 @@
     J. Amer. Statist. Assoc. 89(428), 1303-1313. DOI:10.1080/01621459.1994.10476870
   - Nadeau, C. & Bengio, Y. (2003) "Inference for the Generalization Error"
     Machine Learning 52, 239-281. DOI:10.1023/A:1024068626366
+  - Lazarus, E., Lewis, D.J., Stock, J.H. & Watson, M.W. (2018) "HAR Inference: Recommendations
+    for Practice" J. Bus. Econ. Statist. 36(4), 541-559. DOI:10.1080/07350015.2018.1506926
+
+**期が 20 前後しか無く、答えが隣の期と重なる系列では、定常ブートストラップは有意を出しすぎる**（ADR-0084）。
+3 か月おき・52 週の答え（隣の 3 期と重なる）・19 期だと、差が無いのに名目 5% で約 28% が「有意」になる。
+これからの事前登録は `paired_ewc_significance` を使う。既存の判定・画面の既定は変えていない
+（過去の p と比べられなくなるため）。
 
 決定性: すべての乱数は `random.Random(seed)`（既定 seed=0）で再現可能。
 テスト・本番・比較ビューで同じ入力 → 同じ p 値／CI（フレーク無し）。
@@ -158,6 +165,85 @@ def ci_level_label(alpha: float) -> str:
     CI は判定と同じ alpha で作るので、補正後は 95% ではない。表示側に「95%」を焼き付けない。
     """
     return f"{100 * (1 - alpha):.2f}".rstrip("0").rstrip(".") + "%"
+
+
+# ── 重なりのある少数の系列のための検定（EWC・ADR-0084）─────────────────────────
+#
+# 成分の数 = t 分布の自由度。多いほど検出力は上がるが、重なりの影響を拾って有意を出しすぎる。
+# 偽陽性（名目 5%・両側・差なし）の実測: 3 か月おき（隣の 3 期と重なる）は成分 3 で 15 期 7.7%・19 期 6.5%、
+# 月次（隣の 11 期と重なる）は成分 2 で 36 期 6.6%。`tests/test_model_stats.py::TestEwcSize` が見張る。
+EWC_COMPONENTS_QUARTERLY = 3
+EWC_COMPONENTS_MONTHLY = 2
+# これより短い系列は判定しない（8 期では成分 3 でも偽陽性が 15% 残る）。
+EWC_MIN_PERIODS = 15
+
+
+def ewc_mean_test(series: list[float], *, n_components: int = EWC_COMPONENTS_QUARTERLY,
+                  alpha: float = 0.05) -> dict | None:
+    """「平均=0」の EWC（equal-weighted cosine）検定。系列が隣の期と重なっていても名目に近い誤り率になる。
+
+    系列を低い周波数の余弦へ射影した `n_components` 個の係数の 2 乗平均を長期分散とし、
+    t = 平均 / √(長期分散 / n) を自由度 `n_components` の t 分布で読む（Lazarus ほか 2018）。
+    系列は**時間順・等間隔**で渡す。欠けた期は詰めて扱うので、欠けが多い系列には使わない。
+
+    返り値: {mean, se, t, df, ci_lo, ci_hi, p_value（両側）, p_greater（H1: 平均>0 の片側）, n}。
+    n が `n_components` 以下なら None（分散を見積もれない）。下限の `EWC_MIN_PERIODS` は
+    `paired_ewc_significance` が見る。
+    """
+    n = len(series)
+    if n_components < 1:
+        raise ValueError(f"n_components は 1 以上: {n_components!r}")
+    if n <= n_components:
+        return None
+    from scipy.stats import t as t_dist        # 呼んだときだけ読む（本モジュールの他は stdlib だけ）
+
+    mean = statistics.fmean(series)
+    coefs = [
+        math.sqrt(2.0 / n) * math.fsum(
+            (x - mean) * math.cos(math.pi * j * (i + 0.5) / n) for i, x in enumerate(series))
+        for j in range(1, n_components + 1)
+    ]
+    se = math.sqrt(math.fsum(c * c for c in coefs) / n_components / n)
+    if se == 0.0:                              # 無分散。全期 0 なら差なし、0 でない一定値なら差あり
+        t_stat = 0.0 if mean == 0.0 else math.copysign(math.inf, mean)
+    else:
+        t_stat = mean / se
+    half = float(t_dist.ppf(1 - alpha / 2, n_components)) * se
+    return {
+        "mean": round(mean, 6),
+        "se": round(se, 6),
+        "t": round(t_stat, 4),
+        "df": n_components,
+        "ci_lo": round(mean - half, 6),
+        "ci_hi": round(mean + half, 6),
+        "p_value": round(float(2 * t_dist.sf(abs(t_stat), n_components)), 4),
+        "p_greater": round(float(t_dist.sf(t_stat, n_components)), 4),
+        "n": n,
+    }
+
+
+def paired_ewc_significance(by_period_a: dict, by_period_b: dict, *, alpha: float = 0.05,
+                            n_components: int = EWC_COMPONENTS_QUARTERLY,
+                            min_periods: int = EWC_MIN_PERIODS) -> dict | None:
+    """2 モデルの期別の値を共通の期でそろえ、差 A−B の平均を EWC で検定する（ADR-0084）。
+
+    `paired_ic_significance` と同じ入力（{期: 値}）。共通の期が `min_periods` 未満なら None＝
+    **判定できない**（差なしではない）。`significant` は両側（p < alpha かつ CI が 0 を跨がない）、
+    `passes_greater` は片側（A が上・`p_greater` < alpha）で、ADR-0083 の関門 1 は後者を alpha=0.10 で読む。
+    複数の組を同時に検定するときは、補正後の alpha を渡す。
+    """
+    common = _common_periods(by_period_a, by_period_b)
+    if len(common) < max(min_periods, n_components + 1):
+        return None
+    stats = ewc_mean_test([by_period_a[p] - by_period_b[p] for p in common],
+                          n_components=n_components, alpha=alpha)
+    if stats is None:
+        return None
+    stats["n_common"] = len(common)
+    stats["alpha"] = alpha
+    stats["significant"] = _is_significant(stats, alpha)
+    stats["passes_greater"] = bool(stats["p_greater"] < alpha)
+    return stats
 
 
 def _common_periods(ic_by_period_a: dict, ic_by_period_b: dict) -> list:

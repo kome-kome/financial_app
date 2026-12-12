@@ -1300,7 +1300,7 @@ graph TB
 | `collection_jobs.py` | バックエンド | 収集ジョブなどのバックグラウンドジョブの実行時状態（進捗・ログ・キャンセル）を job 名キーで持つ registry と、その SSE 配信。[詳細](MODULE_REFERENCE.md#collection_jobspy) | fastapi |
 | `backtest.py` | バックエンド | バックテスト（スコア上位 N 社の実績リターン）。株価を使う列を開始日の株価で作り直し、開始日に買えた社へ絞る。[詳細](MODULE_REFERENCE.md#backtestpy) | database.py, plugins.recommend, plugins.net_cash_analysis |
 | `model_comparison.py` | バックエンド | M-1〜M-6 の OOF バックテストを横並びに集約する（`POST /api/backtest/model-comparison`）。進捗はモデル単位で出す。[詳細](MODULE_REFERENCE.md#model_comparisonpy) | plugins/, model_stats.py |
-| `model_stats.py` | バックエンド | モデル比較の統計後処理（rank-IC 差のブートストラップ検定・分位単調性の要約・多重比較の補正）。[詳細](MODULE_REFERENCE.md#model_statspy) | — |
+| `model_stats.py` | バックエンド | モデル比較の統計後処理（rank-IC 差のブートストラップ検定・重なる期のための EWC 検定・分位単調性の要約・多重比較の補正）。[詳細](MODULE_REFERENCE.md#model_statspy) | — |
 | `serializers.py` | バックエンド | 財務レコード（`FinancialMetric`）を bs/pl/cf/val/nc/nonfin/zscore のネスト dict へ整形する純粋関数 `record_to_dict`。画面（`static/js`）が読むキーは全て出すこと（`tests/test_serializers.py` が照合・#928） | — |
 | `database.py` | バックエンド | テーブル定義・upsert と、派生指標を都度算出する VIEW（`financial_metrics` ほか）の定義。表の一覧は §3。[詳細](MODULE_REFERENCE.md#databasepy) | PostgreSQL |
 | `schema_relations.py` | バックエンド | 表どうしの関係の正本（外部キーは ORM から導出、制約の無い論理参照と合成は `LOGICAL_RELATIONS`、多重度は制約から導出）。DB 画面の ER 図（`/api/db/relations`）と §3 の mermaid（`python -m schema_relations`）を作る。純関数で DB に接続しない | database.py |

@@ -98,7 +98,7 @@ M-1〜M-6 の `oof_backtest` を横並び集約（OOF-first・`POST /api/backtes
 
 ## `model_stats.py`
 
-モデル比較の統計後処理（#369）。定常ブートストラップ（Politis-Romano 1994）で per-fold rank-IC 差の有意性を検定（`significance_matrix`）、分位単調性を要約（`monotonicity_summary`）。**有意の規則は `_is_significant` の1つ**（p < α かつ同じ α の CI が 0 を跨がない）、**多重比較の補正は `paired_family_significance` が実際に検定した組数から出す**（比較画面・`candidate_bakeoff`・`ensemble_base_bakeoff` が共有・#741・ADR-0063）。`paired_ic_significance` を並べて既定 alpha のまま `significant` を読むと補正なしになる。stdlib のみ・追加学習/Egress ゼロ・seed 固定で決定的。`oof_backtest`（分位単調性）と `model_comparison`（有意差）が共用。**前向き監視の群逐次境界**（Lan-DeMets の O'Brien-Fleming 型 α 消費・`obf_spending` / `ld_obf_boundaries`・#1007）も持ち、事前登録文書の境界表はこの出力（`tests/test_prereg.py` が照合）
+モデル比較の統計後処理（#369）。定常ブートストラップ（Politis-Romano 1994）で per-fold rank-IC 差の有意性を検定（`significance_matrix`）、分位単調性を要約（`monotonicity_summary`）。**有意の規則は `_is_significant` の1つ**（p < α かつ同じ α の CI が 0 を跨がない）、**多重比較の補正は `paired_family_significance` が実際に検定した組数から出す**（比較画面・`candidate_bakeoff`・`ensemble_base_bakeoff` が共有・#741・ADR-0063）。`paired_ic_significance` を並べて既定 alpha のまま `significant` を読むと補正なしになる。**答えが隣の期と重なる系列の検定は `paired_ewc_significance`**（`ewc_mean_test`・[ADR-0084](adr/0084-overlapping-oof-differences-are-tested-with-ewc.md)）: 期が 20 前後しか無いとブートストラップは有意を出しすぎるので、新しい事前登録はこちらを使う。共通 15 期未満は `None`＝判定できない。既存の道具・画面の既定は替えていない。EWC の t 分布だけ scipy を呼んだときに読み、他は stdlib のみ・追加学習/Egress ゼロ・seed 固定で決定的。`oof_backtest`（分位単調性）と `model_comparison`（有意差）が共用。**前向き監視の群逐次境界**（Lan-DeMets の O'Brien-Fleming 型 α 消費・`obf_spending` / `ld_obf_boundaries`・#1007）も持ち、事前登録文書の境界表はこの出力（`tests/test_prereg.py` が照合）
 
 種別: バックエンド ／ 依存先: —
 
