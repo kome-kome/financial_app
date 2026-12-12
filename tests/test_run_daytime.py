@@ -293,7 +293,7 @@ class TestDepsSmokeIsOnByDefault:
     # M-2 / M-4 を回す Windows の仕事の代表（除外に入っていたら、その仕事は確認を失っている）。
     M2_USERS = ("tune:macro_gbdt", "gate:macro", "gate:risk-axis-m2", "measure:buy-lead-m2",
                 "measure:selection-optimism", "measure:oof-replay-portfolio", "oof:split-post-period",
-                "measure:stale-macro-impact-m2", "measure:simple-baseline")
+                "measure:stale-macro-impact-m2", "measure:simple-baseline", "measure:sell-rule")
 
     def test_exemptions_are_known_jobs_with_reasons(self):
         for key, why in rd.DEPS_SMOKE_EXEMPT.items():

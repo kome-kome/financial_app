@@ -773,6 +773,22 @@ JOBS: dict[str, Job] = {
         measured_min=120.0,
         parallel_sensitive=True,   # 他の計測と同じ理由（読み込みの途中に夜間の書き込みが入ると入力が変わる）
     ),
+    # 「今も買い候補の社は売らない」2 案を、今の売りの規則（保有全体の S2 の下位 1/5）と運用再現で比べる（#1419）。
+    "measure:sell-rule": Job(
+        name="sell_rule",
+        argv=("{python}", "-m", "scripts.sell_rule_gate",
+              "--allow-full-pull", "--refresh-cache",
+              "--prereg", "docs/prereg/sell-scale.md",
+              "--prereg-sha", "5052cbefdcb80eafb22ea0c1db40208f87b04d9e7fbab53ac965b3467a7c8d09"),
+        why="買いの上位 10 社ずつと売りの S2 の物差しの食い違い（買い候補の社に売却の札が付く）を、どちらかのモデルの上位 10・"
+            "20 社を売らない案で減らせるか、成績を落とさずに済むかを、時間順に選んだ M-2（12/7 の measure:selection-optimism "
+            "が選んだ設定を回し直す）の 3 経路の運用再現で測る（#1419）。画面も仮想運用も変えない。凍結値・12/7 の記録が"
+            "合わない・照合が通らなければ exit 2、経路や設定を回せなければ exit 3。結果は scripts/.cache/sell_rule_gate.json。",
+        # 見積り: 重い中身は measure:buy-lead-m2（実測 119.3 分）と同じ（M-4 3 経路・時間順の設定・本番の設定の M-2 3 経路）。
+        # **次の実走で差し替える。**
+        measured_min=120.0,
+        parallel_sensitive=True,   # 他の計測と同じ理由（読み込みの途中に夜間の書き込みが入ると入力が変わる）
+    ),
     # 本番予測の月次の写しを写した後の答えで採点する（#1157）。13 週の中間点検は 2027-01-25 以降、52 週は毎年 10 月下旬。
     "measure:live-oos": Job(
         name="live_oos",

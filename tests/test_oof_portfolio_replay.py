@@ -845,6 +845,65 @@ class TestReplayCombined:
             assert {k: c[k] for k in s} == s
 
 
+class TestSellScope:
+    """売り方の指定（#1419）。K=3 の 2 つの運用（L1・L2）で、保有 5 社（下位 1/5＝1 社）になる手計算の検体。
+
+    P1: L1 は {A, B, C}、L2 は {C, D, E}。和集合 {A, B, C, D, E}
+    P2: 売りのキーは E が最下位、次が A。L1 の並びは A>F>B>C>D>E>G、L2 の並びは E>A>G>C>D>B>F
+    """
+    ECS = "ABCDEFG"
+    BUYS = {
+        "L1": {**{(P1, ec): s for ec, s in zip("ABCDEFG", [7, 6, 5, 4, 3, 2, 1])},
+               **{(P2, ec): s for ec, s in zip("AFBCDEG", [7, 6, 5, 4, 3, 2, 1])}},
+        "L2": {**{(P1, ec): s for ec, s in zip("CDEABFG", [7, 6, 5, 4, 3, 2, 1])},
+               **{(P2, ec): s for ec, s in zip("EAGCDBF", [7, 6, 5, 4, 3, 2, 1])}},
+    }
+    SELL = {**{(P1, ec): 0.0 for ec in "ABCDEFG"},
+            **{(P2, ec): s for ec, s in zip("EABCDFG", [1, 2, 3, 4, 5, 6, 7])}}
+
+    def _second(self, **kw):
+        return op.replay_combined([P1, P2, P3], self.BUYS, self.SELL, _table_ret({}), 3, 1, 100.0, **kw)[1]
+
+    def test_default_is_one_company_per_leg(self):
+        iv = self._second()
+        assert iv == self._second(sell_scope="leg", keep_top=None)
+        # L1 は A を売って F を、L2 は E を売って A を買う → A は残り、E だけが出る
+        assert (iv["sold"], iv["bought"], iv["holdings"]) == (["E"], ["F"], ["A", "B", "C", "D", "F"])
+
+    def test_union_sells_a_fifth_of_all_holdings_and_no_leg_buys_it_back(self):
+        iv = self._second(sell_scope="union")
+        # 5 社の下位 1 社＝E。L2 の並びの 1 位は E だが、その日に売った社は買い戻さず、次の A を買う（L1 も持つ社）
+        assert (iv["sold"], iv["bought"], iv["holdings"]) == (["E"], [], ["A", "B", "C", "D"])
+        assert iv["cost"] == pytest.approx(0.01 * 1 / 4)
+
+    def test_union_guard_looks_at_either_model(self):
+        # E は L2 の 1 位なので売らない。次に低い A で埋めることもしない → 売買なし
+        iv = self._second(sell_scope="union", keep_top=1)
+        assert (iv["sold"], iv["bought"], iv["cost"]) == ([], [], 0.0)
+        assert iv["holdings"] == ["A", "B", "C", "D", "E"]
+
+    def test_leg_guard_looks_at_its_own_model(self):
+        # L1 の A（1 位）も L2 の E（1 位）も残る
+        assert self._second(keep_top=1)["sold"] == []
+        # E が L1 の上位にいても、L2 の上位にいなければ L2 は E を売る（和集合の形と違い、ほかの運用の並びは見ない）
+        keeps, tops = {"L1": list("ABC"), "L2": list("CDE")}, {"L1": {"E"}, "L2": {"A"}}
+        assert op.sell_picks(P2, keeps, self.SELL, 1, "leg", tops) == {"L1": {"A"}, "L2": {"E"}}
+        assert op.sell_picks(P2, keeps, self.SELL, 1, "union", tops) == {"L1": set(), "L2": set()}
+
+    def test_fewer_than_five_holdings_sell_nothing(self):
+        picks = op.sell_picks(P2, {"x": list("ABCD")}, self.SELL, 1, "union", {"x": set()})
+        assert picks == {"x": set()}
+
+    def test_unknown_scope_is_an_error(self):
+        with pytest.raises(ValueError):
+            op.sell_picks(P2, {"x": ["A"]}, self.SELL, 1, "all", {"x": set()})
+
+    def test_top_names_break_ties_by_the_hash(self):
+        flat = {(P1, ec): 1.0 for ec in self.ECS}
+        assert op.top_names(P1, flat, set(self.ECS), 3) == set(sorted(self.ECS, key=lambda ec: op.tie_order(P1, ec))[:3])
+        assert op.top_names(P1, flat, set(self.ECS), None) == set()
+
+
 class TestIndustryCap:
     """業種の上限 2 社。A・B・C は業種 X、D は Y、E は業種が空。"""
     IND = {"A": "X", "B": "X", "C": "X", "D": "Y", "E": None}

@@ -82,6 +82,9 @@
   和集合の出入りで数え、分母はその期の和集合の保有数。業種の上限は買うときだけ当てる（M-6 の運用が先に買う）
 - 売りの並びは本番と同じ S2 に固定する（`--sell-source s2_quantile_low` でなければ終了コード 2・#1238）。日中枠のジョブは
   `measure:oof-replay-portfolio`（3 経路・積むのは親 #1227）
+- 売り方の指定（#1419・事前登録 docs/prereg/sell-scale.md）: `replay_combined` の `sell_scope="union"` は画面と同じく保有
+  全体（和集合）の下位 1/5 を売る。`keep_top` を渡すと、売りに当たった社のうち、今もモデルの上位 `keep_top` 社に入って
+  いる社は売らない。どちらも既定では無効＝これまでの行は変わらない。測るのは `scripts/sell_rule_gate.py`
 
 ## 同点の数え上げ（#1259・参考）
 
@@ -127,6 +130,7 @@ from plugins import get_plugin, macro_ensemble  # noqa: E402
 from plugins.macro_snapshots import _month_end_bound, month_end_indices, oof_backtest  # noqa: E402
 from plugins.model_candidates import make_diag, summarize_diag  # noqa: E402
 from plugins.utils import coerce_params, walk_forward_cv_monthly  # noqa: E402
+from plugins.sell_ranking import n_to_sell  # noqa: E402
 from portfolio_ledger import BENCHMARK_SERIES  # noqa: E402
 from scripts import prereg  # noqa: E402
 from scripts._cache import set_refresh  # noqa: E402
@@ -406,6 +410,39 @@ def replay(periods: list[str], buy: dict, sell: dict,
     return intervals
 
 
+# 売る社を選ぶ範囲（#1419）。既定の "leg" は各運用の保有から k 社ずつ（ADR-0078 の計測・仮想運用と同じ）、"union" は画面
+# （`plugins/sell_ranking.py`）と同じく保有全体の下位 1/5
+SELL_SCOPE_LEG, SELL_SCOPE_UNION = "leg", "union"
+
+
+def top_names(ym: str, buy: dict, domain: set, k: int | None) -> set:
+    """その期の買いの並びの上位 k 社（k が None なら空）。同点は `tie_order` の順。"""
+    if k is None:
+        return set()
+    return set(sorted(domain, key=lambda ec: (-buy[(ym, ec)], tie_order(ym, ec)))[:k])
+
+
+def sell_picks(ym: str, keeps: dict[str, list], sell: dict, sell_k: int, scope: str, tops: dict[str, set]) -> dict[str, set]:
+    """運用ごとの「この期に売る社」（#1419）。
+
+    - `leg`: 各運用の保有の中で売りのキーが低い `sell_k` 社
+    - `union`: 保有全体（和集合）の下位 1/5（`sell_ranking.n_to_sell`＝画面と同じ切り方）。売った社はどの運用も持たず、
+      どの運用もその期に買い戻さない（画面のとおりに売った人が、同じ日に同じ社を買わない）
+    `tops` は「今もモデルの上位にいるので売らない社」（`top_names`）。`leg` では自分の運用の、`union` ではどちらかの運用の
+    上位にいる社を、売りに当たった社から外す。外した分を次に低い社で埋めることはしない（売る数が減る）。
+    """
+    def lowest(pool, n: int) -> set:
+        return set(sorted(pool, key=lambda ec: (sell[(ym, ec)], tie_order(ym, ec)))[:n])
+
+    if scope == SELL_SCOPE_UNION:
+        pool = set().union(*keeps.values())
+        hit = lowest(pool, n_to_sell(len(pool))) - set().union(*tops.values())
+        return {leg: set(hit) for leg in keeps}
+    if scope != SELL_SCOPE_LEG:
+        raise ValueError(f"未知の売る範囲: {scope}（{SELL_SCOPE_LEG} / {SELL_SCOPE_UNION}）")
+    return {leg: lowest(keep, min(sell_k, len(keep))) - tops[leg] for leg, keep in keeps.items()}
+
+
 def _industry_counts(holdings, industry_of: dict) -> dict:
     """保有の業種ごとの社数。業種が空の社は数えない（上限の対象にしない・事前登録 §2.2）。"""
     counts: dict[str, int] = {}
@@ -420,7 +457,8 @@ def replay_combined(periods: list[str], buys: dict[str, dict], sell: dict,
                     ret: Callable[[str, str, str], tuple[float | None, bool]],
                     top_k: int, sell_k: int, cost_bps: float,
                     industry_of: dict | None = None, industry_cap: int | None = None,
-                    index_ret: Callable[[str, str], tuple[float | None, bool]] | None = None) -> list[dict]:
+                    index_ret: Callable[[str, str], tuple[float | None, bool]] | None = None,
+                    sell_scope: str = SELL_SCOPE_LEG, keep_top: int | None = None) -> list[dict]:
     """複数の運用（`buys` = {運用の名前: 買いのスコア}）を別々に進め、保有をその和集合にした入れ替え（#1223）。
 
     各運用の手続きは `replay` と同じ（K 社を持ち、2 回目以降は自分の保有の売りのキーの下位 k 社を売り、自分の並びの
@@ -433,6 +471,8 @@ def replay_combined(periods: list[str], buys: dict[str, dict], sell: dict,
       この期に先の運用が買った社）でその社の業種が上限に達していれば、その社を飛ばして次の順位へ進む。すでに和集合に
       ある社は業種の数を増やさないので買える。業種が空の社は数えない。上限のために持っている社を売らない
     - 買う順は `buys` の順（`COMBINED_LEGS` は M-6 が先）
+    - `sell_scope`・`keep_top`（#1419）: 売る社の選び方（`sell_picks`）。既定は各運用の下位 `sell_k` 社で、上位にいる社も
+      売る＝これまでと同じ
 
     行には `replay` と同じ列に加えて、`size`（和集合の保有数）・`n_overlap`（2 つ以上の運用が持つ社数）・
     `max_industry`（業種ごとの保有数の最大）・`n_cap_skipped`（上限で飛ばした社の数）を足す。
@@ -450,13 +490,10 @@ def replay_combined(periods: list[str], buys: dict[str, dict], sell: dict,
     union_prev: set = set()
     intervals: list[dict] = []
     for i, ym in enumerate(periods[:-1]):
-        kept: dict[str, set] = {}
-        sold_by: dict[str, set] = {}
-        for leg in legs:
-            dom = domain[leg].get(ym, set())
-            keep = [ec for ec in holdings[leg] if ec in dom]
-            sold = sorted(keep, key=lambda ec: (sell[(ym, ec)], tie_order(ym, ec)))[:min(sell_k, len(keep))] if i else []
-            kept[leg], sold_by[leg] = set(keep) - set(sold), set(sold)
+        keeps = {leg: [ec for ec in holdings[leg] if ec in domain[leg].get(ym, set())] for leg in legs}
+        tops = {leg: top_names(ym, buys[leg], domain[leg].get(ym, set()), keep_top) for leg in legs}
+        sold_by = sell_picks(ym, keeps, sell, sell_k, sell_scope, tops) if i else {leg: set() for leg in legs}
+        kept = {leg: set(keeps[leg]) - sold_by[leg] for leg in legs}
         union_now: set = set().union(*kept.values())
         skipped = 0
         for leg in legs:
