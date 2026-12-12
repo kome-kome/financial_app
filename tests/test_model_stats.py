@@ -409,3 +409,111 @@ class TestOBFBoundaries:
     def test_rejects_bad_arguments(self, n_looks, alpha, grid):
         with pytest.raises(ValueError):
             ms.ld_obf_boundaries(n_looks, alpha, grid=grid)
+
+
+# ── EWC 検定（ADR-0084）──────────────────────────────────────────────────────
+
+def _overlapping(n: int, overlap: int, reps: int, seed: int):
+    """答えが隣の `overlap − 1` 期と重なる、平均 0 の系列を `reps` 本（1 期の標準偏差は 1）。"""
+    import numpy as np
+    e = np.random.default_rng(seed).standard_normal((reps, n + overlap - 1))
+    return sum(e[:, k:n + k] for k in range(overlap)) / overlap ** 0.5
+
+
+class TestEwcMeanTest:
+    SERIES = [0.3, -0.1, 0.4, 0.2, 0.5, 0.1, -0.2, 0.6, 0.3, 0.2, 0.1, 0.4, -0.1, 0.3, 0.2, 0.5]
+
+    def test_matches_an_independent_matrix_computation(self):
+        """同じ量を numpy の行列で別に計算した値と一致する。"""
+        import numpy as np
+        from scipy import stats
+        x = np.array(self.SERIES)
+        n, b = len(x), 3
+        basis = np.sqrt(2) * np.cos(np.pi * np.outer(np.arange(1, b + 1), np.arange(n) + 0.5) / n)
+        lrv = float(((basis @ x / np.sqrt(n)) ** 2).mean())   # 余弦は定数と直交するので平均を引かなくても同じ
+        t = x.mean() / np.sqrt(lrv / n)
+        out = ms.ewc_mean_test(self.SERIES, n_components=b)
+        assert out["t"] == pytest.approx(t, abs=1e-3) and out["df"] == b and out["n"] == n
+        assert out["p_value"] == pytest.approx(2 * stats.t.sf(abs(t), b), abs=1e-4)
+
+    def test_sign_flip_mirrors_the_result(self):
+        a, b = ms.ewc_mean_test(self.SERIES), ms.ewc_mean_test([-x for x in self.SERIES])
+        assert a["p_value"] == b["p_value"] and a["t"] == -b["t"]
+        assert a["p_greater"] + b["p_greater"] == pytest.approx(1.0, abs=2e-4)
+        assert (a["ci_lo"], a["ci_hi"]) == (-b["ci_hi"], -b["ci_lo"])
+
+    def test_ci_and_p_agree(self):
+        for alpha in (0.05, 0.2, 0.5):
+            out = ms.ewc_mean_test(self.SERIES, alpha=alpha)
+            assert (out["p_value"] < alpha) == (out["ci_lo"] > 0 or out["ci_hi"] < 0)
+
+    def test_constant_series(self):
+        zero, const = ms.ewc_mean_test([0.0] * 20), ms.ewc_mean_test([0.1] * 20)
+        assert zero["p_value"] == 1.0 and const["p_value"] < 0.001 and const["p_greater"] < 0.001
+
+    def test_too_short_or_bad_arguments(self):
+        assert ms.ewc_mean_test([0.1, 0.2, 0.3], n_components=3) is None
+        with pytest.raises(ValueError):
+            ms.ewc_mean_test(self.SERIES, n_components=0)
+
+
+class TestPairedEwcSignificance:
+    def test_uses_only_common_periods_in_time_order(self):
+        a = {f"2020-{i:02d}": 0.1 * i for i in range(1, 13)} | {f"2021-{i:02d}": 0.05 * i for i in range(1, 13)}
+        b = {p: 0.02 for p in list(a)[3:]} | {"1999-01": 9.9}
+        out = ms.paired_ewc_significance(a, b)
+        want = ms.ewc_mean_test([a[p] - 0.02 for p in sorted(set(a) & set(b))])
+        assert out["n_common"] == 21 and {k: out[k] for k in want} == want
+        shuffled = dict(sorted(a.items(), key=lambda kv: kv[1]))
+        assert ms.paired_ewc_significance(shuffled, b) == out
+
+    def test_fewer_than_the_minimum_is_not_judged(self):
+        """15 期未満は「差なし」ではなく「判定できない」（None）。"""
+        a = {f"p{i:02d}": 0.5 for i in range(ms.EWC_MIN_PERIODS - 1)}
+        b = dict.fromkeys(a, 0.0)
+        assert ms.paired_ewc_significance(a, b) is None
+        a["p99"], b["p99"] = 0.5, 0.0
+        assert ms.paired_ewc_significance(a, b)["significant"] is True
+
+    def test_one_sided_pass_only_when_a_is_better(self):
+        a = {f"p{i:02d}": 0.3 + 0.1 * (-1) ** i for i in range(19)}
+        b = dict.fromkeys(a, 0.0)
+        assert ms.paired_ewc_significance(a, b, alpha=0.10)["passes_greater"] is True
+        assert ms.paired_ewc_significance(b, a, alpha=0.10)["passes_greater"] is False
+
+
+class TestEwcSize:
+    """差が無いときに有意と出る割合（偽陽性）が、名目 5% から大きく離れないこと（ADR-0084）。"""
+
+    @staticmethod
+    def _rate(n, overlap, n_components, reps=4000, seed=1):
+        rows = _overlapping(n, overlap, reps, seed)
+        return sum(ms.ewc_mean_test(r.tolist(), n_components=n_components)["p_value"] < 0.05 for r in rows) / reps
+
+    def test_quarterly_periods_with_yearly_answers(self):
+        assert self._rate(19, 4, ms.EWC_COMPONENTS_QUARTERLY) <= 0.09
+        assert self._rate(ms.EWC_MIN_PERIODS, 4, ms.EWC_COMPONENTS_QUARTERLY) <= 0.10
+
+    def test_monthly_snapshots_with_yearly_answers(self):
+        assert self._rate(36, 12, ms.EWC_COMPONENTS_MONTHLY) <= 0.09
+
+    def test_independent_periods_stay_at_the_nominal_rate(self):
+        assert 0.04 <= self._rate(19, 1, ms.EWC_COMPONENTS_QUARTERLY) <= 0.06
+
+    def test_the_bootstrap_it_replaces_is_far_off(self):
+        """比べる相手の今の検定は、同じ系列で 2 割を超えて有意を出す（替えた理由が消えていないこと）。"""
+        rows = _overlapping(19, 4, 200, 2)
+        hits = sum(ms.bootstrap_mean_ci(r.tolist(), n_boot=400)["p_value"] < 0.05 for r in rows)
+        assert hits / 200 > 0.20
+
+
+class TestReentryGates:
+    """差の無いモデルが、再登場の 2 つの関門（ADR-0083）を続けて通る確率。"""
+
+    def test_a_model_with_no_edge_rarely_passes_both(self):
+        n, reps = 19, 4000
+        rows = _overlapping(n + 4, 4, reps, 3)         # 後ろの 4 期＝見習いの 12 か月に答えが出る新しい期
+        gate1 = [ms.ewc_mean_test(r[:n].tolist())["p_greater"] < 0.10 for r in rows]
+        both = [g and r[n:].mean() > 0 for g, r in zip(gate1, rows)]
+        assert 0.08 <= sum(gate1) / reps <= 0.15
+        assert sum(both) / reps <= 0.09

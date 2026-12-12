@@ -308,9 +308,13 @@ class TestDecide:
         assert set(main["pair"]["top_k_excess_by_snapshot"][X.M6]) == {SD1, SD2}
         assert rep["prereg_decision"]["n_common"] == 0 and rep["prereg_decision"]["not_judged"] == [SD1, SD2]
 
-    def test_uses_the_overlap_block_length(self):
+    def test_uses_the_ewc_test_with_two_components(self):
+        """月次の写しは隣の 11 か月と答えが重なるので、成分 2 の EWC で読む（ADR-0084）。"""
         d = X.decide(_series(0.10, 36, 1), _series(0.0, 36, 2))
-        assert d["avg_block"] == 12 and d["alpha"] == 0.05 and d["n_judge"] == 36
+        assert d["test"] == "ewc" and d["ewc_components"] == 2 and d["alpha"] == 0.05 and d["n_judge"] == 36
+        assert d["sig"]["df"] == 2 and d["sig"]["n"] == 36
+        body, _ = prereg.split_document(prereg.read_document(X.PREREG))
+        assert f"成分 {X.EWC_COMPONENTS}" in body
 
 
 # ── 入口（検証 3・DB へ書かない）─────────────────────────────────────────────────
