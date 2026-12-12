@@ -9,6 +9,9 @@
 [ADR-0007](0007-hyperparameter-tuning-shared-engine.md) の目的関数（rank-IC の最大）を確かめ直す段の中だけ 2 段へ改める。
 [ADR-0054](0054-searches-fold-before-the-budget-instead-of-losing-everything.md) の「日をまたいで続きから再開しない」は変えない。
 
+**2026-12-12 追記**: Context 1 が運用の事実として書いた「M-2 からも買う」は、ADR-0052 で降ろしたモデルの復帰に当たるが、
+復帰の手続きは踏んでいない。[ADR-0083](0083-retired-models-return-through-a-ledger-and-two-gates.md) 決定 7 が「現職（経過措置）」として記録した。
+
 ## Context
 
 ### 1. 運用
