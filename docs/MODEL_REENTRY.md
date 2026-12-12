@@ -24,6 +24,10 @@
 売り専用の予測 S2（`sell_quantile_scores`）は M-6 と同じ学習の中で作る売りの鍵で、モデルの席には数えない。
 入れ替えるときは ADR-0076 の手続きに従う。
 
+**現職の点検**: 毎月写した予測を使い、年 1 回、現職の 1 本ずつを単純な基準線と比べる（最初は 2028 年 12 月・規則は
+[`prereg/incumbent-check.md`](prereg/incumbent-check.md)・[ADR-0086](adr/0086-incumbents-are-checked-yearly-against-the-simple-baseline.md)）。
+2 年続けて下回ったら、比較用へ戻すかを決める Issue を立てる。M-2 の「経過措置」の注記は、最初に上回った年に外す。
+
 ## 探索枠で落ちた候補
 
 プラグインになっていない候補（`plugins/model_candidates.py`）。状態はすべて退役と同じ扱いで、戻すときは

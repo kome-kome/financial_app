@@ -28,8 +28,8 @@
   fold の月（3 か月おき）だけ。2023 年以前に廃止した社はパネルに居ない（#1188）ので、その月は足す行が無い
 
 日中キュー `measure:delisting-redesign`（並走に敏感）で単独に回す。結果は `scripts/.cache/delisting_redesign.json`。
-結果の `series`（答えのある行だけの、M-6 と M-2 の期ごとの rank-IC と上位10社超過）は、買いの主役の点検
-（`scripts.buy_lead_watch`・#1225・`docs/prereg/buy-lead-watch.md`）が読む。既に計算している値を出すだけ。
+結果の `series`（答えのある行だけの、M-6 と M-2 の期ごとの rank-IC と上位10社超過）は、期ごとの記録。#1225 の見張り
+（`docs/prereg/buy-lead-watch.md`）が読んでいたが、ADR-0086 で止めた。既に計算している値を出すだけ。
 
 終了コード: 0 = 完了 / 2 = 事前登録の不一致 / 3 = 入力がそろわない・照合が合わない。
 
@@ -216,7 +216,7 @@ def neutralize_extras(raw_by_ym: dict, extra: dict, ids_by_ym: dict, logcap_lab:
 def period_series(o: dict) -> dict:
     """採点の結果から、期ごとの rank-IC と上位10社超過を `{ym: 値}` で取り出す（#1225）。
 
-    買いの主役の点検（`scripts.buy_lead_watch`・`docs/prereg/buy-lead-watch.md`）が読む。既に計算している値を
+    期ごとの記録として出す（読んでいた見張り `docs/prereg/buy-lead-watch.md` は ADR-0086 で止めた）。既に計算している値を
     出すだけで、新しい計測は足さない。形は `measure_selection_optimism` の `series` と同じ。
     """
     return {"rank_ic": dict(o.get("rank_ic_by_period") or {}),
