@@ -446,6 +446,26 @@ M-6 の規模の中立化に使う時価総額は両側とも今のまま（差�
 （`value_asof_decision`・EWC・ADR-0084）で読み**、下の検定の表と verdict の行（定常ブートストラップ）は他のモードと
 同じ形の参考。日中キューの名前は `gate:value-asof`（**積むのは人**。#1420 の古い行の書き戻しが済んでから）。
 
+## M-6 のマクロ列を、答えの月平均を引くことで置き換えるモード（`--macro-demean`・#1421）
+
+M-6 は交差項の無い線形なので、同じ月の全社でほぼ同じ値を取るマクロ列は社の順位を直接は動かさない。それでも外すと
+rank-IC が落ちた（2026-10-06・`gate:macro-m6`・ADR-0050）。マクロ列が月ごとの相場の上げ下げを吸収して、財務の係数の
+推定を楽にしているだけなら、目的変数から月平均を引けば（列 0）同じ効果が得られるはず。3 条件を比べる:
+
+    python -m scripts.momentum_gate --macro-demean --prereg docs/prereg/macro-demean.md --prereg-sha <凍結値>
+
+`macro_raw`（財務＋マクロ・素の目的変数＝本番・分母）／`fin_raw`（財務だけ・素の目的変数＝成績が落ちると分かっている
+対照）／`fin_demean`（財務だけ・月平均を引いた目的変数＝候補）。`--macro`・`--demean-target`（M-1 の軸）の組み合わせでは
+測れないので別のモードにした。測るのは M-6 だけ（M-2 は木なのでマクロ列が順位に効く）。**CV の前に止まる条件**: 本番の M-6 が
+マクロを使っていない／列が想定と違う（`macro_demean_reach_problems`）／月平均が 0 になっていない（`demean_reach_problems`）。
+rank-IC・売り側spread・上位10社超過は月内で完結するので、月平均を引いても定義は変わらない。**採否は事前登録の規則
+（`macro_demean_decision`・EWC・ADR-0084）で読み**、下の検定の表と verdict の行は他のモードと同じ形の参考。
+**予測が全社で同じ期**（財務の係数がすべて 0 になった fold）は順位が付かず、下の表では対の比較から黙って外れる。判定では
+その条件のその期の値を 0（でたらめに並べたときの平均）として数える（`flat_prediction_periods`）——外すと、順位を
+付けられなかった側の失敗が消えて有利に見える（ADR-0045 と同じ形）。
+財務の列からは月平均を引かない。引かない影響の大きさは、列の分散のうち月平均の動きが占める割合
+（`between_month_share`）を出して読む。日中キューの名前は `gate:macro-demean`（**積むのは #1420 の採否が決まってから**）。
+
 ## 規模で中立化した順位を比べるモード（`--size-neutral`・#970）
 
 M-2 / M-6 は毎期、小型株を実際より高く・大型株を低く置く（#957）。予測そのまま（`raw`・分母）と、
@@ -533,6 +553,8 @@ from collections import defaultdict
 from pathlib import Path
 from typing import NamedTuple
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from database import (  # noqa: E402
@@ -588,7 +610,7 @@ from plugins.model_candidates import (  # noqa: E402
     _EN_INNER_SCORE_RANK_IC,
     _purge_gap_months,
 )
-from plugins.utils import coerce_params  # noqa: E402
+from plugins.utils import coerce_params, winsorize  # noqa: E402
 from scripts._cache import cached, set_refresh  # noqa: E402
 from scripts.candidate_bakeoff import (  # noqa: E402
     _load_financials,
@@ -828,6 +850,23 @@ VALUE_ASOF_PREREG = "docs/prereg/value-asof.md"
 VALUE_ASOF_MIN_IC_DIFF = -0.01
 VALUE_ASOF_ALPHA = 0.05
 
+# M-6 のマクロ列を、目的変数の月平均を引くことで置き換えられるかのモード（`--macro-demean`・#1421）。
+# {条件名: (use_macro, demean_target)}。**基準は本番の構成**（財務＋マクロ・素の目的変数）。**条件は事前登録
+# （`docs/prereg/macro-demean.md`）したこの3つに固定する**。名前は `--macro` の `nomacro` / `macro`・`--demean-target` の
+# `raw` / `demean` と別にする（分母を名前で引く `base_of` が取り違えない）。M-1・M-2 は測らない（M-1 の本番はマクロ無し、
+# M-2 は木なのでマクロ列が順位に直接効く）。
+MACRO_DEMEAN_CONDS: dict[str, tuple[bool, bool]] = {"macro_raw": (True, False),
+                                                    "fin_raw": (False, False),
+                                                    "fin_demean": (False, True)}
+MACRO_DEMEAN_BASE_COND = "macro_raw"
+MACRO_DEMEAN_CONTROL_COND = "fin_raw"        # マクロを外すだけの対照（成績が落ちることを先に確かめる）
+MACRO_DEMEAN_CANDIDATE_COND = "fin_demean"
+MACRO_DEMEAN_MODELS = ["elasticnet"]
+MACRO_DEMEAN_PREREG = "docs/prereg/macro-demean.md"
+# 判定の規則の数（事前登録 §4 の写し）。対照が落ちたと見なす幅と、候補に許す低下の幅は同じ値。
+MACRO_DEMEAN_MIN_IC_DIFF = -0.01
+MACRO_DEMEAN_ALPHA = 0.05
+
 # M-2 の early stopping の検証集合の取り方を比べるモード（`--valid-split`・#976）。**基準は本番の構成**（M-2 本体の
 # `macro_gbdt._VALID_SPLIT`・`rows`）で、書き写さずにそこから取る。条件名は {名前: 取り方}。取り方は関数の選択肢
 # そのもので、名前には接頭辞 `valid_` を付ける——分母を名前で引く `base_of` が他のモードの条件名と取り違えない
@@ -974,10 +1013,11 @@ def build_conditions(windows: list[int] | None = None,
                     earnings_yield: bool = False,
                     inner_cv_score: bool = False,
                     fin_drop: bool = False,
-                    value_asof: bool = False) -> dict[str, Cond]:
+                    value_asof: bool = False,
+                    macro_demean: bool = False) -> dict[str, Cond]:
     """条件集合 {名前: Cond} を作る。
 
-    20のモードがある。**同時に使えるのは1つだけ**（下記）:
+    21のモードがある。**同時に使えるのは1つだけ**（下記）:
 
       既定           … ADR-0045 の昇格ゲートと完全に同じ2条件（`off` / `on`・マクロは ON のまま）
       `windows`      … モメンタム無し ＋ 各窓（#592・ADR-0050）
@@ -999,6 +1039,7 @@ def build_conditions(windows: list[int] | None = None,
       `inner_cv_score` … M-6 の α・l1_ratio を内側 CV の二乗誤差で選ぶ ＋ rank-IC で選ぶ（#1116）。**パネルは2条件で同一**・M-6 だけ
       `fin_drop`     … 財務特徴量 25 列 ＋ 減価償却を外す ＋ 営業利益系と減価償却を外す（#1145）。他の軸は本番構成に固定
       `value_asof`   … 割安の 4 列を決算期末の株価で計算した値 ＋ 各月末の株価で作り直した値（#1420）。**行は2条件で同一**
+      `macro_demean` … 財務＋マクロ ＋ 財務だけ ＋ 財務だけで目的変数から月平均を引く（#1421）。M-6 だけ・本番がマクロ有りのときだけ
 
     `inner_cv_purge` / `inner_cv_score` / `valid_split` / `subsample` の `Cond` は2条件で違うが、違うのは CV へ渡す opts だけで、
     パネルの鍵からは外す（`panel_cond`）。`models` を渡したときはその軸を持つモデルだけであることを確かめる。
@@ -1037,7 +1078,7 @@ def build_conditions(windows: list[int] | None = None,
              ("--inner-cv-purge", inner_cv_purge), ("--subsample", subsample),
              ("--train-exclude-index", train_exclude_index), ("--earnings-yield", earnings_yield),
              ("--inner-cv-score", inner_cv_score), ("--fin-drop", fin_drop),
-             ("--value-asof", value_asof)]
+             ("--value-asof", value_asof), ("--macro-demean", macro_demean)]
     picked = [name for name, on in modes if on]
     if len(picked) > 1:
         raise ValueError(
@@ -1122,6 +1163,17 @@ def build_conditions(windows: list[int] | None = None,
             raise ValueError(f"--value-asof は M-2 と M-6（{', '.join(VALUE_ASOF_MODELS)}）を必ず両方測る。採否は両方の結果で"
                              "決め、M-1 は交差項を持つので作り直した列と食い違う（#1420・docs/prereg/value-asof.md）")
         return {name: Cond(False, MOM_WINDOW, value_asof=flag) for name, flag in VALUE_ASOF_CONDS.items()}
+    if macro_demean:
+        # `use_macro` と `demean_target` を組で振る（#1421）。2軸だが、分母と候補の差は「マクロ列を月平均の差し引きで
+        # 置き換える」の1つで、対照 `fin_raw` が片方だけ動かした条件になる。
+        others = [m for m in (models or []) if m not in MACRO_DEMEAN_MODELS]
+        if others:
+            raise ValueError(f"--macro-demean は M-6（{', '.join(MACRO_DEMEAN_MODELS)}）だけを測る。{', '.join(others)} は"
+                             "対象外（M-1 の本番はマクロ無し、M-2 は木なのでマクロ列が順位に直接効く・#1421）")
+        if not production_use_macro(MACRO_DEMEAN_MODELS):
+            raise ValueError("M-6 の本番がマクロ無しです。--macro-demean の分母 macro_raw が本番でなくなるので測れない（#1421）")
+        return {name: Cond(False, MOM_WINDOW, use_macro, demean_target=demean)
+                for name, (use_macro, demean) in MACRO_DEMEAN_CONDS.items()}
     if valid_split:
         # M-2 の early stopping の検証集合の取り方だけを差し替える。他の軸はすべて本番構成。パネルは2条件で同一
         # （`panel_cond`）。M-6・M-1 にこの軸は無い（#976）。
@@ -1228,6 +1280,7 @@ def base_of(conds: dict[str, Cond], default_max_features: int | None = None) -> 
     行の抽出の割合のモードの分母も**本番の構成**（`subsample_` ＋ `macro_gbdt._SUBSAMPLE`・#989）。この軸もパネルを動かさない。
     学習 fold の除外のモードの分母も**本番の構成**（全行で学習する `keep_index`・#1068）。この軸もパネルを動かさない。
     割安の指標の作り直しのモードの分母も**本番の構成**（決算期末の株価のまま `fixed`・#1420）。この軸は行を動かさない。
+    マクロ列の置き換えのモードの分母も**本番の構成**（財務＋マクロ・素の目的変数 `macro_raw`・#1421）。
     規模の中立化のモードの分母も**本番の構成**（予測そのまま `raw`）。この軸もパネルを動かさない。
     リスク軸モードの分母も**本番の構成**だが、モデルごとに違う（M-1 は `r2`・M-6 は `mu_only`）ので
     ここでは決めない。`main` はリスク軸モードでは `risk_base_cond` を使う（#808）。
@@ -1237,7 +1290,7 @@ def base_of(conds: dict[str, Cond], default_max_features: int | None = None) -> 
                  DE_EXCLUDE_BASE_COND, SIZE_NEUTRAL_BASE_COND,
                  VALID_SPLIT_BASE_COND, INNER_CV_PURGE_BASE_COND, SUBSAMPLE_BASE_COND,
                  TRAIN_EXCLUDE_INDEX_BASE_COND, EARNINGS_YIELD_BASE_COND, INNER_CV_SCORE_BASE_COND,
-                 FIN_DROP_BASE_COND, VALUE_ASOF_BASE_COND):
+                 FIN_DROP_BASE_COND, VALUE_ASOF_BASE_COND, MACRO_DEMEAN_BASE_COND):
         if cand in conds:
             return cand
     prod = maxfeat_cond_name(default_max_features) if default_max_features else None
@@ -1274,7 +1327,8 @@ MODE_SUFFIX: dict[str, str] = {"default": "", "windows": "", "macro": "_macro",
                                "earnings_yield": "_earnings_yield",
                                "inner_cv_score": "_inner_cv_score",
                                "fin_drop": "_fin_drop",
-                               "value_asof": "_value_asof"}
+                               "value_asof": "_value_asof",
+                               "macro_demean": "_macro_demean"}
 
 
 def mode_of(windows: list[int] | None = None, macro: bool = False,
@@ -1285,7 +1339,7 @@ def mode_of(windows: list[int] | None = None, macro: bool = False,
             valid_split: bool = False, inner_cv_purge: bool = False,
             subsample: bool = False, train_exclude_index: bool = False,
             earnings_yield: bool = False, inner_cv_score: bool = False,
-            fin_drop: bool = False, value_asof: bool = False) -> str:
+            fin_drop: bool = False, value_asof: bool = False, macro_demean: bool = False) -> str:
     """測定モードの名前を返す（`build_conditions` と同じ引数から1箇所で導出する）。
 
     **#615 で足した2モードは、ここを持たないまま別モードの名前で出力されていた**——
@@ -1318,6 +1372,8 @@ def mode_of(windows: list[int] | None = None, macro: bool = False,
         return "fin_drop"
     if value_asof:
         return "value_asof"
+    if macro_demean:
+        return "macro_demean"
     if size_neutral:
         return "size_neutral"
     if valid_split:
@@ -1370,6 +1426,10 @@ _AXIS_VERDICTS: dict[str, tuple[str, str]] = {
     # 行は2条件で同一で、差は割安の 4 列の値だけ。採否は事前登録の規則で読む——この行は差が残ったかだけを言う（#1420）。
     "value_asof": ("VALUE ASOF AXIS [same rows on both sides; judged by docs/prereg/value-asof.md]",
                    "valuation features rebuilt at each month-end price did not beat the period-end-price ones"),
+    # 分母は本番（財務＋マクロ・素の目的変数）。採否は事前登録の規則で読む——この行は差が残ったかだけを言う（#1421）。
+    "macro_demean": ("MACRO DEMEAN AXIS [M-6 only; judged by docs/prereg/macro-demean.md]",
+                     "dropping macro features (with or without the month-demeaned target) did not beat the "
+                     "production configuration (macro features, raw target)"),
     "fin_fill": ("FIN FILL AXIS [common domain = rows complete before filling; read raw for filled rows]",
                  "the other handling of no-dividend / no-R&D blanks (fill with 0 vs drop the rows) "
                  "did not beat the production one"),
@@ -1849,6 +1909,62 @@ def demean_reach_problems(panel_means: dict[str, float], conds: dict[str, Cond])
         elif v <= DEMEAN_RAW_MIN:
             problems.append(f"{key}: 素の目的変数の月平均が全部0（変換しても何も変わらない）")
     return problems
+
+
+def macro_demean_reach_problems(feats_by_cond: dict[str, list[str]], macro_names: list[str]) -> list[str]:
+    """`{条件: 列名}` から、マクロ列の出し入れがパネルに届いていない理由を列挙する（#1421）。空リストなら健全。
+
+    分母はマクロ列を全部持ち、対照と候補は「分母からマクロ列だけを除いた列」をちょうど持つはず。ずれたまま走ると、
+    マクロを外していない条件や財務の列まで違う条件を比べ、数値はもっともらしく出る。
+    """
+    if not macro_names:
+        return ["マクロ系列の一覧が空"]
+    macro = set(macro_names)
+    base = feats_by_cond[MACRO_DEMEAN_BASE_COND]
+    problems = []
+    missing = [n for n in macro_names if n not in base]
+    if missing:
+        problems.append(f"{MACRO_DEMEAN_BASE_COND}: マクロ列が {len(missing)} 本無い（{', '.join(missing[:3])} …）")
+    want = [f for f in base if f not in macro]
+    if not want:
+        problems.append(f"{MACRO_DEMEAN_BASE_COND}: 財務の列が無い")
+    for cond, feats in feats_by_cond.items():
+        if cond != MACRO_DEMEAN_BASE_COND and list(feats) != want:
+            problems.append(f"{cond}: 列が「{MACRO_DEMEAN_BASE_COND} からマクロ列を除いたもの」と違う"
+                            f"（{len(feats)} 本・想定 {len(want)} 本）")
+    return problems
+
+
+def between_month_share(samples_by_ym: dict, feats: list[str]) -> dict[str, float | None]:
+    """列ごとに、全体の分散のうち「月平均の動き」が占める割合を返す（0〜1・#1421）。値が無い・動かない列は None。
+
+    目的変数からだけ月平均を引いて財務の列はそのままにすると、係数は「月内の分散 ÷ 全体の分散」の分だけ縮む
+    （1列のとき。マクロ列や月のダミーで吸収した場合との差はここから来る）。割合が小さければ、その差は無視できる。
+    学習と同じく p1-p99 で外れ値を丸めてから測る（丸めないと、少数の外れ値が全体の分散を膨らませて割合が小さく出る）。
+    """
+    months = [ym for ym, pairs in samples_by_ym.items() if pairs]
+    out: dict[str, float | None] = {}
+    if not months:
+        return {f: None for f in feats}
+    x = np.array([row for ym in months for row, _tgt in samples_by_ym[ym]], dtype=float)
+    month = np.repeat(np.arange(len(months)), [len(samples_by_ym[ym]) for ym in months])
+    for j, name in enumerate(feats):
+        ok = np.isfinite(x[:, j])
+        if ok.sum() < 2:
+            out[name] = None
+            continue
+        v = np.asarray(winsorize(x[ok, j].tolist())[0], dtype=float)
+        mi = month[ok]
+        total = float(((v - v.mean()) ** 2).sum())
+        if total <= 0.0:
+            out[name] = None
+            continue
+        n = np.bincount(mi, minlength=len(months))
+        sums = np.bincount(mi, weights=v, minlength=len(months))
+        has = n > 0
+        between = float((n[has] * (sums[has] / n[has] - v.mean()) ** 2).sum())
+        out[name] = round(between / total, 6)
+    return out
 
 
 def fin_nan_reach_problems(samples: dict[str, int], kinds: list[str]) -> list[str]:
@@ -2373,10 +2489,78 @@ def value_asof_decision(common_results: dict, models: list[str] = VALUE_ASOF_MOD
             "alpha": VALUE_ASOF_ALPHA, "min_rank_ic_diff": VALUE_ASOF_MIN_IC_DIFF}
 
 
+def flat_prediction_periods(resid_by_ym: dict) -> list[str]:
+    """予測が全社で同じ値の期を返す（#1421）。`resid_by_ym` は {ym: [(予測, 実現), …]}。行の無い期は数えない。
+
+    M-6 は学習 fold で係数がすべて 0 になると全社に切片だけの同じ値を出す。rank-IC も分位も定義できないので
+    `oof_backtest` の期別系列からその期が抜ける。**規模の中立化の前の予測を渡す**（中立化の後だと、丸めの差で
+    同じ値でなくなることがある・`macro_enet` の S2 と同じ判定の場所）。
+    """
+    return sorted(ym for ym, pairs in resid_by_ym.items()
+                  if pairs and min(p for p, _y in pairs) == max(p for p, _y in pairs))
+
+
+def macro_demean_decision(common_results: dict, flat_periods: dict[str, list[str]],
+                          model: str = MACRO_DEMEAN_MODELS[0]) -> dict:
+    """事前登録（`docs/prereg/macro-demean.md` §4）の判定を、共通域の期別系列から機械的に出す（#1421）。
+
+    分母（`macro_raw`）に対する対照 `fin_raw` と候補 `fin_demean` の差を EWC で検定する（ADR-0084・両側・**検定の数で
+    補正しない**——補正すると悪化を見つけにくくなり、候補に甘くなる）。`flat_periods` は {"条件|モデル": 予測が全社で
+    同じ期}（`flat_prediction_periods`）で、**その期の値は 0 として数える**（外すと、順位を付けられなかった失敗が消える）。
+    規則（幅 0.01 と 0 として数えることは 2026-12-13 のユーザー判断）:
+
+      1. 判定に使う検定が出ない（共通の期が 15 未満）なら `undecidable`
+      2. 対照の rank-IC の差の平均が `MACRO_DEMEAN_MIN_IC_DIFF` を下回らなければ `undecidable`——マクロ列の効き自体が
+         再現していないので、置き換えられたかを問えない
+      3. 候補の rank-IC の差の平均が `MACRO_DEMEAN_MIN_IC_DIFF` を下回る、または rank-IC・売り側spread の差が有意に負なら `keep`
+      4. それ以外は `candidate`（本番を替える候補。切り替えは別の PR で決める）
+
+    `recovery`（候補 − 対照）は参考で、判定に使わない。**規則を変えるなら文書を凍結し直す**。
+    """
+    def _series(cond, key):
+        name = f"{cond}|{model}"
+        return {**(common_results[name].get(key) or {}), **{ym: 0.0 for ym in flat_periods[name]}}
+
+    def _diff(cond, other, key):
+        return paired_ewc_significance(_series(cond, key), _series(other, key), alpha=MACRO_DEMEAN_ALPHA)
+
+    tests = {f"{cond}|{metric}": _diff(cond, MACRO_DEMEAN_BASE_COND, key)
+             for cond in (MACRO_DEMEAN_CONTROL_COND, MACRO_DEMEAN_CANDIDATE_COND) for metric, key in METRICS}
+    recovery = {metric: _diff(MACRO_DEMEAN_CANDIDATE_COND, MACRO_DEMEAN_CONTROL_COND, key) for metric, key in METRICS}
+    control_key = f"{MACRO_DEMEAN_CONTROL_COND}|rank_ic"
+    judged = [f"{MACRO_DEMEAN_CANDIDATE_COND}|{metric}" for metric, _key in METRICS]
+    missing = [k for k in (control_key, *judged) if tests[k] is None]
+    control_dropped = None if tests[control_key] is None else tests[control_key]["mean"] < MACRO_DEMEAN_MIN_IC_DIFF
+    worse: list[str] = []
+    for key in judged:
+        sig = tests[key]
+        if sig is None:
+            continue
+        if sig["significant"] and sig["mean"] < 0:
+            worse.append(f"{key}: significantly negative")
+        elif key.endswith("|rank_ic") and sig["mean"] < MACRO_DEMEAN_MIN_IC_DIFF:
+            worse.append(f"{key}: mean below {MACRO_DEMEAN_MIN_IC_DIFF}")
+    decision = ("undecidable" if missing or not control_dropped else "keep" if worse else "candidate")
+    return {"decision": decision, "control_dropped": control_dropped, "worse": worse, "undecidable_tests": missing,
+            "tests": tests, "recovery": recovery,
+            "flat_periods": {c: flat_periods[f"{c}|{model}"] for c in MACRO_DEMEAN_CONDS},
+            "alpha": MACRO_DEMEAN_ALPHA, "min_rank_ic_diff": MACRO_DEMEAN_MIN_IC_DIFF}
+
+
+def print_prereg_tests(doc: str, alpha: float, tests: dict[str, dict | None]) -> None:
+    """事前登録の判定が読む EWC の検定を1本1行で出す（#1420・#1421）。"""
+    print(f"\n=== preregistered tests ({doc}; EWC, two-sided alpha={alpha}) ===", flush=True)
+    for key, sig in tests.items():
+        print(f"  {key:<32} " + ("cannot judge (common periods below the minimum)" if sig is None else
+              f"diff={_num(sig['mean'])} CI=[{_num(sig['ci_lo'])}, {_num(sig['ci_hi'])}] "
+              f"p={sig['p_value']} n={sig['n_common']}"), flush=True)
+
+
 # 事前登録が要るモード {CLI のフラグ: (args の属性, 文書)}。ここに無いモードは --prereg を受け取らない。
 PREREG_MODES: dict[str, tuple[str, str]] = {
     "--inner-cv-score": ("inner_cv_score", INNER_CV_SCORE_PREREG),
     "--value-asof": ("value_asof", VALUE_ASOF_PREREG),
+    "--macro-demean": ("macro_demean", MACRO_DEMEAN_PREREG),
 }
 
 
@@ -2835,6 +3019,11 @@ def main() -> None:
                     help="割安の指標のモード（per（E/P）・pbr・div_yield・nc_ratio を決算期末の株価で計算した fixed＝本番と、"
                          f"各月末の株価で作り直した asof を比べる・#1420）。行は2条件で同一。モデル既定は {','.join(VALUE_ASOF_MODELS)}。"
                          f"--prereg {VALUE_ASOF_PREREG} と --prereg-sha が必須。他モードと併用不可")
+    ap.add_argument("--macro-demean", dest="macro_demean", action="store_true",
+                    help="M-6 のマクロ列の置き換えのモード（財務＋マクロの macro_raw＝本番と、財務だけの fin_raw＝対照と、財務だけで"
+                         "目的変数から月ごとの全社平均を引いた fin_demean＝候補を共通域で比べる・#1421）。"
+                         f"モデルは {','.join(MACRO_DEMEAN_MODELS)} だけ。--prereg {MACRO_DEMEAN_PREREG} と --prereg-sha が必須。"
+                         "他モードと併用不可")
     ap.add_argument("--valid-split", dest="valid_split", action="store_true",
                     help="M-2 の early stopping の検証集合のモード（末尾の月を丸ごと取る valid_months＝本番（#987）と、"
                          "末尾の行で取る valid_rows を共通域で比べる・#976）。パネルは2条件で同一。"
@@ -2908,6 +3097,8 @@ def main() -> None:
         default_models = FIN_DROP_MODELS
     elif args.value_asof:
         default_models = VALUE_ASOF_MODELS
+    elif args.macro_demean:
+        default_models = MACRO_DEMEAN_MODELS
     elif args.valid_split:
         default_models = VALID_SPLIT_MODELS
     elif args.inner_cv_purge:
@@ -2956,7 +3147,8 @@ def main() -> None:
                                  train_exclude_index=args.train_exclude_index,
                                  earnings_yield=args.earnings_yield,
                                  inner_cv_score=args.inner_cv_score,
-                                 fin_drop=args.fin_drop, value_asof=args.value_asof)
+                                 fin_drop=args.fin_drop, value_asof=args.value_asof,
+                                 macro_demean=args.macro_demean)
     except ValueError as e:
         raise SystemExit(str(e))
     # 列数モードの分母は本番値（プラグイン既定）。**ここで数値を書き写さない**。
@@ -3013,7 +3205,8 @@ def main() -> None:
                    valid_split=args.valid_split, inner_cv_purge=args.inner_cv_purge,
                    subsample=args.subsample, train_exclude_index=args.train_exclude_index,
                    earnings_yield=args.earnings_yield, inner_cv_score=args.inner_cv_score,
-                   fin_drop=args.fin_drop, value_asof=args.value_asof)
+                   fin_drop=args.fin_drop, value_asof=args.value_asof,
+                   macro_demean=args.macro_demean)
     default_out = f"momentum_gate{MODE_SUFFIX[mode]}.json"
     if mode == "risk_axis" and models != RISK_MODELS:
         # M-1 と M-6 は分母が違い別々に回す（#808）。同じファイルへ書くと後の run が前の結果を消す。
@@ -3196,10 +3389,26 @@ def main() -> None:
             print("[note] both sides have the same rows and targets; the only difference is the price date "
                   "behind per (E/P) / pbr / div_yield / nc_ratio", flush=True)
 
+        # マクロ列の置き換えのモード（#1421）では、列の出し入れが想定どおりかを先に確かめる。月平均の確認は次の段で兼ねる。
+        macro_demean_info: dict = {}
+        if mode == "macro_demean":
+            feats_by_cond = {cond: panels[(cond, "gbdt")][3] for cond in conds}
+            problems = macro_demean_reach_problems(feats_by_cond, macro_names_for("gbdt"))
+            if problems:
+                raise SystemExit("中止: マクロ列の出し入れが断面に届いていません: " + " / ".join(problems))
+            share = between_month_share(panels[(MACRO_DEMEAN_CONTROL_COND, "gbdt")][0],
+                                        feats_by_cond[MACRO_DEMEAN_CONTROL_COND])
+            macro_demean_info = {"n_features": {c: len(f) for c, f in feats_by_cond.items()},
+                                 "between_month_share": share}
+            print("[macro_demean] features: "
+                  + " ".join(f"{c}={n}" for c, n in macro_demean_info["n_features"].items()), flush=True)
+            print("[macro_demean] share of each feature's variance that is month-to-month (p1-p99 clipped): "
+                  + " ".join(f"{f}={_num(v)}" for f, v in share.items()), flush=True)
+
         # 目的変数モードでも、変換が**断面まで届いたか**を CV の前に確かめる（#615）。
         # 両条件が同じパネルのまま走ると、fin_rows と同じく「差なし」だけが残る。
         target_month_mean: dict[str, float] = {}
-        if mode == "demean_target":
+        if mode in ("demean_target", "macro_demean"):
             for (cond, kind), (s, _m, _i, _f) in panels.items():
                 target_month_mean[f"{cond}|{kind}"] = max_abs_month_mean(s)
                 print(f"[{cond}/{kind}] max |monthly mean of target| = "
@@ -3465,6 +3674,7 @@ def main() -> None:
                for cond in conds for kind in kinds}
     cparts: dict[str, tuple] = {}
     cruns: dict[str, dict] = {}
+    flat_periods: dict[str, list[str]] = {}     # `macro_demean` だけが使う（#1421）
     cran: dict[tuple, tuple] = {}       # 共通月パネルでも `Cond` 単位に畳む（上と同じ理由）
     for cond in conds:
         for kind in kinds:
@@ -3484,6 +3694,9 @@ def main() -> None:
                                                                  index_calendar))
                 cran[memo] = (fresh, fresh.pop("_parts"))
             out, part = cran[memo]
+            if mode == "macro_demean":
+                # 判定が 0 として数える期。規模の中立化の前の予測で見る（#1421）。
+                flat_periods[f"{cond}|{model}"] = flat_prediction_periods(part[0])
             if m6_production_post(model, mode):
                 # 主判定が読む共通月の run にも本番の後処理を当てる（#995・上と同じ）。共通域・検定・内訳・
                 # OOF の CSV はすべて `cparts` から読むので、ここで当てれば下流は M-6 の本番の予測を測る。
@@ -3656,12 +3869,7 @@ def main() -> None:
     if mode == "value_asof":
         # 事前登録の判定（EWC・上の表とは検定が違う）と、参考の上位10社超過（検定しない・ADR-0069）。
         prereg_decision = value_asof_decision(common_results, models)
-        print(f"\n=== preregistered tests ({VALUE_ASOF_PREREG}; EWC, two-sided alpha={VALUE_ASOF_ALPHA}) ===",
-              flush=True)
-        for key, sig in prereg_decision["tests"].items():
-            print(f"  {key:<32} " + ("cannot judge (common periods below the minimum)" if sig is None else
-                  f"diff={_num(sig['mean'])} CI=[{_num(sig['ci_lo'])}, {_num(sig['ci_hi'])}] "
-                  f"p={sig['p_value']} n={sig['n_common']}"), flush=True)
+        print_prereg_tests(VALUE_ASOF_PREREG, VALUE_ASOF_ALPHA, prereg_decision["tests"])
         top_k_reference = {m: top_k_paired_reference(common_results[f"asof|{m}"], common_results[f"{base}|{m}"],
                                                      OPERATIONAL_TOP_K) for m in models}
         print(f"=== reference (not tested): top-{OPERATIONAL_TOP_K} excess return asof - {base} "
@@ -3669,6 +3877,27 @@ def main() -> None:
               + " ===", flush=True)
         print(f"=== preregistered decision ({VALUE_ASOF_PREREG}) === {prereg_decision['decision']} "
               f"(worse: {', '.join(prereg_decision['worse']) or '-'} / "
+              f"cannot judge: {', '.join(prereg_decision['undecidable_tests']) or '-'})", flush=True)
+    if mode == "macro_demean":
+        # 事前登録の判定（EWC）と、参考（判定に使わない）の「月平均を引いて取り戻した分」と上位10社超過（#1421）。
+        prereg_decision = macro_demean_decision(common_results, flat_periods)
+        print("\n=== periods where every company gets the same prediction (counted as 0 below) ===", flush=True)
+        for cond, yms in prereg_decision["flat_periods"].items():
+            print(f"  {cond:<{cw}} {len(yms)}/{common_results[f'{cond}|elasticnet']['n_periods']} "
+                  f"{' '.join(yms) or '-'}", flush=True)
+        print_prereg_tests(MACRO_DEMEAN_PREREG, MACRO_DEMEAN_ALPHA, prereg_decision["tests"])
+        print(f"=== reference (not used for the decision): {MACRO_DEMEAN_CANDIDATE_COND} - {MACRO_DEMEAN_CONTROL_COND} "
+              + " ".join(f"{k}={'-' if s is None else _num(s['mean'])}" for k, s in prereg_decision["recovery"].items())
+              + " ===", flush=True)
+        top_k_reference = {c: top_k_paired_reference(common_results[f"{c}|elasticnet"],
+                                                     common_results[f"{base}|elasticnet"], OPERATIONAL_TOP_K)
+                           for c in test_conds}
+        print(f"=== reference (not tested): top-{OPERATIONAL_TOP_K} excess return minus {base} "
+              + " ".join(f"{c}={_num(r['mean_diff'])}(n={r['n_common']})" for c, r in top_k_reference.items())
+              + " ===", flush=True)
+        print(f"=== preregistered decision ({MACRO_DEMEAN_PREREG}) === {prereg_decision['decision']} "
+              f"(control dropped: {prereg_decision['control_dropped']} / "
+              f"worse: {', '.join(prereg_decision['worse']) or '-'} / "
               f"cannot judge: {', '.join(prereg_decision['undecidable_tests']) or '-'})", flush=True)
     if mode == "inner_cv_score":
         prereg_decision = inner_cv_score_decision(sigs, alpha)
@@ -3826,8 +4055,10 @@ def main() -> None:
                                        "panel_rows_with_cap": {c: len(v) for c, v in prod_logcap.items()}},
         # 0 で埋めた財務の行数は {行の基準: {列: 行数}}（#983 で本番になり、ほぼ全モードで埋める）。
         "fin_fill": {"filled_rows": fin_filled_by_rows, "samples": fin_fill_samples},
-        # 目的変数モードの健全性（#615）。{"条件|種別": 月平均の絶対値の最大}。他モードでは空。
+        # 目的変数モード（#615）とマクロ列の置き換えのモード（#1421）の健全性。{"条件|種別": 月平均の絶対値の最大}。
         "target_month_mean": target_month_mean,
+        # マクロ列の置き換えのモード（#1421）の条件ごとの列数と、財務の列の分散のうち月平均の動きが占める割合。他モードでは空。
+        "macro_demean": macro_demean_info,
         # リスク軸モード（#709）。他モードでは None / 空。
         "risk_axes": {name: specs[name][0] for name in conds} if mode == "risk_axis" else {},
         # `--lambdas` 無しのときの共通 λ（画面プラグインの既定）。明示したときは None で、

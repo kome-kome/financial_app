@@ -157,6 +157,14 @@ class TestModesAreMutuallyExclusive:
         (dict(fin_drop=True, value_asof=True)),
         (dict(size_neutral=True, value_asof=True)),
         (dict(inner_cv_score=True, value_asof=True)),
+        # M-6 のマクロ列の置き換えのモード（#1421）は、マクロ軸と目的変数の軸を組で持つ。どの単独の軸とも併用させない。
+        (dict(windows=[3], macro_demean=True)),
+        (dict(macro=True, macro_demean=True)),
+        (dict(demean_target=True, macro_demean=True)),
+        (dict(risk_axis=True, macro_demean=True)),
+        (dict(size_neutral=True, macro_demean=True)),
+        (dict(inner_cv_score=True, macro_demean=True)),
+        (dict(value_asof=True, macro_demean=True)),
     ]
 
     @pytest.mark.parametrize("kwargs", PAIRS)
@@ -680,6 +688,7 @@ class TestOutputNamesTheModeThatWasMeasured:
         (dict(inner_cv_score=True), "inner_cv_score"),
         (dict(subsample=True), "subsample"),
         (dict(value_asof=True), "value_asof"),
+        (dict(macro_demean=True), "macro_demean"),
     ])
     def test_mode_follows_the_flag(self, kwargs, want):
         assert mode_of(**kwargs) == want
@@ -689,7 +698,8 @@ class TestOutputNamesTheModeThatWasMeasured:
                                     "fin_rows", "demean_target", "risk_axis", "fin_nan",
                                     "de_exclude", "fin_fill", "size_neutral",
                                     "valid_split", "inner_cv_purge", "subsample", "train_exclude_index",
-                                    "earnings_yield", "inner_cv_score", "fin_drop", "value_asof"}
+                                    "earnings_yield", "inner_cv_score", "fin_drop", "value_asof",
+                                    "macro_demean"}
 
     def test_demean_mode_writes_its_own_file(self):
         """既定の `momentum_gate.json` を上書きしない（どの軸の結果かがファイル名で分かる）。"""
@@ -717,6 +727,7 @@ class TestOutputNamesTheModeThatWasMeasured:
          "INNER CV SCORE AXIS [M-6 only; same panel on both sides; judged by docs/prereg/m6-inner-score.md]"),
         ("subsample", 2, "SUBSAMPLE AXIS [M-2 only; same panel on both sides]"),
         ("value_asof", 2, "VALUE ASOF AXIS [same rows on both sides; judged by docs/prereg/value-asof.md]"),
+        ("macro_demean", 3, "MACRO DEMEAN AXIS [M-6 only; judged by docs/prereg/macro-demean.md]"),
         ("size_neutral", 2,
          "SIZE NEUTRAL AXIS [same CV; rows without market cap dropped from both sides]"),
     ])

@@ -1046,6 +1046,32 @@ class TestValueAsofGateMeasuresBothModels:
         assert argv[argv.index("--prereg-sha") + 1] == prereg.recorded_sha(text) == prereg.body_sha256(text)
 
 
+class TestMacroDemeanGateMeasuresOnlyM6:
+    """マクロ列の置き換えのジョブ（#1421）は M-6 だけを、間引かずに、事前登録の凍結値で測る。"""
+
+    KEY = "gate:macro-demean"
+
+    def test_the_job_measures_m6_at_full_resolution(self):
+        from scripts.momentum_gate import MACRO_DEMEAN_MODELS
+
+        argv = rd.JOBS[self.KEY].argv
+        assert "--macro-demean" in argv and "--models" not in argv and "--smoke" not in argv
+        assert argv[argv.index("--stride") + 1] == "1"
+        assert MACRO_DEMEAN_MODELS == ["elasticnet"]
+        assert rd.JOBS[self.KEY].parallel_sensitive is True
+
+    def test_frozen_value_matches_the_prereg_appendix(self):
+        from pathlib import Path
+
+        from scripts import prereg
+        from scripts.momentum_gate import MACRO_DEMEAN_PREREG
+
+        argv = rd.JOBS[self.KEY].argv
+        assert argv[argv.index("--prereg") + 1] == MACRO_DEMEAN_PREREG
+        text = (Path(__file__).resolve().parent.parent / MACRO_DEMEAN_PREREG).read_text(encoding="utf-8")
+        assert argv[argv.index("--prereg-sha") + 1] == prereg.recorded_sha(text) == prereg.body_sha256(text)
+
+
 class TestSizeNeutralGateMeasuresM2AndM6:
     """規模の中立化のジョブ（#970・#957）は M-2 / M-6 を、間引かずに、予測そのまま（raw）を分母に測る。
 
