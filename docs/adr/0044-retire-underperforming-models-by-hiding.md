@@ -8,6 +8,9 @@ accepted（2026-08-30）。Issue [#570](https://github.com/kome-kome/financial_a
 **UI と運用へ反映する手続き**を決める。[ADR-0021](0021-sibling-model-candidate-menu.md)
 （並置して実データで決める）の逆向き＝並置をやめる側の作法。
 
+**2026-12-12 追記**: 戻すときの手続き（きっかけ・回数・2 つの関門）は [ADR-0083](0083-retired-models-return-through-a-ledger-and-two-gates.md) が定める。
+退役のときは [`docs/MODEL_REENTRY.md`](../MODEL_REENTRY.md) に理由と再挑戦の条件を書く。
+
 ## Context
 
 「③ 将来リターンを予測」に M-1〜M-6 の6本が並んだ。増えた経路そのものは設計どおりで、

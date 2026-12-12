@@ -167,6 +167,7 @@ Issue は `/next-issue` が優先度順に回す（人は計画承認と人の�
   | スキル／エージェント | `docs/SKILLS_AND_AGENTS.md` へ1行（#575） | `test_docs_sync.py`（**`~/.claude/` は CI の checkout に無くローカル pytest でのみ照合**・クラウドのセッションも skip） |
   | 分析プラグイン・「この画面の見方」を持つ画面 | `templates/guide.html` の節（退役は「退役したモデル」の下）／`test_guide_links.HELP_LINKS` | `test_guide_links.py` |
   | `docs/MODELS.md` のモデル章 | `templates/models.html` の `#mN` 節（載せないなら `test_docs_sync.CHAPTERS_WITHOUT_A_SECTION` へ `exempt:` 理由） | `test_docs_sync.py::TestModelsPageTracksModelsDoc` |
+  | M-系モデルの退役・降格・復帰（`hidden` / `PRODUCTION_MODELS`） | `docs/MODEL_REENTRY.md`（理由と再挑戦の条件・戻し方は ADR-0083） | `test_docs_sync.py::TestModelReentryLedger` |
 
   進捗は必ず**ステップ名**を持たせる（経過時間だけでは固まっていても健全に見える）。経緯は各 ADR と [ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 - **断面の前処理を変えたら `plugins/utils.py::PREPROCESS_VERSION` を上げる**（ADR-0039）: 永続化済みの重み（`mean_b`）の意味が変わるため。上げれば `get_dynamic_preset` が旧世代の行を採らずバランス型へ倒す。**上げ忘れは CI で拾えない**（#509 で実害あり）。
