@@ -7,6 +7,7 @@
 [ADR-0021](0021-sibling-model-candidate-menu.md)・[ADR-0022](0022-short-side-oof-metric-and-default-mu-source.md)・
 [ADR-0052](0052-m2-stays-for-interpretation-not-supply.md)・
 [ADR-0078](0078-portfolio-construction-stays-merged-equal-weight.md) はどれも覆さない。
+決定 3 のうち #1225・#1383 の見張りで見続ける部分は、[ADR-0086](0086-incumbents-are-checked-yearly-against-the-simple-baseline.md) が置き換えた（2026-12-13）。
 
 ## Context
 

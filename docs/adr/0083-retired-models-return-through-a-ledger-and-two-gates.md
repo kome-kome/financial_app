@@ -7,6 +7,8 @@
 [ADR-0052](0052-m2-stays-for-interpretation-not-supply.md) の「戻すときも同じ手続きを踏む」の**中身**を定める。
 両 ADR の退役・降格の決定、[ADR-0021](0021-sibling-model-candidate-menu.md) の初めての昇格、
 [ADR-0063](0063-significance-is-p-below-corrected-alpha.md) の「有意」の定義は変えない。
+決定 6（降格）を何の予測で・いつ測るかは [ADR-0086](0086-incumbents-are-checked-yearly-against-the-simple-baseline.md) が定める。
+決定 7 の M-2 の判定の時期は、同 ADR で 2027 年から 2028 年 12 月に変わった（2026-12-13）。
 
 ## Context
 

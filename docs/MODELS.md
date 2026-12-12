@@ -1951,11 +1951,11 @@ M-1 はマクロ込みだと BIC が財務列をほとんど選ばない点が M
 - 線形モデルのため、M-2 が捉える fin×macro の高次交互作用は表現できない。両者は**補完関係**とみて
   M-4（兄弟μ̂スタッキング）へ M-6 を加えたが（#397）、統合は M-6 単体を rank-IC でも
   売り側 spread でも上回らなかった（値は §13 冒頭の退役の注記。ADR-0015 の「単体で十分」判定に該当）。
-- **M-2 との差は期が増えるたびに点検する**（#1225）。全期では M-6 が上だが有意でなく、直近の期だけを見ると
-  M-2 が上（値は [`prereg/delisting-redesign.md`](prereg/delisting-redesign.md) の追記節）。期数が少なく今は結論を
-  出せないので、どの量が何回続いたら買いの主役を見直すかを先に固定した（事前登録
-  [`prereg/buy-lead-watch.md`](prereg/buy-lead-watch.md)・読むのは `python -m scripts.buy_lead_watch`）。条件に
-  当たっても自動では切り替えず、見直しの Issue を起票する。
+- **買いに使っている M-6 と M-2 は、年 1 回、単純な基準線（割安の指標の順位の平均）と比べて点検する**（#1422・ADR-0086）。
+  毎月写した予測だけで測り、2 年続けて下回ったら、買いから外すかを決める Issue を立てる（規則は
+  [`prereg/incumbent-check.md`](prereg/incumbent-check.md)・最初の判定は 2028 年 12 月）。直近 8 期で M-6 と M-2 の差を見る
+  前の見張り（[`prereg/buy-lead-watch.md`](prereg/buy-lead-watch.md)）は、差が無くても当たりが続きやすいので止めた。
+  どちらが上かは、写した予測の答え合わせ（[`prereg/live-oos.md`](prereg/live-oos.md)）で決める。
 - **画面の縦軸は相対 μ̂**（#807）。`results` は今買える社（#806）を全件返し、各行に
   `mu_rel = mu_raw − 中央値(今買える社の mu_raw)` を付ける（引いた中央値は `mu_rel_center`）。
   rank-IC が検証するのは月内の順位だけで、**μ̂ の水準は検証の外**にある（今買える社の平均 −0.225・
