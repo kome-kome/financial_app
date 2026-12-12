@@ -408,6 +408,20 @@ BASIS_LAG_COLUMN: dict[str, Optional[str]] = {
 }
 
 
+def view_basis(r, col: str, raw: Optional[float]) -> Optional[float]:
+    """株価から計算し直した生の値へ VIEW と同じ分割補正（F と、期末後分割の年の基準の遅れ）を当てる（#1248・#1420）。
+
+    向き（×F か ÷F か）は `COLUMN_DIRECTION`、どの遅れを当てるかは `BASIS_LAG_COLUMN` が唯一の源。`r` は
+    `financial_metrics` の行で、係数は `split_factor` / `split_<遅れ>`（無ければ 1.0＝VIEW の COALESCE と同じ）。
+    **VIEW から読んだ値には掛けない**（既に補正済みで二重になる）。
+    """
+    if raw is None:
+        return None
+    lag = BASIS_LAG_COLUMN[col]
+    k = (r.split_factor or 1.0) * ((getattr(r, f"split_{lag}") or 1.0) if lag else 1.0)
+    return raw * k if COLUMN_DIRECTION[col] > 0 else raw / k
+
+
 class AnnualRow(NamedTuple):
     edinet_code: str
     year: int

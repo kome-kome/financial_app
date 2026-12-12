@@ -1020,6 +1020,32 @@ class TestInnerCvScoreGateMeasuresM6:
         assert rd.JOBS[self.KEY].parallel_sensitive is True
 
 
+class TestValueAsofGateMeasuresBothModels:
+    """割安の指標の作り直しのジョブ（#1420）は M-2 / M-6 の両方を、間引かずに、事前登録の凍結値で測る。"""
+
+    KEY = "gate:value-asof"
+
+    def test_the_job_measures_both_models_at_full_resolution(self):
+        from scripts.momentum_gate import VALUE_ASOF_MODELS
+
+        argv = rd.JOBS[self.KEY].argv
+        assert "--value-asof" in argv and "--models" not in argv and "--smoke" not in argv
+        assert argv[argv.index("--stride") + 1] == "1"
+        assert set(VALUE_ASOF_MODELS) == {"xgb_m2", "elasticnet"}
+        assert rd.JOBS[self.KEY].parallel_sensitive is True
+
+    def test_frozen_value_matches_the_prereg_appendix(self):
+        from pathlib import Path
+
+        from scripts import prereg
+        from scripts.momentum_gate import VALUE_ASOF_PREREG
+
+        argv = rd.JOBS[self.KEY].argv
+        assert argv[argv.index("--prereg") + 1] == VALUE_ASOF_PREREG
+        text = (Path(__file__).resolve().parent.parent / VALUE_ASOF_PREREG).read_text(encoding="utf-8")
+        assert argv[argv.index("--prereg-sha") + 1] == prereg.recorded_sha(text) == prereg.body_sha256(text)
+
+
 class TestSizeNeutralGateMeasuresM2AndM6:
     """規模の中立化のジョブ（#970・#957）は M-2 / M-6 を、間引かずに、予測そのまま（raw）を分母に測る。
 

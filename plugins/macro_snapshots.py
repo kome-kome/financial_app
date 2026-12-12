@@ -1143,6 +1143,95 @@ def swap_per_for_earnings_yield(fin_by_co: dict, ey: dict) -> tuple[dict, int, i
     return out, n_swap, n_new
 
 
+# ── 株価を使う指標を各月末の株価で作り直す（#1420・計測専用）──────────────────────
+# 過去の行の per（中身は E/P）・pbr・div_yield・nc_ratio は決算期末の株価で計算した値で、学習に使う月末から見ると
+# 約 1.5〜15 か月古い。今日の予想だけは最新の株価で計算した値を使うので、学習と予測で作り方がそろっていない。
+# **本番の M-2 / M-6 はまだ通らない**（呼ぶのは `scripts.momentum_gate --value-asof` だけ）。採否の規則は
+# docs/prereg/value-asof.md。
+VALUE_ASOF_FEATURES = ("per", "pbr", "div_yield", "nc_ratio")
+# 作り直しの材料（株価を含まない列と、VIEW の分割補正の係数）。`stock_price` は読まない——後の株価が残った行が
+# あるので（#1420・docs/GOTCHAS.md）、保存済みの株価との比では直さない。
+VALUE_SOURCE_FIELDS = ("pl_eps", "bs_bps", "issued_shares", "bs_total_equity", "dps", "net_cash",
+                       "split_factor", "split_shares_lag", "split_dps_lag")
+ValueSource = namedtuple("ValueSource", VALUE_SOURCE_FIELDS)
+
+
+def load_value_sources(db) -> dict[tuple[str, str], ValueSource]:
+    """作り直しの材料を {(edinet_code, period_end の ISO): ValueSource} で返す（#1420・読み取りのみ）。
+
+    出どころは `financial_metrics` VIEW の通期の行。株価に依らない列は生の値のまま出ており、分割の係数だけを
+    `corporate_actions.view_basis` で当てる。`_FinRow` に列を足さないのは `load_market_caps` と同じ理由。
+    """
+    from database import FinancialMetric as FM
+    cols = [getattr(FM, f) for f in VALUE_SOURCE_FIELDS]
+    rows = db.query(FM.edinet_code, FM.period_end, *cols).all()
+    return {(r[0], to_date_str(r[1])): ValueSource(*r[2:]) for r in rows if r[1]}
+
+
+def value_features_at(src: ValueSource, close: float) -> dict[str, float]:
+    """1 社の通期の行を、渡した終値で計算し直した割安の指標（`VALUE_ASOF_FEATURES`）。計算できない列は入れない。
+
+    `close` は週次の終値（分割を遡って調整済み）。pbr・div_yield・時価総額の式は毎晩の収集と同じ
+    `_compute_market_values`（書き写さない）。E/P は VIEW の `earnings_yield` と同じ `(pl_eps ÷ 株価) ÷ F` で、
+    赤字の行にも値が入る。
+    """
+    from collector_prices import _compute_market_values
+    from corporate_actions import view_basis
+
+    from .net_cash_analysis import compute_nc_ratio
+
+    raw = _compute_market_values(close, src.pl_eps, src.bs_bps, src.issued_shares, src.bs_total_equity, src.dps)
+    out = {
+        "per": None if src.pl_eps is None else (src.pl_eps / close) / (src.split_factor or 1.0),
+        "pbr": view_basis(src, "pbr", raw.get("pbr")),
+        "div_yield": view_basis(src, "div_yield", raw.get("div_yield")),
+        "nc_ratio": compute_nc_ratio(src.net_cash, view_basis(src, "market_cap", raw.get("market_cap"))),
+    }
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def reprice_value_features(samples_by_ym: dict, ids_by_ym: dict, feat_names: list[str], fin_by_co: dict,
+                           prices_by_co: dict, sources: dict) -> tuple[dict, dict[str, dict[str, int]]]:
+    """学習パネルの割安の指標を、その行の月末の終値で作り直した**新しい**パネルを返す（#1420）。
+
+    戻り値は (samples_by_ym, {列: {"repriced": 作り直した行数, "kept": 元の値のままの行数}})。
+
+    - 月末の足と決算の行の選び方は `build_snapshots` と同じ（`month_end_closes`・`_find_applicable_fin` に月末の足の
+      日付を渡す）＝その月末に公表済みとみなせる決算だけを使い、先を読まない。
+    - **行も並びも目的変数も変えない。** 作り直せない値（無配の配当利回り・材料の欠けた行）は元のまま残す。元が
+      空欄（NaN）の値も埋めない——どちらも母集団か空欄の形が動き、測りたい差に混ざる。
+    - 入力は書き換えない（比べる側が同じパネルを読む）。交差項は作り直さないので、交差項を持つ M-1 には使わない。
+    """
+    from sector_gap_asof import month_end_closes
+
+    idx = {f: feat_names.index(f) for f in VALUE_ASOF_FEATURES if f in feat_names}
+    stats = {f: {"repriced": 0, "kept": 0} for f in idx}
+    closes: dict[str, dict] = {}
+    out: dict = {}
+    for ym, pairs in samples_by_ym.items():
+        new_pairs = []
+        for ec, (row, tgt) in zip(ids_by_ym[ym], pairs, strict=True):
+            if ec not in closes:
+                closes[ec] = month_end_closes(prices_by_co[ec])
+            vals: dict[str, float] = {}
+            hit = closes[ec].get(ym)
+            if hit is not None:
+                rec = _find_applicable_fin(fin_by_co.get(ec, []), hit[0])
+                src = sources.get((ec, to_date_str(rec.period_end))) if rec is not None else None
+                if src is not None:
+                    vals = value_features_at(src, hit[1])
+            new_row = list(row)
+            for f, i in idx.items():
+                if f in vals and row[i] == row[i]:
+                    new_row[i] = float(vals[f])
+                    stats[f]["repriced"] += 1
+                else:
+                    stats[f]["kept"] += 1
+            new_pairs.append((new_row, tgt))
+        out[ym] = new_pairs
+    return out, stats
+
+
 def fill_fin_blanks(fin_by_co: dict, sources: dict) -> tuple[dict, dict[str, int]]:
     """「無い」と確かめた空欄を 0 で埋めた財務の写しと、列ごとに埋めた行数を返す（#950）。
 

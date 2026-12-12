@@ -425,10 +425,26 @@ Spearman の平均が最大の組を選ぶ `rank_ic`（`model_candidates.fit_ela
 `--inner-cv-purge` と同じ形で、**パネルは2条件で同一**（`panel_cond`）、差し替えるのは M-6 の CV へ渡す候補の
 opts だけ（`cv_opts`）。測るのは M-6 だけで、1モデル × 2指標 ＝2検定・α 0.025。CV の後、各条件の診断値の
 `inner_score` が指定どおりかを `inner_score_reach_problems` で確かめ、違えば止める。**判定の規則は測る前に
-`docs/prereg/m6-inner-score.md` へ凍結した**ので、このモードだけ `--prereg` と `--prereg-sha` が要り、本文の sha256 が
+`docs/prereg/m6-inner-score.md` へ凍結した**ので、`--prereg` と `--prereg-sha` が要り、本文の sha256 が
 一致しなければ exit 2 で止まる（`scripts/prereg.py`）。出力には凍結値と、参考の上位10社超過の差（検定しない・ADR-0069）を
 足す。日中キューの名前は `gate:inner-cv-score`（**積むのは人**＝親 #1112）。**分母は本番から取り、本番が `mse` で
 なくなったら止める**。条件名は基準そのもの（`mse` / `rank_ic`）で、他のモードの条件名と衝突しない。
+
+## 割安の指標を各月末の株価で作り直すモード（`--value-asof`・#1420）
+
+本番の M-2 / M-6 の過去の行の `per`（中身は E/P）・`pbr`・`div_yield`・`nc_ratio` は決算期末の株価で計算した値で、今日の
+予想だけが最新の株価で計算した値を使う。学習パネルの 4 列を、その行の月末の終値で作り直した `asof` と、今の値の
+`fixed`（本番・分母）を比べる:
+
+    python -m scripts.momentum_gate --value-asof --prereg docs/prereg/value-asof.md --prereg-sha <凍結値>
+
+作り直しは間引きの後のパネルに掛ける（`reprice_value_features`）。**行も並びも目的変数も変わらない**＝母集団は動かず、
+共通域は全行になる。値は保存済みの株価との比ではなく、1株利益などの材料から計算し直す（後の株価が残った行や、材料だけ
+直って古いまま残った指標を引き継がない）。作り直せない値（無配の配当利回り等）は元のまま残し、列ごとの行数を出す。
+M-6 の規模の中立化に使う時価総額は両側とも今のまま（差を 4 列に絞る）。M-1 は測らない（交差項は作り直さない）。
+特徴量が 1 行も変わらなければ CV の前に止まる（`count_changed_rows`）。**採否は事前登録の規則
+（`value_asof_decision`・EWC・ADR-0084）で読み**、下の検定の表と verdict の行（定常ブートストラップ）は他のモードと
+同じ形の参考。日中キューの名前は `gate:value-asof`（**積むのは人**。#1420 の古い行の書き戻しが済んでから）。
 
 ## 規模で中立化した順位を比べるモード（`--size-neutral`・#970）
 
@@ -526,7 +542,7 @@ from database import (  # noqa: E402
 )
 import index_event_study as S  # noqa: E402
 import index_events as IE  # noqa: E402
-from model_stats import paired_ic_significance  # noqa: E402
+from model_stats import paired_ewc_significance, paired_ic_significance  # noqa: E402
 from plugins import get_plugin  # noqa: E402
 from plugins.macro_ensemble import _align  # noqa: E402
 from plugins.macro_snapshots import (  # noqa: E402
@@ -543,11 +559,13 @@ from plugins.macro_snapshots import (  # noqa: E402
     get_producer_scores,
     load_fill_sources,
     load_market_caps,
+    load_value_sources,
     log_market_cap_by_ym,
     neutralize_size_by_ym,
     oof_backtest,
     preload_macro,
     quantile_period_ok,
+    reprice_value_features,
     risk_by_ym,
     size_slope,
     use_fin_rows,
@@ -666,6 +684,8 @@ class Cond(NamedTuple):
     earnings_yield: bool = _M2M6_EARNINGS_YIELD
     # 財務特徴量から外す列（#1145）。本番は `()`。M-2 / M-6 のパネルにだけ効く（`_build`）
     fin_drop: tuple[str, ...] = ()
+    # 割安の 4 列を各月末の株価で作り直すか（#1420）。本番は False。M-2 / M-6 のパネルにだけ効く（`_build`）
+    value_asof: bool = False
 
 
 CONDS: dict[str, bool] = {"off": False, "on": True}
@@ -797,6 +817,16 @@ INNER_CV_SCORE_BASE_COND = "mse"
 INNER_CV_SCORE_MODELS = ["elasticnet"]
 # 事前登録の文書（リポジトリの根からの相対パス）。日中キューの argv と CLI の照合が同じ文書を指す。
 INNER_CV_SCORE_PREREG = "docs/prereg/m6-inner-score.md"
+
+# 割安の指標を各月末の株価で作り直すモード（`--value-asof`・#1420）。**基準は本番の構成**（決算期末の株価で計算した
+# 値 `fixed`）。**条件は事前登録（`docs/prereg/value-asof.md`）したこの2つに固定する**。行は増減しない。
+VALUE_ASOF_CONDS: dict[str, bool] = {"fixed": False, "asof": True}
+VALUE_ASOF_BASE_COND = "fixed"
+VALUE_ASOF_MODELS = ["xgb_m2", "elasticnet"]
+VALUE_ASOF_PREREG = "docs/prereg/value-asof.md"
+# 採否の規則の数（事前登録 §4 の写し）。rank-IC の差の平均がこれを下回ったら、有意でなくても採らない。
+VALUE_ASOF_MIN_IC_DIFF = -0.01
+VALUE_ASOF_ALPHA = 0.05
 
 # M-2 の early stopping の検証集合の取り方を比べるモード（`--valid-split`・#976）。**基準は本番の構成**（M-2 本体の
 # `macro_gbdt._VALID_SPLIT`・`rows`）で、書き写さずにそこから取る。条件名は {名前: 取り方}。取り方は関数の選択肢
@@ -943,10 +973,11 @@ def build_conditions(windows: list[int] | None = None,
                     train_exclude_index: bool = False,
                     earnings_yield: bool = False,
                     inner_cv_score: bool = False,
-                    fin_drop: bool = False) -> dict[str, Cond]:
+                    fin_drop: bool = False,
+                    value_asof: bool = False) -> dict[str, Cond]:
     """条件集合 {名前: Cond} を作る。
 
-    19のモードがある。**同時に使えるのは1つだけ**（下記）:
+    20のモードがある。**同時に使えるのは1つだけ**（下記）:
 
       既定           … ADR-0045 の昇格ゲートと完全に同じ2条件（`off` / `on`・マクロは ON のまま）
       `windows`      … モメンタム無し ＋ 各窓（#592・ADR-0050）
@@ -967,6 +998,7 @@ def build_conditions(windows: list[int] | None = None,
       `earnings_yield` … PER の列を使う ＋ 益利回り E/P へ差し替える（#1082）。他の軸は本番構成に固定
       `inner_cv_score` … M-6 の α・l1_ratio を内側 CV の二乗誤差で選ぶ ＋ rank-IC で選ぶ（#1116）。**パネルは2条件で同一**・M-6 だけ
       `fin_drop`     … 財務特徴量 25 列 ＋ 減価償却を外す ＋ 営業利益系と減価償却を外す（#1145）。他の軸は本番構成に固定
+      `value_asof`   … 割安の 4 列を決算期末の株価で計算した値 ＋ 各月末の株価で作り直した値（#1420）。**行は2条件で同一**
 
     `inner_cv_purge` / `inner_cv_score` / `valid_split` / `subsample` の `Cond` は2条件で違うが、違うのは CV へ渡す opts だけで、
     パネルの鍵からは外す（`panel_cond`）。`models` を渡したときはその軸を持つモデルだけであることを確かめる。
@@ -1004,7 +1036,8 @@ def build_conditions(windows: list[int] | None = None,
              ("--size-neutral", size_neutral), ("--valid-split", valid_split),
              ("--inner-cv-purge", inner_cv_purge), ("--subsample", subsample),
              ("--train-exclude-index", train_exclude_index), ("--earnings-yield", earnings_yield),
-             ("--inner-cv-score", inner_cv_score), ("--fin-drop", fin_drop)]
+             ("--inner-cv-score", inner_cv_score), ("--fin-drop", fin_drop),
+             ("--value-asof", value_asof)]
     picked = [name for name, on in modes if on]
     if len(picked) > 1:
         raise ValueError(
@@ -1083,6 +1116,12 @@ def build_conditions(windows: list[int] | None = None,
         # PER の列を E/P に差し替えるかだけ。他の軸はすべて本番構成（#1082）。
         return {name: Cond(False, MOM_WINDOW, earnings_yield=flag)
                 for name, flag in EARNINGS_YIELD_CONDS.items()}
+    if value_asof:
+        # 割安の 4 列を各月末の株価で作り直すかだけ。他の軸はすべて本番構成（#1420）。
+        if models and set(models) != set(VALUE_ASOF_MODELS):
+            raise ValueError(f"--value-asof は M-2 と M-6（{', '.join(VALUE_ASOF_MODELS)}）を必ず両方測る。採否は両方の結果で"
+                             "決め、M-1 は交差項を持つので作り直した列と食い違う（#1420・docs/prereg/value-asof.md）")
+        return {name: Cond(False, MOM_WINDOW, value_asof=flag) for name, flag in VALUE_ASOF_CONDS.items()}
     if valid_split:
         # M-2 の early stopping の検証集合の取り方だけを差し替える。他の軸はすべて本番構成。パネルは2条件で同一
         # （`panel_cond`）。M-6・M-1 にこの軸は無い（#976）。
@@ -1188,6 +1227,7 @@ def base_of(conds: dict[str, Cond], default_max_features: int | None = None) -> 
     内側 CV の選ぶ基準のモードの分母も**本番の構成**（`mse`・#1116）。この軸もパネルを動かさない。
     行の抽出の割合のモードの分母も**本番の構成**（`subsample_` ＋ `macro_gbdt._SUBSAMPLE`・#989）。この軸もパネルを動かさない。
     学習 fold の除外のモードの分母も**本番の構成**（全行で学習する `keep_index`・#1068）。この軸もパネルを動かさない。
+    割安の指標の作り直しのモードの分母も**本番の構成**（決算期末の株価のまま `fixed`・#1420）。この軸は行を動かさない。
     規模の中立化のモードの分母も**本番の構成**（予測そのまま `raw`）。この軸もパネルを動かさない。
     リスク軸モードの分母も**本番の構成**だが、モデルごとに違う（M-1 は `r2`・M-6 は `mu_only`）ので
     ここでは決めない。`main` はリスク軸モードでは `risk_base_cond` を使う（#808）。
@@ -1197,7 +1237,7 @@ def base_of(conds: dict[str, Cond], default_max_features: int | None = None) -> 
                  DE_EXCLUDE_BASE_COND, SIZE_NEUTRAL_BASE_COND,
                  VALID_SPLIT_BASE_COND, INNER_CV_PURGE_BASE_COND, SUBSAMPLE_BASE_COND,
                  TRAIN_EXCLUDE_INDEX_BASE_COND, EARNINGS_YIELD_BASE_COND, INNER_CV_SCORE_BASE_COND,
-                 FIN_DROP_BASE_COND):
+                 FIN_DROP_BASE_COND, VALUE_ASOF_BASE_COND):
         if cand in conds:
             return cand
     prod = maxfeat_cond_name(default_max_features) if default_max_features else None
@@ -1233,7 +1273,8 @@ MODE_SUFFIX: dict[str, str] = {"default": "", "windows": "", "macro": "_macro",
                                "train_exclude_index": "_train_exclude_index",
                                "earnings_yield": "_earnings_yield",
                                "inner_cv_score": "_inner_cv_score",
-                               "fin_drop": "_fin_drop"}
+                               "fin_drop": "_fin_drop",
+                               "value_asof": "_value_asof"}
 
 
 def mode_of(windows: list[int] | None = None, macro: bool = False,
@@ -1244,7 +1285,7 @@ def mode_of(windows: list[int] | None = None, macro: bool = False,
             valid_split: bool = False, inner_cv_purge: bool = False,
             subsample: bool = False, train_exclude_index: bool = False,
             earnings_yield: bool = False, inner_cv_score: bool = False,
-            fin_drop: bool = False) -> str:
+            fin_drop: bool = False, value_asof: bool = False) -> str:
     """測定モードの名前を返す（`build_conditions` と同じ引数から1箇所で導出する）。
 
     **#615 で足した2モードは、ここを持たないまま別モードの名前で出力されていた**——
@@ -1275,6 +1316,8 @@ def mode_of(windows: list[int] | None = None, macro: bool = False,
         return "earnings_yield"
     if fin_drop:
         return "fin_drop"
+    if value_asof:
+        return "value_asof"
     if size_neutral:
         return "size_neutral"
     if valid_split:
@@ -1324,6 +1367,9 @@ _AXIS_VERDICTS: dict[str, tuple[str, str]] = {
     # 共通域は 25 列が揃った行だけ（keep 側 ⊂ 外す側）。広がった社の効果は raw の水準と社数で読む（#1145）。
     "fin_drop": ("FIN DROP AXIS [common domain = rows complete on all 25 columns; read raw and companies for added rows]",
                  "dropping the op / da feature columns did not beat keeping all 25"),
+    # 行は2条件で同一で、差は割安の 4 列の値だけ。採否は事前登録の規則で読む——この行は差が残ったかだけを言う（#1420）。
+    "value_asof": ("VALUE ASOF AXIS [same rows on both sides; judged by docs/prereg/value-asof.md]",
+                   "valuation features rebuilt at each month-end price did not beat the period-end-price ones"),
     "fin_fill": ("FIN FILL AXIS [common domain = rows complete before filling; read raw for filled rows]",
                  "the other handling of no-dividend / no-R&D blanks (fill with 0 vs drop the rows) "
                  "did not beat the production one"),
@@ -1666,7 +1712,7 @@ def _build(kind: str, args, prices_by_co, fin_by_co, companies, macro_cache,
            use_momentum: bool, mom_window: int, use_macro: bool = True,
            build_interactions: bool = True, max_features: int | None = None,
            demean_target: bool = False, fin_nan_ok: bool = False,
-           fin_drop: tuple[str, ...] = ()) -> tuple:
+           fin_drop: tuple[str, ...] = (), value_sources: dict | None = None) -> tuple:
     """種別の本番 config のまま、条件の軸だけ差し替えて構築する。
 
     `use_macro=False` はマクロ系列名を空にする（#604）——`macro_risk_return.execute` の
@@ -1702,6 +1748,9 @@ def _build(kind: str, args, prices_by_co, fin_by_co, companies, macro_cache,
 
     `fin_drop`（#1145）は財務特徴量から外す列。外した列は空欄の判定にも使わないので母集団が広がる。
     **M-1 には効かせない**（M-1 は BIC が列を選び、`--fin-drop` は M-2 / M-6 だけを測る）。
+
+    `value_sources`（#1420）は割安の 4 列を各月末の株価で作り直す材料（`load_value_sources`）。None なら作り直さない。
+    間引いた後に掛ける（使わない行を計算しない）。**M-1 には効かせない**（交差項は元の値で作られていて食い違う）。
     """
     plugin_name = "macro_risk_return" if kind == "m1" else "macro_gbdt"
     params = coerce_params(get_plugin(plugin_name).params_schema(), {})
@@ -1720,6 +1769,10 @@ def _build(kind: str, args, prices_by_co, fin_by_co, companies, macro_cache,
         **extra,
     )
     s, m, i = _thin(samples_by_ym, meta_by_ym, ids_by_ym, args.stride)
+    if value_sources is not None and kind != "m1":
+        s, stats = reprice_value_features(s, i, feats, fin_by_co, prices_by_co, value_sources)
+        print(f"[value_asof/{kind}] rebuilt at the month-end price: "
+              + " ".join(f"{f}={n['repriced']}(kept {n['kept']})" for f, n in stats.items()), flush=True)
     if demean_target:
         s = demean_target_by_month(s)
     if kind == "m1":
@@ -2285,25 +2338,67 @@ def inner_cv_score_decision(sigs: dict, alpha: float, model: str = "elasticnet",
             "rank_ic_better": ic_better, "short_side_spread_worse": short_worse, "alpha": alpha}
 
 
+def value_asof_decision(common_results: dict, models: list[str] = VALUE_ASOF_MODELS,
+                        cond: str = "asof", base: str = VALUE_ASOF_BASE_COND) -> dict:
+    """事前登録（`docs/prereg/value-asof.md` §4）の判定を、共通域の期別系列から機械的に出す（#1420）。
+
+    `common_results` は {"条件|モデル": `oof_backtest` の返り値}。モデルごとに rank-IC と売り側spread の差（`asof` −
+    `fixed`）を EWC で検定する（ADR-0084・両側・**検定の数で補正しない**——補正すると悪化を見つけにくくなり、採る側に
+    甘くなる）。規則（「悪くならなければ採る」・2026-12-12 のユーザー判断）:
+
+      1. どれか 1 つでも悪化の条件（rank-IC の差の平均が `VALUE_ASOF_MIN_IC_DIFF` 未満・rank-IC か売り側spread の差が
+         有意に負）に当たれば `keep`
+      2. 検定が出ない組（共通の期が 15 未満）があれば `undecidable`（差なしとは書かない）
+      3. それ以外は `adopt`
+
+    **規則を変えるなら文書を凍結し直す**（この関数は文書の §4 を写したもの）。
+    """
+    tests: dict[str, dict | None] = {}
+    worse: list[str] = []
+    missing: list[str] = []
+    for model in models:
+        a, b = common_results[f"{cond}|{model}"], common_results[f"{base}|{model}"]
+        for metric, key in METRICS:
+            sig = paired_ewc_significance(a.get(key) or {}, b.get(key) or {}, alpha=VALUE_ASOF_ALPHA)
+            tests[f"{model}|{metric}"] = sig
+            if sig is None:
+                missing.append(f"{model}|{metric}")
+                continue
+            if sig["significant"] and sig["mean"] < 0:
+                worse.append(f"{model}|{metric}: significantly negative")
+            elif metric == "rank_ic" and sig["mean"] < VALUE_ASOF_MIN_IC_DIFF:
+                worse.append(f"{model}|{metric}: mean below {VALUE_ASOF_MIN_IC_DIFF}")
+    decision = "keep" if worse else "undecidable" if missing else "adopt"
+    return {"decision": decision, "worse": worse, "undecidable_tests": missing, "tests": tests,
+            "alpha": VALUE_ASOF_ALPHA, "min_rank_ic_diff": VALUE_ASOF_MIN_IC_DIFF}
+
+
+# 事前登録が要るモード {CLI のフラグ: (args の属性, 文書)}。ここに無いモードは --prereg を受け取らない。
+PREREG_MODES: dict[str, tuple[str, str]] = {
+    "--inner-cv-score": ("inner_cv_score", INNER_CV_SCORE_PREREG),
+    "--value-asof": ("value_asof", VALUE_ASOF_PREREG),
+}
+
+
 def prereg_stamp_for(args) -> dict | None:
-    """事前登録の照合（#1116）。`--inner-cv-score` だけ `--prereg` と `--prereg-sha` を必須にし、文書がこのモードの
-    もの（`INNER_CV_SCORE_PREREG`）で、本文の sha256 が凍結値と一致するときだけ印を返す。外れたら exit 2 で
-    重い計算の前に止まる（`scripts.prereg`）。他のモードでは渡されても使わないので止める（測ったつもりの取り違え）。
+    """事前登録の照合（#1116・#1420）。`PREREG_MODES` のモードだけ `--prereg` と `--prereg-sha` を必須にし、文書がその
+    モードのもので、本文の sha256 が凍結値と一致するときだけ印を返す。外れたら exit 2 で重い計算の前に止まる
+    （`scripts.prereg`）。他のモードでは渡されても使わないので止める（測ったつもりの取り違え）。
     """
     from scripts import prereg
 
-    if not args.inner_cv_score:
+    picked = [(flag, doc) for flag, (attr, doc) in PREREG_MODES.items() if getattr(args, attr)]
+    if not picked:
         if args.prereg or args.prereg_sha:
-            raise SystemExit("--prereg / --prereg-sha は --inner-cv-score と一緒にしか使えません")
+            raise SystemExit(f"--prereg / --prereg-sha は {' / '.join(PREREG_MODES)} と一緒にしか使えません")
         return None
+    flag, doc = picked[0]          # 2つ同時の指定は `build_conditions` が止める
     if not args.prereg or not args.prereg_sha:
-        print(f"[prereg] NG: --inner-cv-score には --prereg {INNER_CV_SCORE_PREREG} と --prereg-sha が要る",
-              file=sys.stderr)
+        print(f"[prereg] NG: {flag} には --prereg {doc} と --prereg-sha が要る", file=sys.stderr)
         raise SystemExit(prereg.EXIT_MISMATCH)
     stamp = prereg.stamp_from_args(args)
-    if stamp["prereg_path"] != INNER_CV_SCORE_PREREG:
-        print(f"[prereg] NG: --inner-cv-score の事前登録は {INNER_CV_SCORE_PREREG}（指定: {stamp['prereg_path']}）",
-              file=sys.stderr)
+    if stamp["prereg_path"] != doc:
+        print(f"[prereg] NG: {flag} の事前登録は {doc}（指定: {stamp['prereg_path']}）", file=sys.stderr)
         raise SystemExit(prereg.EXIT_MISMATCH)
     print(f"[prereg] OK: {stamp['prereg_path']} sha256={stamp['prereg_sha256']}", flush=True)
     return stamp
@@ -2736,6 +2831,10 @@ def main() -> None:
                     help="財務特徴量の列を外すモード（25 列の keep と、da_intensity を外す drop_da と、営業利益系 5 列と "
                          f"da_intensity を外す drop_op_da を共通域で比べる・#1145）。モデル既定は {','.join(FIN_DROP_MODELS)}。"
                          "外す側は空欄の判定に使う列も減るので母集団が広がる。他モードと併用不可")
+    ap.add_argument("--value-asof", dest="value_asof", action="store_true",
+                    help="割安の指標のモード（per（E/P）・pbr・div_yield・nc_ratio を決算期末の株価で計算した fixed＝本番と、"
+                         f"各月末の株価で作り直した asof を比べる・#1420）。行は2条件で同一。モデル既定は {','.join(VALUE_ASOF_MODELS)}。"
+                         f"--prereg {VALUE_ASOF_PREREG} と --prereg-sha が必須。他モードと併用不可")
     ap.add_argument("--valid-split", dest="valid_split", action="store_true",
                     help="M-2 の early stopping の検証集合のモード（末尾の月を丸ごと取る valid_months＝本番（#987）と、"
                          "末尾の行で取る valid_rows を共通域で比べる・#976）。パネルは2条件で同一。"
@@ -2750,7 +2849,8 @@ def main() -> None:
                          "の平均で選ぶ rank_ic を共通域で比べる・#1116）。パネルは2条件で同一。モデルは "
                          f"{','.join(INNER_CV_SCORE_MODELS)} だけ。--prereg {INNER_CV_SCORE_PREREG} と --prereg-sha が必須。"
                          "他モードと併用不可")
-    ap.add_argument("--prereg", help=f"事前登録文書のパス（--inner-cv-score だけ・{INNER_CV_SCORE_PREREG}）")
+    ap.add_argument("--prereg", help="事前登録文書のパス（"
+                    + "・".join(f"{flag} は {doc}" for flag, (_a, doc) in PREREG_MODES.items()) + "）")
     ap.add_argument("--prereg-sha", help="事前登録の凍結値（本文の sha256・追記節に記録したもの）")
     ap.add_argument("--subsample", dest="subsample", action="store_true",
                     help="M-2 の行の抽出の割合のモード（木ごとに学習行の一部を抽出する本番の割合と、抽出を止める割合を"
@@ -2806,6 +2906,8 @@ def main() -> None:
         default_models = EARNINGS_YIELD_MODELS
     elif args.fin_drop:
         default_models = FIN_DROP_MODELS
+    elif args.value_asof:
+        default_models = VALUE_ASOF_MODELS
     elif args.valid_split:
         default_models = VALID_SPLIT_MODELS
     elif args.inner_cv_purge:
@@ -2854,7 +2956,7 @@ def main() -> None:
                                  train_exclude_index=args.train_exclude_index,
                                  earnings_yield=args.earnings_yield,
                                  inner_cv_score=args.inner_cv_score,
-                                 fin_drop=args.fin_drop)
+                                 fin_drop=args.fin_drop, value_asof=args.value_asof)
     except ValueError as e:
         raise SystemExit(str(e))
     # 列数モードの分母は本番値（プラグイン既定）。**ここで数値を書き写さない**。
@@ -2911,7 +3013,7 @@ def main() -> None:
                    valid_split=args.valid_split, inner_cv_purge=args.inner_cv_purge,
                    subsample=args.subsample, train_exclude_index=args.train_exclude_index,
                    earnings_yield=args.earnings_yield, inner_cv_score=args.inner_cv_score,
-                   fin_drop=args.fin_drop)
+                   fin_drop=args.fin_drop, value_asof=args.value_asof)
     default_out = f"momentum_gate{MODE_SUFFIX[mode]}.json"
     if mode == "risk_axis" and models != RISK_MODELS:
         # M-1 と M-6 は分母が違い別々に回す（#808）。同じファイルへ書くと後の run が前の結果を消す。
@@ -2967,6 +3069,8 @@ def main() -> None:
         ey_sources = (load_earnings_yields(db)
                       if any(fin_source_key(c, MODEL_SPECS[m][2])[3]
                              for c in conds.values() for m in models) else {})
+        # 割安の指標の作り直しの材料（#1420）。使う条件があるときだけ、CPU 計算の前に読む
+        value_sources = load_value_sources(db) if any(c.value_asof for c in conds.values()) else None
         if mode == "train_exclude_index":
             # 台帳は CPU 計算の前に読む。読めなければ止める（空の群で回ると「差なし」だけが残る）。
             try:
@@ -3021,7 +3125,8 @@ def main() -> None:
                         kind, args, prices_by_co, fin_src, companies,
                         macro_cache, c.use_momentum, c.momentum_window,
                         c.use_macro, c.build_interactions, c.max_features,
-                        c.demean_target, fin_nan_ok=c.fin_nan_ok, fin_drop=c.fin_drop)
+                        c.demean_target, fin_nan_ok=c.fin_nan_ok, fin_drop=c.fin_drop,
+                        value_sources=value_sources if c.value_asof else None)
                 s, m, i, feats = built[(pc, kind)]
                 panels[(cond, kind)] = (s, m, i, feats)
                 st = _panel_stats(s, i, feats)
@@ -3041,6 +3146,7 @@ def main() -> None:
                       f"fin_blank={'nan' if c.fin_nan_ok else 'drop'} "
                       f"de_null_inds={len(c.de_null_industries)} "
                       f"fin_fill={'on' if c.fin_fill else 'off'} "
+                      f"value={'asof' if c.value_asof else 'fixed'} "
                       f"inner_cv={c.inner_cv} "
                       f"valid_split={c.valid_split} "
                       f"subsample={c.subsample} "
@@ -3077,6 +3183,18 @@ def main() -> None:
                 raise SystemExit(
                     f"中止: 行の基準を切り替えても特徴量が1行も変わっていません {changed_rows}。"
                     "TTM 行が as-of の選択で1行も選ばれていない可能性がある")
+
+        # 割安の指標のモードも同じ（#1420）。作り直した値が1行も違わなければ「差なし」だけが残る。
+        if mode == "value_asof":
+            for kind in kinds:
+                n = count_changed_rows(panels[(base, kind)], panels[("asof", kind)])
+                changed_rows[f"asof|{kind}"] = n
+                print(f"[asof/{kind}] rows whose features differ from {base}: {n} "
+                      f"/ {stats[f'{base}|{kind}']['samples']}", flush=True)
+            if not all(changed_rows.values()):
+                raise SystemExit(f"中止: 割安の指標を作り直しても特徴量が1行も変わっていません {changed_rows}")
+            print("[note] both sides have the same rows and targets; the only difference is the price date "
+                  "behind per (E/P) / pbr / div_yield / nc_ratio", flush=True)
 
         # 目的変数モードでも、変換が**断面まで届いたか**を CV の前に確かめる（#615）。
         # 両条件が同じパネルのまま走ると、fin_rows と同じく「差なし」だけが残る。
@@ -3535,6 +3653,23 @@ def main() -> None:
     # 選ぶ基準のモード（#1116）: 事前登録の判定と、参考の上位10社超過（検定しない・ADR-0069）。
     prereg_decision: dict | None = None
     top_k_reference: dict | None = None
+    if mode == "value_asof":
+        # 事前登録の判定（EWC・上の表とは検定が違う）と、参考の上位10社超過（検定しない・ADR-0069）。
+        prereg_decision = value_asof_decision(common_results, models)
+        print(f"\n=== preregistered tests ({VALUE_ASOF_PREREG}; EWC, two-sided alpha={VALUE_ASOF_ALPHA}) ===",
+              flush=True)
+        for key, sig in prereg_decision["tests"].items():
+            print(f"  {key:<32} " + ("cannot judge (common periods below the minimum)" if sig is None else
+                  f"diff={_num(sig['mean'])} CI=[{_num(sig['ci_lo'])}, {_num(sig['ci_hi'])}] "
+                  f"p={sig['p_value']} n={sig['n_common']}"), flush=True)
+        top_k_reference = {m: top_k_paired_reference(common_results[f"asof|{m}"], common_results[f"{base}|{m}"],
+                                                     OPERATIONAL_TOP_K) for m in models}
+        print(f"=== reference (not tested): top-{OPERATIONAL_TOP_K} excess return asof - {base} "
+              + " ".join(f"{m}={_num(r['mean_diff'])}(n={r['n_common']})" for m, r in top_k_reference.items())
+              + " ===", flush=True)
+        print(f"=== preregistered decision ({VALUE_ASOF_PREREG}) === {prereg_decision['decision']} "
+              f"(worse: {', '.join(prereg_decision['worse']) or '-'} / "
+              f"cannot judge: {', '.join(prereg_decision['undecidable_tests']) or '-'})", flush=True)
     if mode == "inner_cv_score":
         prereg_decision = inner_cv_score_decision(sigs, alpha)
         top_k_reference = top_k_paired_reference(common_results["rank_ic|elasticnet"],
@@ -3650,7 +3785,8 @@ def main() -> None:
                               "subsample": c.subsample,
                               "train_exclude_index": c.train_exclude_index,
                               "earnings_yield": c.earnings_yield,
-                              "fin_drop": list(c.fin_drop)}
+                              "fin_drop": list(c.fin_drop),
+                              "value_asof": c.value_asof}
                        for name, c in conds.items()},
         "mode": mode,
         "base_cond": base,
@@ -3730,8 +3866,8 @@ def main() -> None:
         "regressed": regressed,
         "verdict": verdict,
     }
-    if mode == "inner_cv_score":
-        # 凍結値と判定（#1116）。読む人が「どの規則で測った結果か」を中身だけで確かめられるようにする。
+    if prereg_stamp is not None:
+        # 凍結値と判定（#1116・#1420）。読む人が「どの規則で測った結果か」を中身だけで確かめられるようにする。
         payload.update(prereg_stamp or {})
         payload["prereg_decision"] = prereg_decision
         payload["top_k_reference"] = top_k_reference

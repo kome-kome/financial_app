@@ -149,6 +149,14 @@ class TestModesAreMutuallyExclusive:
         (dict(inner_cv_purge=True, inner_cv_score=True)),
         (dict(subsample=True, inner_cv_score=True)),
         (dict(earnings_yield=True, inner_cv_score=True)),
+        # 割安の指標の作り直しのモード（#1420）は per の列を earnings_yield と、財務の列を fin_drop / fin_fill と共有する。
+        (dict(windows=[3], value_asof=True)),
+        (dict(fin_rows=True, value_asof=True)),
+        (dict(fin_fill=True, value_asof=True)),
+        (dict(earnings_yield=True, value_asof=True)),
+        (dict(fin_drop=True, value_asof=True)),
+        (dict(size_neutral=True, value_asof=True)),
+        (dict(inner_cv_score=True, value_asof=True)),
     ]
 
     @pytest.mark.parametrize("kwargs", PAIRS)
@@ -351,7 +359,7 @@ class TestDemeanMainWiring:
         src = inspect.getsource(momentum_gate.main)
         assert src.count("demean_target=args.demean_target") == 2   # build_conditions / mode_of
         # _build へ渡す（#938 で後ろに fin_nan_ok が続く形になった）
-        assert "c.demean_target, fin_nan_ok=c.fin_nan_ok, fin_drop=c.fin_drop)" in src
+        assert "c.demean_target, fin_nan_ok=c.fin_nan_ok, fin_drop=c.fin_drop," in src
         assert "demean_reach_problems(" in src
         assert "DEMEAN_MODELS" in src
 
@@ -671,6 +679,7 @@ class TestOutputNamesTheModeThatWasMeasured:
         (dict(inner_cv_purge=True), "inner_cv_purge"),
         (dict(inner_cv_score=True), "inner_cv_score"),
         (dict(subsample=True), "subsample"),
+        (dict(value_asof=True), "value_asof"),
     ])
     def test_mode_follows_the_flag(self, kwargs, want):
         assert mode_of(**kwargs) == want
@@ -680,7 +689,7 @@ class TestOutputNamesTheModeThatWasMeasured:
                                     "fin_rows", "demean_target", "risk_axis", "fin_nan",
                                     "de_exclude", "fin_fill", "size_neutral",
                                     "valid_split", "inner_cv_purge", "subsample", "train_exclude_index",
-                                    "earnings_yield", "inner_cv_score", "fin_drop"}
+                                    "earnings_yield", "inner_cv_score", "fin_drop", "value_asof"}
 
     def test_demean_mode_writes_its_own_file(self):
         """既定の `momentum_gate.json` を上書きしない（どの軸の結果かがファイル名で分かる）。"""
@@ -707,6 +716,7 @@ class TestOutputNamesTheModeThatWasMeasured:
         ("inner_cv_score", 2,
          "INNER CV SCORE AXIS [M-6 only; same panel on both sides; judged by docs/prereg/m6-inner-score.md]"),
         ("subsample", 2, "SUBSAMPLE AXIS [M-2 only; same panel on both sides]"),
+        ("value_asof", 2, "VALUE ASOF AXIS [same rows on both sides; judged by docs/prereg/value-asof.md]"),
         ("size_neutral", 2,
          "SIZE NEUTRAL AXIS [same CV; rows without market cap dropped from both sides]"),
     ])
