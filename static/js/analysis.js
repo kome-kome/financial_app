@@ -151,6 +151,7 @@ const PLUGIN_TAB_MAP = {
   'net_cash_analysis':  'net_cash',
   'backtest':           'backtest',   // 特例エントリ。既存の静的タブ #tab-backtest を使用
   'model_comparison':   'model_comparison',   // 特例エントリ。静的タブ #tab-model_comparison を使用
+  'virtual_portfolio':  'virtual_portfolio',  // 特例エントリ。静的タブ #tab-virtual_portfolio を使用
   'macro_risk_return':  'macro_risk_return',
   'macro_gbdt':         'macro_gbdt',
   'macro_dlm':          'macro_dlm',
@@ -1282,6 +1283,96 @@ function _renderBtMulti(data) {
   }).join('');
 }
 
+// ── 仮想運用（#1424・ADR-0085）────────────────────────────────────────────────
+// 計算はすべてサーバー（virtual_portfolio.py）。画面は返ってきた値を並べるだけで、規則の数字も書き写さない。
+let _vpLoaded = false;
+
+function loadVirtualPortfolioOnce() {
+  if (_vpLoaded) return;
+  _vpLoaded = true;
+  loadVirtualPortfolio();
+}
+
+async function loadVirtualPortfolio() {
+  try {
+    renderVirtualPortfolio(await apiFetch('/api/portfolio/virtual'));
+  } catch (e) {
+    _vpLoaded = false;   // 次にタブを開いたときに読み直す
+    document.getElementById('vp-empty').textContent = '仮想運用の成績を読めませんでした: ' + _errDetail(e);
+  }
+}
+
+const _vpMonth = ym => `${ym.slice(0, 4)}年${Number(ym.slice(5))}月`;
+
+function _vpJudgeText(judge, years, rule) {
+  const stop = Math.round(rule.stop_drawdown * 100);
+  const out = [];
+  if (judge.stop) out.push(`<span class="text-amber">⚠ 高値から ${stop}% を超えて下落しました。決めてある線なので、新規の買いを止めて見直してください。</span>`);
+  if (judge.review) out.push(`<span class="text-amber">⚠ 12 か月の成績が ${Number(rule.review_years)} 回続けて TOPIX を下回りました。運用の方法を見直す条件に当たります。</span>`);
+  if (judge.beating == null) {
+    const now = years[years.length - 1];
+    out.push(`始めてから 12 か月たっていないので、成功かどうかはまだ判定しません${now ? `（今のところ TOPIX との差は ${_pfPct(now.excess)}）` : ''}。`);
+  } else {
+    const last = years.filter(y => y.complete).pop();
+    out.push(`直近の 12 か月（${esc(last.from)} 〜 ${esc(last.to)}）は TOPIX を<b>${judge.beating ? '上回りました' : '下回りました'}</b>（差 ${_pfPct(last.excess)}）。`);
+  }
+  return out.join('<br>');
+}
+
+function renderVirtualPortfolio(d) {
+  const empty = document.getElementById('vp-empty');
+  if (!d.available) { empty.textContent = d.reason; return; }
+  const r = d.rule;
+  const first = _vpMonth(d.start_month);
+  document.getElementById('vp-rule').textContent =
+    `規則: M-6 と M-2 の予測の上位 ${r.top_k} 社ずつを等しい金額で買い、${r.rebalance_months} か月ごとに各 ${r.sell_k} 社を入れ替えます。`
+    + `売買のコストは片道 ${(r.cost_bps / 100).toFixed(1)}%。始める月の運の影響を減らすため、1 か月ずつずらした ${r.n_paths} 本の平均を出します。`;
+  document.getElementById('vp-notes').innerHTML =
+    (d.problems || []).map(p => `<span class="text-amber">⚠ ${esc(p)}</span>`).join('<br>');
+
+  const by = Object.fromEntries(d.groups.map(g => [g.key, g]));
+  const total = by.combined;
+  const bought = total.paths.some(p => p.n_holdings);
+  empty.classList.toggle('hidden', d.started);
+  empty.textContent = d.started ? '' : bought
+    ? `${first}の予測を写しました。写した後の最初の週末の終値で買ったことにするので、成績はその翌週から出ます。`
+    : `まだ始まっていません。${first}の初めに写す予測から始めます。それより前の写しは、株式分割の扱いの誤りで歪んでいるため使いません。`;
+  document.getElementById('vp-body').classList.toggle('hidden', !d.started);
+  document.getElementById('vp-detail-card').classList.toggle('hidden', !bought);
+
+  const td = html => `<td style="text-align:right">${html}</td>`;
+  const dd = x => (x == null ? '-' : `${(x * 100).toFixed(1)}%`);
+  const muted = 'color:var(--text-muted)';
+  if (d.started) {
+    const s = total.summary;
+    document.getElementById('vp-judge').innerHTML =
+      `測った期間: ${esc(s.start)} 〜 ${esc(s.asof)}（${Number(s.n_weeks)} 週）<br>` + _vpJudgeText(total.judge, total.years, r);
+    document.getElementById('vp-groups').innerHTML = d.groups.map(g => `<tr>
+        <td style="font-weight:${g.key === 'combined' ? 600 : 400}">${esc(g.label)}</td>
+        ${td(_pfPct(g.summary.total_return))}${td(_pfPct(g.summary.bench_return))}${td(_pfPct(g.summary.excess))}
+        ${td(dd(g.summary.max_drawdown))}${td(dd(g.summary.bench_max_drawdown))}
+      </tr>`).join('');
+  }
+  document.getElementById('vp-paths').innerHTML = total.paths.map((p, i) => `<tr>
+      <td>${esc(_vpMonth(p.first_month))}</td>${td(Number(p.n_rebalances))}
+      ${d.groups.map(g => td(_pfPct(g.paths[i].excess))).join('')}
+    </tr>`).join('');
+  document.getElementById('vp-months').innerHTML = total.months.slice().reverse().map(m => `<tr>
+      <td>${esc(m.month)}</td>${td(_pfPct(m.ret))}${td(_pfPct(m.bench_ret))}${td(_pfPct(m.excess))}
+    </tr>`).join('') || `<tr><td colspan="4" style="${muted}">まだ 1 週も測れていません</td></tr>`;
+  document.getElementById('vp-holdings').innerHTML = total.paths.filter(p => p.n_holdings).map(p => `
+      <div style="margin-bottom:12px">
+        <div class="text-sm" style="margin-bottom:6px"><b>${esc(_vpMonth(p.first_month))}に始めた分</b>（${Number(p.n_holdings)} 社・${esc(p.last_decided)} の予測で決定${p.pending ? '・次の週末に売買' : ''}）</div>
+        <div style="overflow-x:auto"><table>
+          <thead><tr><th>証券コード</th><th>企業名</th><th>選んだモデル</th></tr></thead>
+          <tbody>${p.holdings.map(h => `<tr>
+            <td>${esc(h.sec_code || '-')}</td>
+            <td><a href="/company/${esc(h.edinet_code)}" class="co-link" target="_blank" rel="noopener">${esc(h.name || h.edinet_code)}</a></td>
+            <td>${esc(h.legs.join('・'))}</td></tr>`).join('')}</tbody>
+        </table></div>
+      </div>`).join('');
+}
+
 // ── モデル比較（OOF・model_comparison.COMPARISON_MODELS の横並び）─────────────
 // 各モデルの oof_backtest（無リーク walk-forward）を1列カードで並べる。指標・分位バーの
 // 視覚言語は _mrrOofHTML（M-1/M-2/M-3 の各パネル）と揃える。
@@ -1587,6 +1678,7 @@ function showTab(t, initial) {
   }
   _loadSaved(t);
   if (t === 'sell_ranking') loadPortfolioOnce();
+  if (t === 'virtual_portfolio') loadVirtualPortfolioOnce();
   if (initial !== true && window.matchMedia(NARROW_LAYOUT_MQ).matches) {
     const main = document.getElementById('analysis-main');
     if (main) main.scrollIntoView({block: 'start'});

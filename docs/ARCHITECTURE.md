@@ -848,7 +848,7 @@ stateDiagram-v2
         Find    : 銘柄を探す\nおすすめ銘柄/ネットキャッシュ/スクリーニング
         Value   : 割安度を測る\nバリュエーション分析 ← 業種別OLS
         Compare : 比較用のモデル\n本番以外の比較ファミリー
-        Verify  : 戦略を検証\nモデル比較 / バックテスト
+        Verify  : 戦略を検証\n仮想運用 / モデル比較 / バックテスト
 
         Predict --> Hold    : サイドバー切替
         Hold    --> Find    : サイドバー切替
@@ -1210,6 +1210,7 @@ graph LR
         PF5["GET /api/portfolio/sell-candidates
 記録の保有を売り候補ランキングにかけた結果（朝の画面用）
 保有なし・判定できないときは ranking=null と理由（読むだけ）"]
+        PF6["GET /api/portfolio/virtual\n仮想運用（写した予測どおりに売買したと仮定した成績）と TOPIX の比較\n合算・M-6・M-2／運用の成功指標（ADR-0085）・読むたびに計算\n閲覧専用の環境では available=false と理由だけ"]
         PF3["POST /api/portfolio/ledger\n買い・売り・分割を1行追記\n（収集ルーター配下＝閲覧専用の環境では 403）"]
         PF4["POST /api/portfolio/ledger/{id}/void\n取消の行を追記（元の行は消さない）"]
     end
@@ -1311,6 +1312,7 @@ graph TB
 | `index_event_notes.py` | バックエンド | 推奨・売り・企業詳細の応答へ、TOPIX の移行措置・新規採用の印と注記を付ける。[詳細](MODULE_REFERENCE.md#index_event_notespy) | index_events.py |
 | `sbi_holdings.py` | バックエンド | SBI 証券の保有証券一覧 CSV と優待一覧を読む純関数（合計照合つき）。`scripts/holdings_report.py` と売り候補ランキングの入力欄が共有する。[詳細](MODULE_REFERENCE.md#sbi_holdingspy) | portfolio_ledger.py |
 | `portfolio_ledger.py` | バックエンド | 売買の記録（`trade_ledger`）から保有・損益・対 TOPIX の期間リターンを導出する（#1222）。記録は追記のみ。[詳細](MODULE_REFERENCE.md#portfolio_ledgerpy) | database.py（遅延 import） |
+| `virtual_portfolio.py` | バックエンド | 仮想運用: 写した予測（`prediction_snapshots`）どおりに今の買い方で売買したと仮定した成績を TOPIX と比べる（#1424・ADR-0085）。運用の成功指標を測る層。DB へは書かない。[詳細](MODULE_REFERENCE.md#virtual_portfoliopy) | portfolio_ledger.py、prediction_snapshots.py・database.py（遅延 import） |
 | `index_events.py` | バックエンド | 指数イベント台帳（ADR-0068）。TOPIX の移行措置・新規採用を公表日 as-of で時点再現する。[詳細](MODULE_REFERENCE.md#index_eventspy) | 標準ライブラリのみ（I/O は database・panel は pandas を遅延 import） |
 | `ttm_composite.py` | バックエンド | TTM 行（直近12か月）の合成（ADR-0051）。夜間に `ttm_financial_records` を全置換する。[詳細](MODULE_REFERENCE.md#ttm_compositepy) | corporate_actions.py, database.py, collector_prices.py |
 | `sysmem.py` | バックエンド | プロセスツリーの常駐メモリと物理メモリの実測の唯一の源（Windows は ctypes・Linux は `/proc`）。[詳細](MODULE_REFERENCE.md#sysmempy) | （標準ライブラリのみ） |
