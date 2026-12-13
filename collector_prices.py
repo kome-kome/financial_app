@@ -752,7 +752,8 @@ async def collect_stock_price_history_jquants(
 
 
 def _update_market_data_latest(db) -> int:
-    """point_in_time=False: 各社の最新レコードのみ、最新株価（daily優先）で更新する。"""
+    """point_in_time=False: 各社の最新レコードを最新株価（daily優先）で更新し、保存値が材料と
+    合わなくなった通期の行を計算し直す。戻り値は前者の社数。"""
 
     subq = (
         db.query(
@@ -790,6 +791,91 @@ def _update_market_data_latest(db) -> int:
 
     _bulk_apply_market_values(db, pending)
     log.info(f"update_market_data_from_history: {len(pending)}社を更新")
+    _refresh_stale_market_values(db)
+    return len(pending)
+
+
+def _period_end_closes(db, rows: list) -> dict:
+    """通期の行の {id: 期末に最も近い週次終値}。前後 `MAX_GAP_DAYS` 日に足の無い行は入らない。
+
+    **期末ごとに、その前後だけを読む。** 週次を期間でまとめて読むと約 150 万行になり、夜間の収集が既に
+    使っている約 164 万行と合わせてプロセス予算の 300 万行（`db_egress`）を超える。期末ごとなら約 18 万行。
+    """
+    by_end: dict = defaultdict(list)
+    for r in rows:
+        if r.period_end:
+            by_end[r.period_end].append(r)
+    out: dict = {}
+    for end, recs in by_end.items():
+        closes: dict = defaultdict(dict)
+        for ec, td, close in (
+            db.query(StockPriceWeekly.edinet_code, StockPriceWeekly.trade_date,
+                     StockPriceWeekly.close_last)
+            .filter(
+                StockPriceWeekly.edinet_code.in_(
+                    db.query(FinancialRecord.edinet_code).filter(
+                        FinancialRecord.period_end == end,
+                        FinancialRecord.period_type == "annual")),
+                StockPriceWeekly.trade_date >= (end - timedelta(days=MAX_GAP_DAYS)).isoformat(),
+                StockPriceWeekly.trade_date <= (end + timedelta(days=MAX_GAP_DAYS)).isoformat(),
+                StockPriceWeekly.close_last > 0,
+            )
+        ):
+            closes[ec][td] = close
+        for r in recs:
+            by_date = closes.get(r.edinet_code)
+            price = by_date and _nearest_price(sorted(by_date), by_date, end.isoformat(), MAX_GAP_DAYS)
+            if price:
+                out[r.id] = price
+    return out
+
+
+def _refresh_stale_market_values(db) -> int:
+    """通期の行のうち、保存値が今の材料と合わない行だけを計算し直す（#1429）。戻り値は直した行数。
+
+    直すずれは 2 つで、どちらもエラーを出さない:
+
+    - 夜間は各社の**最新の**行だけを今の株価で上書きする。次の年の行が入ると、前の年の行は直前の夜の
+      株価のまま固まる＝決算期末より 1 年ほど後の株価が、過去の行の指標に残る。
+    - 書類を読み直すと 1 株純資産などの材料だけが新しくなり、`pbr` などが前の値のまま残る。
+
+    株価は、最新でない行なら期末に最も近い週次終値、それが無い行と**最新の行**は保存済みの値のまま使う
+    （最新の行は今の株価が正しい）。材料が無くなった指標は空にする——この 5 列の書き手は
+    `_compute_market_values` だけなので、材料が戻れば次の夜に入り直す。分割の補正は VIEW が掛けるので、
+    ここでは掛けない（ADR-0055）。半期（H1）の行は補正が効かないので触らない。
+
+    「計算し直した値と違う行」だけを書くので、続けて回せば 0 行になる。ふだん出るのは、次の年の決算が
+    入った社の前の年の行だけ。0 でない夜が毎晩続くなら、ずれを作る経路がほかにある。
+    """
+    cols = ("stock_price", "per", "pbr", "market_cap", "div_yield")
+    rows = (
+        db.query(
+            FinancialRecord.id, FinancialRecord.edinet_code, FinancialRecord.period_end,
+            FinancialRecord.pl_eps, FinancialRecord.bs_bps, FinancialRecord.issued_shares,
+            FinancialRecord.bs_total_equity, FinancialRecord.dps,
+            *(getattr(FinancialRecord, c) for c in cols),
+        )
+        .filter(FinancialRecord.period_type == "annual")
+        .all()
+    )
+    # 「最新の行」は、今の株価を書く側と同じ規則で決める（食い違うと、片方が書いた行をもう片方が戻す）
+    latest_ids = {r.id for r in _fetch_latest_fin_by_ec(db, list({r.edinet_code for r in rows})).values()}
+    closes = _period_end_closes(db, [r for r in rows if r.id not in latest_ids])
+
+    pending: dict = {}
+    n_price = 0
+    for r in rows:
+        price = closes.get(r.id) or r.stock_price
+        if not price or price <= 0:
+            continue
+        vals = {**dict.fromkeys(cols), **_compute_market_values(
+            price, r.pl_eps, r.bs_bps, r.issued_shares, r.bs_total_equity, r.dps)}
+        if any(vals[c] != getattr(r, c) for c in cols):
+            pending[r.id] = vals
+            n_price += vals["stock_price"] != r.stock_price
+
+    _bulk_apply_market_values(db, pending)
+    log.info(f"過去の通期の行の計算し直し: {len(pending)}行（うち期末の株価へ戻した行 {n_price}行）")
     return len(pending)
 
 
@@ -995,7 +1081,8 @@ def update_market_data_from_history(db, point_in_time: bool = False,
     バリュエーション指標を計算する（旧 stooq 経路は #428 で廃止）。
 
     point_in_time=False（デフォルト・日次差分向け）:
-        各社の最新レコードのみ、最新株価で更新する。高速。
+        各社の最新レコードを最新株価で更新し、続けて、保存値が材料と合わなくなった通期の行だけを
+        計算し直す（`_refresh_stale_market_values`・#1429）。
     point_in_time=True（全件収集 finalize 向け）:
         全財務レコードを period_end 最近傍の株価で更新する。
         J-Quants カバレッジ外（データなし）のレコードはスキップし既存値を保持する。
@@ -1005,7 +1092,7 @@ def update_market_data_from_history(db, point_in_time: bool = False,
     レコードだけを書き直す（#765）。株価表を社を限って修復したあと、無関係な社の行まで
     その時点の週次で書き換えないため。
 
-    戻り値: 更新した財務レコード数
+    戻り値: 更新した財務レコード数（計算し直した過去の行は含めない。件数はログに出る）
 
     読み（数万行のスキャン）も書き（`UPDATE ... FROM (VALUES ...)` のチャンク）も
     Supabase 既定の statement_timeout=2min を超えうるので、この関数の実行中だけ
