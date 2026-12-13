@@ -464,3 +464,105 @@ class TestLatestRecordTieBreak:
                 for r in db.query(FinancialRecord).all()))
 
         assert snapshots[0] == snapshots[1] == snapshots[2]
+
+
+class TestStaleMarketValues:
+    """保存値が材料と合わなくなった通期の行を、夜間に計算し直す（#1429）。
+
+    ずれは 2 つで、どちらもエラーを出さない: 次の年の決算が入って最新でなくなった行に残る後の株価と、
+    書類の読み直しで 1 株純資産だけが新しくなった行の古い `pbr`。
+    """
+
+    COLS = ("stock_price", "per", "pbr", "market_cap", "div_yield")
+
+    def _values(self, rec):
+        return tuple(getattr(rec, c) for c in self.COLS)
+
+    def test_superseded_row_returns_to_the_period_end_price(self, db, make_fin, make_price, make_weekly):
+        """次の年の行が入った夜に、前の年の行が期末の株価へ戻る。最新の行は今の株価のまま。"""
+        prev = make_fin(year=2025, period_end="2025-03-31", pl_eps=100.0, bs_bps=500.0,
+                        issued_shares=1_000_000.0, dps=20.0)
+        db.add_all([prev, make_price(trade_date="2026-05-01", close=2000.0),
+                    make_weekly(trade_date="2025-03-28", close_last=1000.0)])
+        db.commit()
+        update_market_data_from_history(db)
+        db.refresh(prev)
+        assert prev.stock_price == 2000.0      # まだ最新の行なので今の株価
+
+        cur = make_fin(year=2026, period_end="2026-03-31", pl_eps=200.0, bs_bps=800.0)
+        db.add(cur)
+        db.commit()
+        assert update_market_data_from_history(db) == 1   # 戻り値は最新の行を更新した社数のまま
+        db.refresh(prev); db.refresh(cur)
+        assert self._values(prev) == (1000.0, 10.0, 2.0, 1000.0, 2.0)
+        assert (cur.stock_price, cur.per, cur.pbr) == (2000.0, 10.0, 2.5)
+
+    def test_second_run_changes_nothing(self, db, make_fin, make_weekly):
+        from collector_prices import _refresh_stale_market_values
+        db.add_all([
+            make_fin(year=2025, period_end="2025-03-31", stock_price=2000.0, pl_eps=33.3, bs_bps=777.7),
+            make_fin(year=2026, period_end="2026-03-31", stock_price=2000.0, pl_eps=33.3, bs_bps=777.7,
+                     per=60.06, pbr=2.57, market_cap=None),
+            make_weekly(trade_date="2025-03-28", close_last=1111.33333),
+        ])
+        db.commit()
+        assert _refresh_stale_market_values(db) == 1
+        assert _refresh_stale_market_values(db) == 0
+
+    def test_ratio_follows_a_rewritten_book_value(self, db, make_fin, make_weekly):
+        """株価は正しいまま、1 株純資産だけが直った行の `pbr` を作り直す。"""
+        from collector_prices import _refresh_stale_market_values
+        prev = make_fin(year=2025, period_end="2025-03-31", stock_price=1000.0, bs_bps=800.0, pbr=2.0,
+                        market_cap=None)
+        db.add_all([prev, make_fin(year=2026, period_end="2026-03-31", market_cap=None),
+                    make_weekly(trade_date="2025-03-28", close_last=1000.0)])
+        db.commit()
+        assert _refresh_stale_market_values(db) == 1
+        db.refresh(prev)
+        assert (prev.stock_price, prev.pbr) == (1000.0, 1.25)
+
+    def test_row_without_a_nearby_close_keeps_its_price(self, db, make_fin, make_weekly):
+        """期末の前後 30 日に週次の足が無い行は、保存済みの株価のまま指標だけ直す。"""
+        from collector_prices import _refresh_stale_market_values
+        prev = make_fin(year=2019, period_end="2019-03-31", stock_price=900.0, bs_bps=600.0, pbr=3.0,
+                        market_cap=None)
+        db.add_all([prev, make_fin(year=2020, period_end="2020-03-31", market_cap=None),
+                    make_weekly(trade_date="2019-07-29", close_last=1234.0)])
+        db.commit()
+        assert _refresh_stale_market_values(db) == 1
+        db.refresh(prev)
+        assert (prev.stock_price, prev.pbr) == (900.0, 1.5)
+
+    def test_latest_row_keeps_its_price(self, db, make_fin, make_weekly):
+        """最新の行は、期末近くの足があっても株価を変えず、指標だけ直す（夜間に株価を押されない社）。"""
+        from collector_prices import _refresh_stale_market_values
+        rec = make_fin(year=2025, period_end="2025-03-31", stock_price=2000.0, bs_bps=500.0, pbr=9.0,
+                       market_cap=None)
+        db.add_all([rec, make_weekly(trade_date="2025-03-28", close_last=1000.0)])
+        db.commit()
+        assert _refresh_stale_market_values(db) == 1
+        db.refresh(rec)
+        assert (rec.stock_price, rec.pbr) == (2000.0, 4.0)
+
+    def test_ratio_without_material_is_cleared(self, db, make_fin, make_weekly):
+        """1 株純資産が空・1 株利益が赤字の行に残った `pbr`・`per` は空にする。"""
+        from collector_prices import _refresh_stale_market_values
+        prev = make_fin(year=2025, period_end="2025-03-31", stock_price=1000.0, bs_bps=None, pbr=2.0,
+                        pl_eps=-5.0, per=40.0, market_cap=None)
+        db.add_all([prev, make_fin(year=2026, period_end="2026-03-31", market_cap=None),
+                    make_weekly(trade_date="2025-03-28", close_last=1000.0)])
+        db.commit()
+        assert _refresh_stale_market_values(db) == 1
+        db.refresh(prev)
+        assert self._values(prev) == (1000.0, None, None, None, None)
+
+    def test_interim_rows_are_not_touched(self, db, make_fin, make_weekly):
+        from collector_prices import _refresh_stale_market_values
+        h1 = make_fin(year=2025, period_end="2025-09-30", period_type="H1", stock_price=2000.0,
+                      bs_bps=500.0, pbr=9.0)
+        db.add_all([h1, make_fin(year=2026, period_end="2026-03-31", market_cap=None),
+                    make_weekly(trade_date="2025-09-26", close_last=1000.0)])
+        db.commit()
+        assert _refresh_stale_market_values(db) == 0
+        db.refresh(h1)
+        assert (h1.stock_price, h1.pbr) == (2000.0, 9.0)
