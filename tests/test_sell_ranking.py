@@ -5,6 +5,7 @@ S2 が使えない回は M-6 の μ̂ の低い順へ倒す。**S2 を入れて�
 （Render と同じ状態＝M-6 の μ̂ だけで並ぶ）。S2 で並ぶ経路は TestSellKeySource。
 純粋: parse_holdings / _compute_trend / n_to_sell / assign_actions / 外した手法が戻っていないこと。
 execute(): 並び・札・データ不足・not_found / invalid・損益・トレンド（参考）（in-memory SQLite）。
+買い候補の社を売却から外す決まり（ADR-0088）は TestBuyCandidatesAreNotSold。
 依存ゲート（M-6 の μ̂）は execute_plugin 経由で確かめる。
 """
 import asyncio
@@ -47,9 +48,14 @@ def _universe(make_metric, n, **kw):
                         company_name=f"会社{i}", year=2023, **kw) for i in range(1, n + 1)]
 
 
-def _seed_m6(db, mus, r1_primes=None):
+def _seed_m6(db, mus, r1_primes=None, fillers=sr.KEEP_TOP):
+    """M-6 の μ̂ を入れる。`fillers` は、保有していない μ̂ の高い社の数（買い候補の枠を埋める）。
+
+    買い候補の社には売却を付けない（ADR-0088）ので、社の少ない検体のままだと全社が上位 10 社に入り、札が付かない。
+    """
     from database import replace_macro_enet_scores
     r1_primes = r1_primes or {}
+    mus = {**mus, **{f"EF{i:03d}": 9.0 + i for i in range(fillers)}}
     replace_macro_enet_scores(
         db, [{"edinet_code": ec, "mu": v, "r1_prime": r1_primes.get(ec)} for ec, v in mus.items()],
         "2026-07-29")
@@ -196,25 +202,25 @@ class TestBottomFifth:
 
     def test_lowest_mu_is_sold(self):
         mus = {f"C{i}": 0.01 * i for i in range(10)}
-        order, actions = assign_actions(mus)
+        order, actions, _ = assign_actions(mus)
         assert order == [f"C{i}" for i in range(10)]
         assert [k for k in order if actions[k] == "SELL"] == ["C0", "C1"]
         assert all(actions[f"C{i}"] == "HOLD" for i in range(2, 10))
 
     def test_missing_mu_goes_last_and_does_not_count(self):
         mus = {"A": None, **{f"C{i}": -0.01 * i for i in range(5)}, "B": None}
-        order, actions = assign_actions(mus)
+        order, actions, _ = assign_actions(mus)
         assert order[-2:] == ["A", "B"]
         assert actions["A"] == actions["B"] == "データ不足"
         # μ̂ がそろった 5 社のうち 1 社（最も低い C4）
         assert [k for k in order if actions[k] == "SELL"] == ["C4"]
 
     def test_ties_break_by_key(self):
-        order, _ = assign_actions({"B": 0.0, "A": 0.0, "C": -0.1})
+        order, _, _ = assign_actions({"B": 0.0, "A": 0.0, "C": -0.1})
         assert order == ["C", "A", "B"]
 
     def test_fewer_than_five_sells_nothing(self):
-        _, actions = assign_actions({"A": -0.5, "B": 0.1, "C": 0.2})
+        _, actions, _ = assign_actions({"A": -0.5, "B": 0.1, "C": 0.2})
         assert set(actions.values()) == {"HOLD"}
 
 
@@ -449,6 +455,112 @@ class TestSellKeySource:
         res = _run({"holdings": "1001\n1002\n1003\n1004\n1005"}, db)
         assert res["results"][0]["sec_code"] == "1001"
         assert res["sell_key_source"] == MU_SOURCE and "2026-07-22" in res["sell_key_fallback"]
+
+
+# ── 今も買い候補の社には「売却」を付けない（ADR-0088・#1419）────────────────────────────────────
+
+def _seed_m2(db, mus):
+    from database import replace_macro_gbdt_scores
+    replace_macro_gbdt_scores(db, [{"edinet_code": ec, "mu": v} for ec, v in mus.items()], "2026-07-24")
+
+
+class TestBuyCandidatesAreNotSold:
+    def _two_models(self, db, make_metric, n=40):
+        """M-6 の上位は番号の小さい社、M-2 の上位は番号の大きい社、S2 は番号の大きい社ほど低い（＝M-2 だけの候補が下位）。"""
+        db.add_all(_universe(make_metric, n))
+        db.commit()
+        _seed_m6(db, {f"E{i:04d}": 1.0 - 0.01 * i for i in range(1, n + 1)}, fillers=0)
+        _seed_m2(db, {f"E{i:04d}": 0.01 * i for i in range(1, n + 1)})
+        _seed_s2(db, {f"E{i:04d}": -0.01 * i for i in range(1, n + 1)})
+
+    @staticmethod
+    def _codes(nums):
+        return "\n".join(str(1000 + i) for i in nums)
+
+    def test_holding_exactly_the_buy_candidates_sells_none(self, db, make_metric, monkeypatch):
+        """買い候補をそのまま保有にしたとき、売却の札が元のモデルの上位の社に付かない（#1419 の検証欄）。"""
+        self._two_models(db, make_metric)
+        holdings = {"holdings": self._codes([*range(1, 11), *range(31, 41)])}
+        res = _run(holdings, db)
+        assert res["count"] == 20 and res["n_sell"] == 0 and res["n_hold"] == 20
+        assert res["n_kept_buy"] == 4 and res["buy_sources_missing"] == []
+        assert [(r["sec_code"], r["action"], r["kept_by"]) for r in res["results"][:4]] == [
+            (str(c), "HOLD", ["M-2"]) for c in (1040, 1039, 1038, 1037)]
+        assert all(r["kept_by"] == [] for r in res["results"][4:])     # 印は下位 1/5 から外した社だけ
+        # 外す決まりが無ければ 4 社とも売却になる＝この検体が食い違いを含んでいる
+        monkeypatch.setattr(sr, "KEEP_TOP", 0)
+        assert [r["action"] for r in _run(holdings, db)["results"]][:5] == ["SELL"] * 4 + ["HOLD"]
+
+    def test_the_freed_place_is_not_refilled(self, db, make_metric):
+        """下位 1/5（4 社）のうち 2 社が買い候補なら、売却は残りの 2 社だけ（次に低い社で埋めない）。"""
+        self._two_models(db, make_metric)
+        res = _run({"holdings": self._codes([40, 39, 30, 29, *range(13, 29)])}, db)
+        assert [r["action"] for r in res["results"][:5]] == ["HOLD", "HOLD", "SELL", "SELL", "HOLD"]
+        assert (res["n_sell"], res["n_kept_buy"]) == (2, 2)
+
+    def test_a_stock_in_both_lists_names_both_models(self, db, make_metric):
+        db.add_all(_universe(make_metric, 5))
+        db.commit()
+        _seed_m6(db, {f"E{i:04d}": 0.01 * i for i in range(1, 6)}, fillers=0)
+        _seed_m2(db, {f"E{i:04d}": 0.01 * i for i in range(1, 6)})
+        res = _run({"holdings": self._codes(range(1, 6))}, db)
+        assert res["results"][0]["kept_by"] == ["M-6", "M-2"] and res["n_sell"] == 0
+
+    def test_without_m2_only_m6_is_used_and_it_says_so(self, db, make_metric):
+        self._two_models(db, make_metric)
+        from database import MacroGbdtScore
+        db.query(MacroGbdtScore).delete()
+        db.commit()
+        res = _run({"holdings": self._codes([*range(1, 11), *range(31, 41)])}, db)
+        assert res["buy_sources_missing"] == ["M-2"]
+        assert [r["action"] for r in res["results"][:5]] == ["SELL"] * 4 + ["HOLD"]
+
+    def test_the_tops_are_the_list_the_screen_shows(self, db, make_metric, make_company):
+        """もう買えない社は買い候補に数えない（画面の一覧と同じ・11 番目の社が繰り上がる）。"""
+        self._two_models(db, make_metric)
+        db.add(make_company(edinet_code="E0040", sec_code="1040", name="廃止の社", is_active=False))
+        db.commit()
+        tops, missing = sr.buy_candidates(db)
+        assert missing == [] and "E0040" not in tops
+        assert {ec for ec, by in tops.items() if "M-2" in by} == {f"E{i:04d}" for i in range(30, 40)}
+        assert {ec for ec, by in tops.items() if "M-6" in by} == {f"E{i:04d}" for i in range(1, 11)}
+
+    def test_no_data_stays_no_data(self):
+        order, actions, spared = assign_actions({"A": None, **{f"C{i}": 0.01 * i for i in range(5)}}, {"A", "C0"})
+        assert order[-1] == "A" and actions["A"] == "データ不足"
+        assert spared == ["C0"] and "SELL" not in actions.values()
+
+    @pytest.mark.parametrize("seed", range(5))
+    def test_same_stocks_as_the_measured_rule(self, seed):
+        """計測した規則 U10（`oof_portfolio_replay.sell_picks`）と、売る社が同じになる。"""
+        import random
+        from scripts import oof_portfolio_replay as R
+        rng = random.Random(seed)
+        ecs = [f"E{i:04d}" for i in range(60)]
+        sell = {("2026-01", ec): rng.gauss(0, 1) for ec in ecs}
+        legs = {leg: {("2026-01", ec): rng.gauss(0, 1) for ec in ecs} for leg in sr.BUY_SOURCES}
+        tops = {leg: R.top_names("2026-01", buy, set(ecs), sr.KEEP_TOP) for leg, buy in legs.items()}
+        held = sorted(set(rng.sample(ecs, 12)) | set().union(*(set(sorted(t)[:4]) for t in tops.values())))
+        want = R.sell_picks("2026-01", {"all": held}, sell, 0, R.SELL_SCOPE_UNION, tops)["all"]
+        _, actions, _ = assign_actions({ec: sell[("2026-01", ec)] for ec in held}, set().union(*tops.values()))
+        assert {ec for ec, a in actions.items() if a == "SELL"} == want
+
+    def test_same_models_and_count_as_the_morning_screen(self):
+        """社数とモデルは、朝の買い候補・本番の札・計測した規則と同じ（書き写した値の照合）。"""
+        from routers.analysis import PRODUCTION_MODELS
+        from scripts.sell_rule_gate import RULES
+        from virtual_portfolio import LEG_LABELS
+        js = (ROOT / "static" / "js" / "morning.js").read_text(encoding="utf-8")
+        block = re.search(r"const CAND_MODELS = \[(.*?)\];", js, re.S).group(1)
+        assert list(sr.BUY_SOURCES) == re.findall(r"name:\s*'([a-z_]+)'", block)
+        assert set(sr.BUY_SOURCES) == set(PRODUCTION_MODELS) and sr.BUY_SOURCES == LEG_LABELS
+        assert sr.KEEP_TOP == int(re.search(r"const CAND_TOP_K = (\d+);", js).group(1)) == RULES["U10"][1]
+
+    def test_the_screens_show_the_mark_and_the_reason(self):
+        for name in ("morning.js", "analysis.js"):
+            js = (ROOT / "static" / "js" / name).read_text(encoding="utf-8")
+            for key in ("kept_by", "n_kept_buy", "buy_sources_missing"):
+                assert key in js, (name, key)
 
 
 # ── SBI の保有証券一覧 CSV を入力欄へ貼る・方針後の列 ─────────────────────────

@@ -223,7 +223,8 @@ async function loadMorning() {
 
 // ── 今日の売買候補（#1228）──────────────────────────────────────────────────
 // 実際の売買は「M-6 と M-2 の上位を買い、保有の下位 1/5 を売る」（ADR-0070）。売りの並びのキーは売り専用の
-// 予測 S2（下側 20% 点・ADR-0076）で、S2 が使えない回はサーバーが M-6 の μ̂ へ倒して理由を返す。その一覧を、財務指標の
+// 予測 S2（下側 20% 点・ADR-0076）で、S2 が使えない回はサーバーが M-6 の μ̂ へ倒して理由を返す。下位 1/5 でも今の
+// 買い候補（下の 2 枚と同じ上位 10 社）なら、サーバーが「保有継続」にして `kept_by` を返す（ADR-0088）。その一覧を、財務指標の
 // 点数のランキングの上に**並べて見せるだけ**——μ̂ を点数へ混ぜない（混ぜるなら昇格ゲートが要る・ADR-0030）。
 // 読むのは保存済みの値だけで、プリセットや件数を選び直しても読み直さない（別の並びなので変わらない）。
 const CAND_TOP_K = 10;   // 運用の単位（1 モデルの上位 10 社）
@@ -253,6 +254,13 @@ function candCompany(r, tags) {
   const link = r.edinet_code
     ? `<a href="/company/${esc(r.edinet_code)}" target="_blank" rel="noopener">${name}</a>` : name;
   return link + tags;
+}
+
+// 下位 1/5 に入ったが、今の買い候補なので「売却」にしなかった保有の印（ADR-0088）。
+function keptTag(r) {
+  const by = r.kept_by || [];
+  return by.length
+    ? `<span class="cand-tag cand-tag-both" title="下から 1/5 に入っていますが、${esc(by.join('・'))} の買い候補なので売却にしていません">買い候補</span>` : '';
 }
 
 // M-6 の μ̂ が古いときは、上の鮮度の判定と同じ色で基準日を知らせる（`/api/morning` の応答が後から届く）。
@@ -317,6 +325,9 @@ function renderSellCandidates(res) {
   note.classList.toggle('stale-asof', !!rk.sell_key_fallback);
   const parts = [`保有 ${Number(d.n_holdings)} 銘柄／売却 ${Number(rk.n_sell)}・保有継続 ${Number(rk.n_hold)}`
     + (rk.n_no_data ? `・データ不足 ${Number(rk.n_no_data)}` : '')];
+  if (rk.n_kept_buy) parts.push(`下から 1/5 のうち ${Number(rk.n_kept_buy)} 銘柄は今の買い候補なので、売却にしていません`);
+  if ((rk.buy_sources_missing || []).length)
+    parts.push(`${rk.buy_sources_missing.join('・')} の買い候補が読めないため、それを除いて判定しました`);
   if (rk.sell_key_fallback) parts.push('売り専用の予測が使えないため、M-6 の期待リターンの低い順で判定しました');
   if ((rk.n_sell || 0) + (rk.n_hold || 0) < 5) parts.push('5 銘柄未満のため「売却」は付きません（並び順だけ参考にしてください）');
   if (rk.mu_asof && rk.mu_asof.snapshot_date) parts.push(`基準日 ${rk.mu_asof.snapshot_date}`);
@@ -330,7 +341,7 @@ function renderSellCandidates(res) {
     return `<tr>
       <td><span class="cand-tag ${cls}">${esc(label)}</span></td>
       <td class="cand-code">${esc(r.sec_code || '—')}</td>
-      <td class="cand-name">${candCompany(r, '')}</td>
+      <td class="cand-name">${candCompany(r, keptTag(r))}</td>
       <td class="num">${fmtMu(byS2 ? r.q20 : r.mu)}</td>
       <td class="num cand-opt">${pnl}</td>
     </tr>`;
