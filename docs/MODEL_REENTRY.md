@@ -13,8 +13,8 @@
 
 | モデル | 識別子 | 状態 | 理由と根拠 | 再挑戦の条件 |
 |---|---|---|---|---|
-| M-6 正則化線形 | `macro_enet` | 現職 | 買い候補の 1 本で、売りの鍵 S2 もこのモデルに相乗りする（[ADR-0021](adr/0021-sibling-model-candidate-menu.md)・[0070](adr/0070-search-selects-in-two-stages-for-top-k-buying.md)・[0076](adr/0076-sell-ranking-orders-by-the-sell-quantile-model.md)） | 降格したら、新しい 4 期がたまった後 |
-| M-2 勾配ブースティング | `macro_gbdt` | 現職 | 買い候補の 1 本。**経過措置**——売りの供給者から降ろした（[ADR-0052](adr/0052-m2-stays-for-interpretation-not-supply.md)）後、復帰の手続きを経ずに買いへ使われている（[ADR-0083](adr/0083-retired-models-return-through-a-ledger-and-two-gates.md) 決定 7） | 降格したら、新しい 4 期がたまった後 |
+| M-6 正則化線形 | `macro_enet` | 現職 | 買い候補の 1 本で、売りの鍵 S2 もこのモデルに相乗りする（[ADR-0021](adr/0021-sibling-model-candidate-menu.md)・[0070](adr/0070-search-selects-in-two-stages-for-top-k-buying.md)・[0076](adr/0076-sell-ranking-orders-by-the-sell-quantile-model.md)）。過去の期では、単純な基準線への上積みは未確認（[ADR-0087](adr/0087-models-have-no-confirmed-edge-over-the-simple-baseline.md)） | 降格したら、新しい 4 期がたまった後 |
+| M-2 勾配ブースティング | `macro_gbdt` | 現職 | 買い候補の 1 本。**経過措置**——売りの供給者から降ろした（[ADR-0052](adr/0052-m2-stays-for-interpretation-not-supply.md)）後、復帰の手続きを経ずに買いへ使われている（[ADR-0083](adr/0083-retired-models-return-through-a-ledger-and-two-gates.md) 決定 7）。過去の期では、単純な基準線への上積みは未確認（[ADR-0087](adr/0087-models-have-no-confirmed-edge-over-the-simple-baseline.md)） | 降格したら、新しい 4 期がたまった後 |
 | M-1 線形回帰 | `macro_risk_return` | 比較用 | 買っていない（[ADR-0070](adr/0070-search-selects-in-two-stages-for-top-k-buying.md)）。売りの出所としても M-6 を上回らなかった（[0071](adr/0071-sell-ranking-keeps-only-the-measured-best.md)） | 説明変数か前処理の既定を変えたとき（`PREPROCESS_VERSION` が上がる、マクロ・交差項の既定が変わるなど） |
 | M-3 ベイズ状態空間 | `macro_dlm` | 比較用 | 順位の当たり方が弱く、探索を続けるかも検討中（[#1374](https://github.com/kome-kome/financial_app/issues/1374)） | 月次の探索で選ばれた設定の上位 10 社超過が、4 か月続けて正になったとき |
 | M-7 時系列 Transformer | `macro_transformer` | 比較用 | 現職 2 本と差が無く、値動きの系列の上乗せも無かった（[ADR-0079](adr/0079-transformer-sequence-model-joins-as-comparison.md)） | 答えの出た OOF の期が 2026-11-30 の計測から 4 期増えたとき |
