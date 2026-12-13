@@ -571,6 +571,25 @@ def tradable_results(db, items) -> tuple[list, dict]:
     return kept, excluded
 
 
+def saved_mu_ranking(db, plugin_name: str) -> dict | None:
+    """保存済みの μ̂ を「今買える社」に絞り、高い順に並べる＝画面の買い候補の並び（読むだけ）。
+
+    分析画面と朝の画面の一覧（`/api/plugins/{name}/saved`・ADR-0072）と、売り候補ランキングの「買い候補の社には
+    売却を付けない」（ADR-0088）が共有する。書き写すと、画面の買い候補と、売却から外す社がずれる。
+
+    Returns: `{"rows": [{"edinet_code", "mu"}], "excluded", "saved_at"}`。保存済みの μ̂ が無ければ None。
+    """
+    from database import get_producer_saved
+
+    got = get_producer_saved(db, plugin_name) or {}
+    items = [{"edinet_code": ec, "mu": v} for ec, v in (got.get("mu") or {}).items() if v is not None]
+    if not items:
+        return None
+    kept, excluded = tradable_results(db, items)
+    return {"rows": sorted(kept, key=lambda r: r["mu"], reverse=True), "excluded": excluded,
+            "saved_at": got.get("saved_at")}
+
+
 def month_end_indices(dates: list) -> list[int]:
     """週次足の日付列（昇順・'YYYY-MM-DD'）から、各月の最後の足の位置を返す。
 

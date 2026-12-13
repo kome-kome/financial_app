@@ -787,6 +787,10 @@ const SELL_TREND_STYLE = {
   '下落': '--val-down-text', '上昇': '--val-up-text', '横ばい': '--text-secondary', '不明': '--text-muted',
 };
 
+// 下位 1/5 に入ったが、今の買い候補なので「売却」にしなかった保有の印（ADR-0088）
+const _sellKeptTag = r => (r.kept_by || []).length
+  ? ` <span class="tag tag-blue" style="white-space:nowrap" title="下から 1/5 に入っていますが、${esc(r.kept_by.join('・'))} の買い候補なので売却にしていません">買い候補</span>` : '';
+
 function renderSellRanking(d) {
   sellResults = d.results || [];
   const noData = d.n_no_data ? ` / データ不足 ${d.n_no_data}` : '';
@@ -809,6 +813,11 @@ function renderSellRanking(d) {
       + `（理由: ${esc(d.sell_key_fallback)}）</span>`);
   else if (byS2)
     notes.push('<span style="color:var(--text-muted)">※ 並びのキー: 売り専用の予測（下振れの見込み＝下側 20% 点）。期待リターン μ̂ は参考表示です。</span>');
+  // 今も買い候補の社には売却を付けない（ADR-0088）。外した数と、上位を読めなかったモデルを出す
+  if (d.n_kept_buy)
+    notes.push(`<span style="color:var(--text-muted)">※ 下から 1/5 に入った銘柄のうち ${Number(d.n_kept_buy)} 銘柄は、今の買い候補（M-6 か M-2 の上位 10 社）なので「売却」にしていません（「買い候補」の印）。</span>`);
+  if (d.buy_sources_missing && d.buy_sources_missing.length)
+    notes.push(`<span class="text-amber">⚠ ${esc(d.buy_sources_missing.join('・'))} の保存済みの予測が無いため、そのモデルの買い候補は考えに入れずに判定しました</span>`);
   // TOPIX 移行措置・新規採用の件数と母集団比率、台帳が無いときのバナー（#1013）
   const idxNote = indexEventsNote(d.index_events);
   if (idxNote) notes.push(idxNote);
@@ -852,7 +861,7 @@ function renderSellRanking(d) {
       : `<span style="color:${pColor};white-space:nowrap">${esc(r.policy_action || '-')}</span>`;
     return `<tr>
       <td style="font-weight:700;color:var(--text)">${Number(r.rank)}</td>
-      <td><span class="tag" style="background:color-mix(in srgb, ${aColor} 13%, transparent);color:${aColor};font-weight:700;white-space:nowrap">${esc(aLabel)}</span></td>
+      <td><span class="tag" style="background:color-mix(in srgb, ${aColor} 13%, transparent);color:${aColor};font-weight:700;white-space:nowrap">${esc(aLabel)}</span>${_sellKeptTag(r)}</td>
       <td>${policy}</td>
       <td style="color:var(--text-secondary);font-size:11px;white-space:nowrap">${esc(_sellAccounts(r) || '-')}${r.yutai === 'あり' ? ' <span class="tag tag-amber" title="優待あり">優待</span>' : ''}</td>
       <td style="color:var(--status-info);font-weight:600">${esc(r.sec_code || '-')}</td>
@@ -871,11 +880,12 @@ function renderSellRanking(d) {
 
 function exportSellRankingCSV() {
   if (!sellResults.length) return;
-  const h = '順位,判定,方針後,口座,優待,証券コード,企業名,業種,下振れの見込み(下側20%点・S2),期待リターンμ̂(M-6),トレンド,13週リターン%,52週高値からの下落%,取得単価,現値,損益%\n';
+  const h = '順位,判定,方針後,口座,優待,証券コード,企業名,業種,下振れの見込み(下側20%点・S2),期待リターンμ̂(M-6),トレンド,13週リターン%,52週高値からの下落%,取得単価,現値,損益%,売却にしなかった理由\n';
   const b = sellResults.map(r => [
     r.rank, r.action, r.policy_action ?? '', _sellAccounts(r), r.yutai ?? '', r.sec_code, r.company_name, r.industry,
     r.q20 ?? '', r.mu ?? '', r.trend, r.ret_13w ?? '', r.drawdown_52w ?? '',
-    r.avg_cost ?? '', r.last_close ?? '', r.pnl_pct ?? ''
+    r.avg_cost ?? '', r.last_close ?? '', r.pnl_pct ?? '',
+    (r.kept_by || []).length ? `${r.kept_by.join('・')} の買い候補` : ''
   ].join(',')).join('\n');
   dl('﻿' + h + b, 'sell_ranking.csv');
 }

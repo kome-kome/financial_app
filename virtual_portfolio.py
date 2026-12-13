@@ -14,6 +14,7 @@
   そのモデルの `TOP_K` 社だけを持つ
 - `REBALANCE_MONTHS` か月ごとに、モデルごとの保有のうち売り専用の予測（S2）が低い `SELL_K` 社を売り、上位から補充する。
   S2 の写しがその日までに無い・全社同じ値の回は、M-6 の予測で並べる（本番の `sell_ranking.choose_sell_keys` と同じ倒し方）
+- 売りの画面の「今も買い候補の社は売却にしない」（ADR-0088）は入れない。同じ考え方を当てはめた参考の行が良くなかった
 - 同点は `(月, 社)` のハッシュの順（ADR-0077）
 - 手順は `oof_portfolio_replay.replay_combined` と同じ。本番のコードは `scripts/` を import しないので書き直しているが、
   **同じ保有・同じコストになることを `tests/test_virtual_portfolio.py` が照合する**

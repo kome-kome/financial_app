@@ -4,6 +4,11 @@
 同じパネルで解いて保存する）の低い順に並べ、**下位 1/5 に「売却」**、残りに「保有継続」を付ける（ADR-0076 が
 ADR-0071 の「並びは M-6 の μ̂」を覆した・#1201）。予測が無い保有は「データ不足」で末尾。
 
+**今も買い候補の社には「売却」を付けない**（ADR-0088・#1419）: 下位 1/5 のうち、M-6 か M-2 の上位 `KEEP_TOP` 社
+（朝の画面の買い候補と同じ一覧・`macro_snapshots.saved_mu_ranking`）に入っている社は「保有継続」にする。外した分を
+次に低い社で埋めない（売る数が減る）。買いと売りで違う予測を使うので、これが無いと M-2 だけが選んだ社が、買った
+当日に「売却」になりうる。
+
 S2 が使えない回（表が空＝未保存・全社同値の回、または S2 の断面の日付が M-6 と違う）は、保有**全体**を
 M-6（`macro_enet`）の μ̂（52週先の期待リターン）の低い順に並べ、理由を応答の `sell_key_fallback` に出す。
 Render（閲覧用の断面）には S2 の行が無いので、そこでは常にこの経路になる（断面へ書き戻さない・ADR-0038）。
@@ -30,6 +35,7 @@ CSV のときは口座（特定・NISA 等）が分かるので、利用者の�
 """
 import re
 from collections import namedtuple
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +60,12 @@ SELL_QUANTILES = 5
 # μ̂ で並べ、倒した理由を応答に出す。保有ごとに混ぜない（下側の分位と平均は尺度が違い、混ぜると順位が壊れる）。
 SELL_KEY_S2 = "sell_quantile"
 SELL_KEY_SOURCE = SELL_KEY_S2
+
+# 買い候補を出すモデルと、その上位何社に「売却」を付けないか（ADR-0088）。朝の画面の `CAND_MODELS` / `CAND_TOP_K`・
+# `routers.analysis.PRODUCTION_MODELS`・計測した規則（`scripts/sell_rule_gate.RULES["U10"]`）と同じであることを
+# `tests/test_sell_ranking.py` が照合する。社数を変えるときは測り直す（上位 20 社の案は ADR-0088）。
+BUY_SOURCES = {"macro_enet": "M-6", "macro_gbdt": "M-2"}
+KEEP_TOP = 10
 
 # ── 転送列の契約（Issue #482）────────────────────────────────────────────────
 # financial_metrics は派生値込みの計算 VIEW。ここで読むのは表示と損益のフォールバックに使う列だけ。
@@ -280,18 +292,40 @@ def n_to_sell(n_ranked: int) -> int:
     return n_ranked // SELL_QUANTILES
 
 
-def assign_actions(mus: dict[str, float | None]) -> tuple[list[str], dict[str, str]]:
-    """{キー: μ̂} から（並び順, {キー: 札}）を返す。
+def assign_actions(mus: dict[str, float | None],
+                   buy_tops: Collection[str] = ()) -> tuple[list[str], dict[str, str], list[str]]:
+    """{キー: μ̂} から（並び順, {キー: 札}, 売却から外したキー）を返す。
 
     μ̂ の昇順（同値はキーの昇順）に並べ、先頭 `n_to_sell` 社が SELL、残りが HOLD。μ̂ が None の
-    キーは「データ不足」で末尾（入力順を保つ）。
+    キーは「データ不足」で末尾（入力順を保つ）。先頭 `n_to_sell` 社のうち `buy_tops`（今も買い候補の社）にいるものは
+    HOLD にし、**次に低い社で埋めない**（計測した規則と同じ・`oof_portfolio_replay.sell_picks`・ADR-0088）。
     """
     ranked = sorted((k for k, v in mus.items() if v is not None), key=lambda k: (mus[k], k))
     missing = [k for k, v in mus.items() if v is None]
-    n_sell = n_to_sell(len(ranked))
-    actions = {k: ("SELL" if i < n_sell else "HOLD") for i, k in enumerate(ranked)}
+    bottom = ranked[:n_to_sell(len(ranked))]
+    spared = [k for k in bottom if k in buy_tops]
+    actions = {k: "HOLD" for k in ranked}
+    actions.update({k: "SELL" for k in bottom if k not in buy_tops})
     actions.update({k: "データ不足" for k in missing})
-    return ranked + missing, actions
+    return ranked + missing, actions, spared
+
+
+def buy_candidates(db: Any) -> tuple[dict[str, list[str]], list[str]]:
+    """今の買い候補を {edinet_code: [上位 `KEEP_TOP` 社に入れているモデル]} で返す（読むだけ・ADR-0088）。
+
+    2 つ目の戻り値は、保存済みの予測が無くて上位を出せなかったモデル。画面がその旨を出す（黙って片方だけで判定しない）。
+    """
+    from plugins.macro_snapshots import saved_mu_ranking
+    tops: dict[str, list[str]] = {}
+    missing: list[str] = []
+    for name, label in BUY_SOURCES.items():
+        got = saved_mu_ranking(db, name)
+        if got is None:
+            missing.append(label)
+            continue
+        for r in got["rows"][:KEEP_TOP]:
+            tops.setdefault(r["edinet_code"], []).append(label)
+    return tops, missing
 
 
 def choose_sell_keys(source: str, mus: dict[str, float | None], ec_by_key: dict[str, str | None],
@@ -322,6 +356,7 @@ class SellRankingPlugin(AnalysisPlugin):
     label = "売り候補ランキング"
     description = (
         "保有銘柄を売り専用の予測（今後 52 週のリターンの下側 20% 点）の低い順に並べ、下位 1/5 に「売却」を付けます。"
+        "今も買い候補（M-6 か M-2 の上位 10 社）の銘柄には付けません。"
         "売りの当たり具合を過去のデータで測って最も良かった手法だけを使います。"
     )
     # S2 は M-6 の実行が一緒に作り、S2 が使えない回の倒れる先も M-6 の μ̂（未実行なら runner が 400）
@@ -356,6 +391,7 @@ class SellRankingPlugin(AnalysisPlugin):
                     "results": [], "not_found": [], "invalid": invalid,
                     "mu_source": MU_SOURCE, "mu_available": False, "mu_asof": None,
                     "sell_key_source": MU_SOURCE, "sell_key_fallback": None,
+                    "n_kept_buy": 0, "buy_sources_missing": [],
                     "yutai_source": None, **input_meta}
         yutai_by_code, yutai_source = load_yutai()
 
@@ -447,11 +483,16 @@ class SellRankingPlugin(AnalysisPlugin):
         if key_source == SELL_KEY_S2:
             for c, s in by_code.items():
                 s["q20"] = round(float(keys[c]), 4) if keys[c] is not None else None
-        order, actions = assign_actions(keys)
+        # 今も買い候補の社は「売却」にしない（ADR-0088）
+        buy_tops, buy_missing = buy_candidates(db)
+        order, actions, spared = assign_actions(
+            keys, {c for c, s in by_code.items() if s["edinet_code"] in buy_tops})
         scored = [by_code[c] for c in order]
         for rank, item in enumerate(scored, 1):
             item["rank"] = rank
             item["action"] = actions[item["sec_code"]]
+            # 下位 1/5 に入ったが、買い候補なので売却にしなかった社だけ、上位に入れているモデルの名前が入る
+            item["kept_by"] = buy_tops[item["edinet_code"]] if item["sec_code"] in spared else []
             # 方針後（表示の層）。札・並びは上で決めたまま変えない
             label, kind, sellable = policy_action(item["action"], item["accounts"], item["yutai"])
             item["policy_action"], item["policy_kind"], item["sellable_qty"] = label, kind, sellable
@@ -475,6 +516,9 @@ class SellRankingPlugin(AnalysisPlugin):
             "n_sell":        sum(1 for s in scored if s["action"] == "SELL"),
             "n_hold":        sum(1 for s in scored if s["action"] == "HOLD"),
             "n_no_data":     sum(1 for s in scored if s["action"] == "データ不足"),
+            # 下位 1/5 のうち買い候補なので売却にしなかった数（n_hold に含む）と、上位を出せなかったモデル（ADR-0088）
+            "n_kept_buy":    len(spared),
+            "buy_sources_missing": buy_missing,
             # 方針後に売却候補として残った件数（札の n_sell とは別に数える）
             "n_policy_sell": sum(1 for s in scored if s["policy_kind"] == POLICY_SELL),
             "yutai_source":  yutai_source,

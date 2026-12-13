@@ -475,7 +475,7 @@ async def plugin_saved(plugin_name: str, limit: int = 50, db: Session = Depends(
     分析画面の既定は「読む場所」。夜間などのバッチが保存した結果があるのに空のフォームから始めると、
     見るだけで数分の再計算が要り、その再計算が保存済みの値を置き換えていた。
 
-    - M-2/M-3/M-6: 保存済みの μ̂ を今買える社（`tradable_results`）に絞り、μ̂ の降順で上位 `limit` 社
+    - M-2/M-3/M-6: 保存済みの μ̂ を今買える社に絞り、μ̂ の降順で上位 `limit` 社（`saved_mu_ranking`）
     - sector_ols: 計算時刻・使ったモデル・社数だけ（一覧はバリュエーション分析タブが同じ表を読む）
     - 保存しない分析（M-1・モデル比較）: `saved=False`
     - sector_ols と M-6 は `diagnostics` に夜間の診断値の要約（`_diag_summary`・無ければ None・#1178）
@@ -491,7 +491,7 @@ async def plugin_saved(plugin_name: str, limit: int = 50, db: Session = Depends(
         return {**base, "saved": False, "kind": "none"}
 
     from sqlalchemy import func
-    from database import Company, RegressionResult, get_producer_asof, get_producer_saved
+    from database import Company, RegressionResult, get_producer_asof
 
     if plugin_name == "sector_ols":
         from plugins.gap_analysis import plugin as gap_plugin
@@ -502,13 +502,11 @@ async def plugin_saved(plugin_name: str, limit: int = 50, db: Session = Depends(
                 "computed_at": meta["computed_at"], "models": meta["models"],
                 "diagnostics": _saved_diagnostics(db, plugin_name)}
 
-    got = get_producer_saved(db, plugin_name)
-    mu = {ec: v for ec, v in ((got or {}).get("mu") or {}).items() if v is not None}
-    if not mu:
+    from plugins.macro_snapshots import saved_mu_ranking
+    got = saved_mu_ranking(db, plugin_name)
+    if got is None:
         return {**base, "saved": False, "kind": "mu", "diagnostics": _saved_diagnostics(db, plugin_name)}
-    from plugins.macro_snapshots import tradable_results
-    kept, excluded = tradable_results(db, [{"edinet_code": ec, "mu": v} for ec, v in mu.items()])
-    kept.sort(key=lambda r: r["mu"], reverse=True)
+    kept, excluded = got["rows"], got["excluded"]
     top = kept[:limit]
     names = {ec: (sc, nm, ind) for ec, sc, nm, ind in
              db.query(Company.edinet_code, Company.sec_code, Company.name, Company.industry)
