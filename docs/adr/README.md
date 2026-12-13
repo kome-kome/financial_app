@@ -95,6 +95,7 @@
 | [0084](0084-overlapping-oof-differences-are-tested-with-ewc.md) | **答えが重なる期別の差は、ブートストラップでなく EWC 検定で読む**——過去の判定は覆さず、次の事前登録から使う | #1157, #1416 | accepted（2026-12-12） |
 | [0085](0085-success-is-measured-by-a-virtual-portfolio-not-actual-trades.md) | **運用の成否は、実際の売買でなく「写した予測どおりに売買した仮想運用」と TOPIX の比較で測る**——2027 年 1 月の写しから始める | #1221, #1424 | accepted（2026-12-12） |
 | [0086](0086-incumbents-are-checked-yearly-against-the-simple-baseline.md) | **買いの 2 本は、毎月写した予測で年 1 回、単純な基準線と比べて点検する**——M-6 対 M-2 の 8 期の見張りは 2 回目を回さずに止める | #1422, #1225, #1383 | accepted（2026-12-13） |
+| [0087](0087-models-have-no-confirmed-edge-over-the-simple-baseline.md) | **買いの 2 本は、単純な基準線への上積みを過去の期で確かめられなかった**——買い方は変えず、基準線の上位 10 社を参考に出す | #1417, #1429 | accepted（2026-12-14） |
 
 ## 運用
 
