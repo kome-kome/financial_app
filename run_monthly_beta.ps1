@@ -35,17 +35,25 @@
     精査したときの1回きりの経路**で、タスク登録側では渡さない。付けない通常実行では、
     ゲートに落ちた run は status=quarantined で保全され exit は非0になる（#609）。
 
+.PARAMETER Trial
+    抽出の回数を増やした設定を、本番の全銘柄で 1 回試す（#1355・ADR-0002）。予測の表へは何も
+    書かず、足跡も残さず、失敗しても起票しない。約 12 時間の見込みで、終わるまで PC を触らない。
+    ほかのバッチが動いていれば始めずに止まる。**Claude のアプリや IDE のターミナルからは
+    起動しない**（アプリを閉じると一緒に止まる）。スタートメニューの PowerShell から起動する。
+
 .EXAMPLE
     PS> ./run_monthly_beta.ps1
     PS> ./run_monthly_beta.ps1 -DryRun
     PS> ./run_monthly_beta.ps1 -Force
+    PS> ./run_monthly_beta.ps1 -Trial
 #>
 [CmdletBinding()]
 param(
     [switch]$DryRun,
     [string]$Steps,
     [switch]$NoIssue,
-    [switch]$Force
+    [switch]$Force,
+    [switch]$Trial
 )
 
 $ErrorActionPreference = "Stop"
@@ -74,6 +82,7 @@ $cmd = @("-m", "scripts.run_monthly_beta")
 if ($DryRun)  { $cmd += "--dry-run" }
 if ($NoIssue) { $cmd += "--no-issue" }
 if ($Force)   { $cmd += "--force" }
+if ($Trial)   { $cmd += "--trial" }
 if ($Steps)   { $cmd += @("--steps", $Steps) }
 
 & $py @cmd

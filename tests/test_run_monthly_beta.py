@@ -9,18 +9,22 @@ M-1 探索を切り出したのと同じ形でここへ出した。
 `max_tree_depth` を上げる案も実測で棄却され、そもそも「`steps/draw` が 1023 に張り付いて
 いる」という前提自体が誤りだった（上限を倍にしても歩数も ESS もビット単位で同一）。
 
-守るのは5点:
+守るのは5点（毎月の実行）:
 
 1. **移設が完了している**（macro_beta がここに居て、月次本体にも M-1 探索にも居ない）
 2. **M-1 探索より前の日に起動する**（loadings は探索の入力なので、後ろだと常に前月の値を見る）
 3. **予算が窓に収まり、窓は installer の既定と一致する**
 4. **推論の引数が GHA 時代の設定と同じ**（numpyro / adapt_diag / 緩和ゲート / warmup キャップ）
 5. **`--force` はタスクからは渡らない**（人手で精査したときだけの経路・#609）
+
+`--trial`（#1355）は本番の全銘柄で設定を試す経路で、予測の表・足跡・起票に触らないことを別に縛る。
 """
 import os
 import re
 import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -171,6 +175,105 @@ class TestInferenceArgs:
         assert "--force" not in seen["argv"], "共通パーサへ --force が漏れている"
         assert "--dry-run" in seen["argv"]
         assert any("--force" in argv for argv in seen["steps"]), "ステップ側へ届いていない"
+
+
+class TestTrial:
+    """`--trial`（#1355・ADR-0002 の #1355 節 決定 5）。本番の全銘柄で試し、予測の表・足跡・起票には触らない。"""
+
+    @staticmethod
+    def _flags(args):
+        out, key = {}, None
+        for token in args:
+            if token.startswith("--"):
+                key = token
+                out[key] = ()
+            elif key is not None:
+                out[key] += (token,)
+        return out
+
+    def _trial_args(self):
+        return bc.python_args(next(s for s in rmb.trial_steps("py") if s.name == rmb.TRIAL_STEP))
+
+    def test_only_draws_differs_from_production(self):
+        """抽出の回数以外の違いが混ざると、本番で試したことにならない。"""
+        prod = self._flags(bc.python_args(next(s for s in rmb.steps_for("py") if s.name == "macro_beta")))
+        here = self._flags(self._trial_args())
+        assert {k: here.get(k) for k in prod if here.get(k) != prod[k]} == {
+            "--draws": ("1600",), "--r-hat-threshold": None}      # 閾値は道具が同じ定数から読む
+        assert {k: v for k, v in here.items() if k not in prod} == {
+            "--mode": ("real",), "--n-stock": ("0",), "--probe-draws": ("0",),
+            "--label": ("trial-draws1600",), "--out": (rmb.TRIAL_OUT,)}
+
+    def test_runs_the_read_only_benchmark_in_wsl(self):
+        """DB へ書く本体（`macro_beta_inference.py`）を起動しない。"""
+        assert self._trial_args()[:2] == ("-m", "scripts.bench_macro_beta")
+        for s in rmb.trial_steps(sys.executable):
+            assert s.runner == bc.RUNNER_WSL and s.argv == bc.wsl_argv(bc.python_args(s)), s.name
+            assert "macro_beta_inference.py" not in s.argv
+        source = (ROOT / "scripts" / "bench_macro_beta.py").read_text(encoding="utf-8")
+        assert not re.search(r"\bpersist\(|\.add\(|bulk_insert|save_macro_beta", source)
+
+    def test_the_benchmark_accepts_every_flag(self):
+        """旗の名前が変わると、起動した直後に argparse で落ちる（利用者が気づくのは翌朝）。"""
+        source = (ROOT / "scripts" / "bench_macro_beta.py").read_text(encoding="utf-8")
+        known = set(re.findall(r'add_argument\("(--[a-z-]+)"', source))
+        assert set(self._flags(self._trial_args())) <= known
+
+    def test_budget_is_the_monthly_one(self):
+        """合格の条件の 1 つが「月次の予算に収まること」なので、同じ予算で打ち切る。"""
+        steps = rmb.trial_steps("py")
+        assert {s.name: s.budget_min for s in steps} == {
+            "deps_smoke": rmb.BUDGET_MIN["deps_smoke"], rmb.TRIAL_STEP: rmb.BUDGET_MIN["macro_beta"]}
+        assert bc.window_problem(steps, rmb.WINDOW_MIN) is None
+
+    def test_leaves_no_footprint_and_files_no_issue(self, monkeypatch):
+        """足跡を残すと「今月の macro_beta は済んだ」に化け、月次が走らなくても気づけない。"""
+        seen = {}
+
+        def fake_run_batch(spec, steps, hooks, argv):
+            seen.update(spec=spec, names=[s.name for s in steps], argv=list(argv))
+            assert hooks.record_footprint({rmb.TRIAL_STEP: 0}) is None
+            assert hooks.notify({rmb.TRIAL_STEP: 1}, Path("x.log")) is None
+            return 0
+
+        def boom(*a, **k):
+            raise AssertionError("試し実行が本番の足跡か起票を呼んだ")
+
+        monkeypatch.setattr(bc, "run_batch", fake_run_batch)
+        monkeypatch.setattr(bc, "record_footprint", boom)
+        monkeypatch.setattr(bc, "notify", boom)
+        monkeypatch.setattr(rmb.batch_activity, "read_activity", lambda: {"running": [], "stale": []})
+        assert rmb.main(["--trial"]) == 0
+        assert seen["names"] == ["deps_smoke", rmb.TRIAL_STEP] and seen["argv"] == []
+        assert seen["spec"].log_prefix == rmb.SPEC.log_prefix     # 画面の「バッチ実行中」の判定が効く
+
+    def test_does_not_start_while_another_batch_runs(self, monkeypatch, capsys):
+        monkeypatch.setattr(bc, "run_batch", lambda *a, **k: (_ for _ in ()).throw(AssertionError("始めた")))
+        monkeypatch.setattr(rmb.batch_activity, "read_activity",
+                            lambda: {"running": [{"label": "夜間バッチ"}], "stale": []})
+        assert rmb.main(["--trial"]) == rmb.EXIT_OTHER_BATCH_RUNNING
+        assert "夜間バッチ" in capsys.readouterr().out
+
+    def test_trial_and_force_do_not_mix(self):
+        with pytest.raises(SystemExit):
+            rmb.main(["--trial", "--force"])
+
+    def test_normal_run_is_unchanged(self, monkeypatch):
+        """旗が無ければ本番のステップと本番のフック（タスクスケジューラの経路）。"""
+        seen = {}
+
+        def fake_run_batch(spec, steps, hooks, argv):
+            seen.update(spec=spec, names=[s.name for s in steps], hooks=hooks)
+            return 0
+
+        monkeypatch.setattr(bc, "run_batch", fake_run_batch)
+        assert rmb.main([]) == 0
+        assert seen["spec"] is rmb.SPEC and seen["names"] == ["deps_smoke", "macro_beta"]
+        assert seen["hooks"].record_footprint is rmb.record_footprint and seen["hooks"].notify is rmb.notify
+
+    def test_launcher_exposes_trial(self):
+        text = (ROOT / "run_monthly_beta.ps1").read_text(encoding="utf-8-sig")
+        assert re.search(r"\[switch\]\$Trial", text) and '"--trial"' in text
 
 
 class TestBudgetFitsTheWindow:
