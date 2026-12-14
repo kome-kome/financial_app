@@ -432,19 +432,20 @@ opts だけ（`cv_opts`）。測るのは M-6 だけで、1モデル × 2指標 
 
 ## 割安の指標を各月末の株価で作り直すモード（`--value-asof`・#1420）
 
-本番の M-2 / M-6 の過去の行の `per`（中身は E/P）・`pbr`・`div_yield`・`nc_ratio` は決算期末の株価で計算した値で、今日の
-予想だけが最新の株価で計算した値を使う。学習パネルの 4 列を、その行の月末の終値で作り直した `asof` と、今の値の
-`fixed`（本番・分母）を比べる:
+過去の行の `per`（中身は E/P）・`pbr`・`div_yield`・`nc_ratio` は決算期末の株価で計算した値で、今日の予想だけが最新の株価で
+計算した値を使っていた。学習パネルの 4 列を、その行の月末の終値で作り直した `asof` と、元の値の `fixed`（分母）を比べる。
+**2026-12-15 の結果は採用で、本番は `asof` になった**（`plugins.macro_snapshots.VALUE_ASOF`・ADR-0089）＝他のモードの
+M-2 / M-6 は既定で作り直した値を使い、このモードの分母 `fixed` だけが昔の本番:
 
     python -m scripts.momentum_gate --value-asof --prereg docs/prereg/value-asof.md --prereg-sha <凍結値>
 
-作り直しは間引きの後のパネルに掛ける（`reprice_value_features`）。**行も並びも目的変数も変わらない**＝母集団は動かず、
+作り直しは本番と同じ `build_snapshots(value_sources=)` が行う。**行も並びも目的変数も変わらない**＝母集団は動かず、
 共通域は全行になる。値は保存済みの株価との比ではなく、1株利益などの材料から計算し直す（後の株価が残った行や、材料だけ
-直って古いまま残った指標を引き継がない）。作り直せない値（無配の配当利回り等）は元のまま残し、列ごとの行数を出す。
+直って古いまま残った指標を引き継がない）。作り直せない値（無配の配当利回り等）は元のまま残す。
 M-6 の規模の中立化に使う時価総額は両側とも今のまま（差を 4 列に絞る）。M-1 は測らない（交差項は作り直さない）。
 特徴量が 1 行も変わらなければ CV の前に止まる（`count_changed_rows`）。**採否は事前登録の規則
 （`value_asof_decision`・EWC・ADR-0084）で読み**、下の検定の表と verdict の行（定常ブートストラップ）は他のモードと
-同じ形の参考。日中キューの名前は `gate:value-asof`（**積むのは人**。#1420 の古い行の書き戻しが済んでから）。
+同じ形の参考。日中キューの `gate:value-asof` は、測り終えて本番を切り替えたので退役した（#1420）。
 
 ## M-6 のマクロ列を、答えの月平均を引くことで置き換えるモード（`--macro-demean`・#1421）
 
@@ -587,7 +588,6 @@ from plugins.macro_snapshots import (  # noqa: E402
     oof_backtest,
     preload_macro,
     quantile_period_ok,
-    reprice_value_features,
     risk_by_ym,
     size_slope,
     use_fin_rows,
@@ -595,6 +595,7 @@ from plugins.macro_snapshots import (  # noqa: E402
 from plugins.macro_snapshots import FIN_FILL as _M2M6_FIN_FILL  # noqa: E402
 from plugins.macro_snapshots import OPERATIONAL_TOP_K  # noqa: E402
 from plugins.macro_snapshots import FIN_EARNINGS_YIELD as _M2M6_EARNINGS_YIELD  # noqa: E402
+from plugins.macro_snapshots import VALUE_ASOF as _M2M6_VALUE_ASOF  # noqa: E402
 from plugins.macro_snapshots import load_earnings_yields, swap_per_for_earnings_yield, to_date_str  # noqa: E402,F401
 from plugins.macro_enet import _INNER_CV as _M6_INNER_CV  # noqa: E402
 from plugins.macro_enet import _INNER_SCORE as _M6_INNER_SCORE  # noqa: E402
@@ -706,8 +707,9 @@ class Cond(NamedTuple):
     earnings_yield: bool = _M2M6_EARNINGS_YIELD
     # 財務特徴量から外す列（#1145）。本番は `()`。M-2 / M-6 のパネルにだけ効く（`_build`）
     fin_drop: tuple[str, ...] = ()
-    # 割安の 4 列を各月末の株価で作り直すか（#1420）。本番は False。M-2 / M-6 のパネルにだけ効く（`_build`）
-    value_asof: bool = False
+    # 割安の 4 列を各月末の株価で計算するか（#1420）。既定は本番の構成（`plugins.macro_snapshots.VALUE_ASOF`・ADR-0089 で
+    # True）＝どのモードでも M-2 / M-6 は本番の財務で回る。M-2 / M-6 のパネルにだけ効く（`_build`）
+    value_asof: bool = _M2M6_VALUE_ASOF
 
 
 CONDS: dict[str, bool] = {"off": False, "on": True}
@@ -840,8 +842,8 @@ INNER_CV_SCORE_MODELS = ["elasticnet"]
 # 事前登録の文書（リポジトリの根からの相対パス）。日中キューの argv と CLI の照合が同じ文書を指す。
 INNER_CV_SCORE_PREREG = "docs/prereg/m6-inner-score.md"
 
-# 割安の指標を各月末の株価で作り直すモード（`--value-asof`・#1420）。**基準は本番の構成**（決算期末の株価で計算した
-# 値 `fixed`）。**条件は事前登録（`docs/prereg/value-asof.md`）したこの2つに固定する**。行は増減しない。
+# 割安の指標を各月末の株価で作り直すモード（`--value-asof`・#1420）。基準は決算期末の株価で計算した値 `fixed`＝
+# **測った時点の本番**。結果は採用で、本番は `asof` になった（ADR-0089）。**条件は事前登録（`docs/prereg/value-asof.md`）したこの2つに固定する**。行は増減しない。
 VALUE_ASOF_CONDS: dict[str, bool] = {"fixed": False, "asof": True}
 VALUE_ASOF_BASE_COND = "fixed"
 VALUE_ASOF_MODELS = ["xgb_m2", "elasticnet"]
@@ -1154,8 +1156,9 @@ def build_conditions(windows: list[int] | None = None,
                              f"{', '.join(others)} は BIC が列を選ぶ（#1145）")
         return {name: Cond(False, MOM_WINDOW, fin_drop=cols) for name, cols in FIN_DROP_CONDS.items()}
     if earnings_yield:
-        # PER の列を E/P に差し替えるかだけ。他の軸はすべて本番構成（#1082）。
-        return {name: Cond(False, MOM_WINDOW, earnings_yield=flag)
+        # PER の列を E/P に差し替えるかだけ。他の軸はすべて本番構成（#1082）。**割安の指標だけは両側とも決算期末の株価の
+        # 値に固定する**——各月末の株価で計算すると `per` の列は必ず E/P になり、2条件が同じ値になる（#1420）。
+        return {name: Cond(False, MOM_WINDOW, earnings_yield=flag, value_asof=False)
                 for name, flag in EARNINGS_YIELD_CONDS.items()}
     if value_asof:
         # 割安の 4 列を各月末の株価で作り直すかだけ。他の軸はすべて本番構成（#1420）。
@@ -1279,7 +1282,8 @@ def base_of(conds: dict[str, Cond], default_max_features: int | None = None) -> 
     内側 CV の選ぶ基準のモードの分母も**本番の構成**（`mse`・#1116）。この軸もパネルを動かさない。
     行の抽出の割合のモードの分母も**本番の構成**（`subsample_` ＋ `macro_gbdt._SUBSAMPLE`・#989）。この軸もパネルを動かさない。
     学習 fold の除外のモードの分母も**本番の構成**（全行で学習する `keep_index`・#1068）。この軸もパネルを動かさない。
-    割安の指標の作り直しのモードの分母も**本番の構成**（決算期末の株価のまま `fixed`・#1420）。この軸は行を動かさない。
+    割安の指標の作り直しのモードの分母は**測った時点の本番**（決算期末の株価のまま `fixed`・#1420）。今の本番は `asof`
+    （ADR-0089）。この軸は行を動かさない。
     マクロ列の置き換えのモードの分母も**本番の構成**（財務＋マクロ・素の目的変数 `macro_raw`・#1421）。
     規模の中立化のモードの分母も**本番の構成**（予測そのまま `raw`）。この軸もパネルを動かさない。
     リスク軸モードの分母も**本番の構成**だが、モデルごとに違う（M-1 は `r2`・M-6 は `mu_only`）ので
@@ -1809,8 +1813,8 @@ def _build(kind: str, args, prices_by_co, fin_by_co, companies, macro_cache,
     `fin_drop`（#1145）は財務特徴量から外す列。外した列は空欄の判定にも使わないので母集団が広がる。
     **M-1 には効かせない**（M-1 は BIC が列を選び、`--fin-drop` は M-2 / M-6 だけを測る）。
 
-    `value_sources`（#1420）は割安の 4 列を各月末の株価で作り直す材料（`load_value_sources`）。None なら作り直さない。
-    間引いた後に掛ける（使わない行を計算しない）。**M-1 には効かせない**（交差項は元の値で作られていて食い違う）。
+    `value_sources`（#1420）は割安の 4 列を各月末の株価で計算する材料（`load_value_sources`）。None なら元の値のまま。
+    **M-1 には効かせない**（本番の M-1 は元の値を使う）。
     """
     plugin_name = "macro_risk_return" if kind == "m1" else "macro_gbdt"
     params = coerce_params(get_plugin(plugin_name).params_schema(), {})
@@ -1826,13 +1830,10 @@ def _build(kind: str, args, prices_by_co, fin_by_co, companies, macro_cache,
         macro_nan_ok=(kind != "m1"),
         fin_nan_ok=(kind != "m1" and fin_nan_ok),
         return_stock_ids=True,
+        value_sources=None if kind == "m1" else value_sources,
         **extra,
     )
     s, m, i = _thin(samples_by_ym, meta_by_ym, ids_by_ym, args.stride)
-    if value_sources is not None and kind != "m1":
-        s, stats = reprice_value_features(s, i, feats, fin_by_co, prices_by_co, value_sources)
-        print(f"[value_asof/{kind}] rebuilt at the month-end price: "
-              + " ".join(f"{f}={n['repriced']}(kept {n['kept']})" for f, n in stats.items()), flush=True)
     if demean_target:
         s = demean_target_by_month(s)
     if kind == "m1":
@@ -3262,8 +3263,13 @@ def main() -> None:
         ey_sources = (load_earnings_yields(db)
                       if any(fin_source_key(c, MODEL_SPECS[m][2])[3]
                              for c in conds.values() for m in models) else {})
-        # 割安の指標の作り直しの材料（#1420）。使う条件があるときだけ、CPU 計算の前に読む
-        value_sources = load_value_sources(db) if any(c.value_asof for c in conds.values()) else None
+        # 割安の指標を各月末の株価で計算する材料（#1420）。M-2 / M-6 で使う条件があるときだけ、CPU 計算の前に読む
+        value_sources = None
+        if any(c.value_asof for c in conds.values()) and any(MODEL_SPECS[m][2] != "m1" for m in models):
+            value_sources = load_value_sources(db)
+            if not value_sources:
+                raise SystemExit("中止: 割安の指標の材料を1行も読めませんでした（financial_metrics）。"
+                                 "本番と違う値のまま測ることになる")
         if mode == "train_exclude_index":
             # 台帳は CPU 計算の前に読む。読めなければ止める（空の群で回ると「差なし」だけが残る）。
             try:

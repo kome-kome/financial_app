@@ -54,6 +54,7 @@ from .macro_snapshots import (
     to_date_str,
     tradable_results,
     tradable_snapshot_asof,
+    value_sources_for,
     _macro_from_cache,
     _spearman,
 )
@@ -366,6 +367,7 @@ class MacroEnsemblePlugin(AnalysisPlugin):
             m2p["min_coverage"], build_interactions=False, macro_nan_ok=True,
             return_stock_ids=True,
             price_features=m2p.get("price_features") or [],  # M-2 と同構成を維持（#364）
+            value_sources=value_sources_for(db),  # 割安の 4 列も本番の M-2 / M-6 と同じ計算（#1420）
         )
         return {"s": s, "meta": meta, "cur": cur, "feats": feats, "ids": ids}
 

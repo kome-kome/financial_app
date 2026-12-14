@@ -51,6 +51,7 @@ from .macro_snapshots import (
     conformal_bucket_halfwidths,
     conformal_halfwidth_for,
     display_ordering_for,
+    value_sources_for,
 )
 from .macro_risk_return import (
     MacroRiskReturnPlugin as _M1,
@@ -854,6 +855,8 @@ class MacroGbdtPlugin(AnalysisPlugin):
             raise ValueError("株価週次履歴がありません。先に収集を実行してください。")
         # 「無い」と確かめた空欄（無配・R&D の無い社）を 0 で埋める（#983・M-6 と同じ値を共有）
         fin_by_co, fin_filled = apply_fin_fill(db, fin_by_co)
+        # 割安の 4 列は各月末の株価で計算する（#1420・M-6 と同じ値を共有）
+        value_sources = value_sources_for(db)
 
         macro_cache = preload_macro(db, prices_by_co, macro_names) if macro_names else {}
 
@@ -865,6 +868,7 @@ class MacroGbdtPlugin(AnalysisPlugin):
             macro_nan_ok=True,
             price_features=price_features,
             return_stock_ids=True,   # Issue #368: OOF ターンオーバー用に stock_id を回収
+            value_sources=value_sources,
         )
 
         total_samples = sum(len(v) for v in samples_by_ym.values())
