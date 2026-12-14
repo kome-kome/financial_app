@@ -110,6 +110,7 @@ import math
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from itertools import combinations
 from typing import Iterable, Mapping, NamedTuple, Optional, Sequence
 
 log = logging.getLogger("collector")
@@ -292,6 +293,8 @@ DEFAULT_MIN_RATIO = 1.4
 DEFAULT_BPS_TOL = 0.15
 # 定番比へのスナップ許容（対数距離）。
 DEFAULT_SNAP_TOL = 0.02
+# 検出した倍率と公式 `AdjFactor` の積を同じ分割とみなす許容（突合の `match_event` と TTM の窓が共有する）
+OFFICIAL_MATCH_TOL = 0.05
 # 第2経路（`bs_bps` を候補ゲート・`pl_eps` を交差検証にする経路・#656）を既定で使うか。
 # **`rebuild_split_adjustment_factors` が既定のまま呼ぶ＝ここが毎晩の係数表の中身を決める。**
 #
@@ -1519,7 +1522,7 @@ def window_confirmed(ev: ShareEvent, spans: Optional[Sequence[Sequence[str]]], *
 
 
 def match_event(ev: ShareEvent, official: Sequence[tuple[str, float]], *,
-                slack_days: int = 45, tol: float = 0.05,
+                slack_days: int = 45, tol: float = OFFICIAL_MATCH_TOL,
                 coverage: Optional[tuple[str, str]] = None,
                 coverage_mode: str = "full",
                 official_spans: Optional[Sequence[Sequence[str]]] = None) -> MatchResult:
@@ -1596,6 +1599,63 @@ class SplitWindow(NamedTuple):
     end: Optional[date]
     canonical: Optional[float]
     source: str             # detected | awaiting | official | spinoff（登録表・#740）
+    # 公式の窓のうち、検出器も知っている分割（#1442）。"agree" は倍率が合う、"mismatch" は合わない。
+    # 作る・作らないの判定には使い、`factor_after` では掛けない（検出器の窓が 1 回ぶんを持つ）。
+    duplicate: Optional[str] = None
+
+
+def _official_duplicates(events: Sequence, official: Sequence[tuple]) -> dict[int, str]:
+    """公式イベントのうち、検出器のイベントと同じ分割を指すもの `{official の添字: "agree" | "mismatch"}`（#1442）。
+
+    検出器は会計年度の窓、公式は権利落ち日の 1 点で同じ分割を言う。両方を掛けると F が 2 乗になる。
+    **残すのは検出器の倍率**——通期の行の F（`cumulative_factors`）が使う値なので、2 種類の行の基準がそろう。
+
+    検出したイベントごとに、倍率の合う公式イベントの組（1:2 と 1:1.5 のように続けて分割した年は 2 件）を次の順に
+    探す。先の段で当てた公式は後の段に残さない＝1 つの公式イベントは 1 回しか使わない:
+
+    1. 会計年度の中
+    2. 突合（`event_window`）と同じ 45 日の余裕の中
+    3. 第2経路（期末後分割）だけ、期末から翌年の期末まで。倍率を**翌年の株数**から取っている（#659）ので、その間の
+       公式が同じ分割である。権利落ち日は期末の 45 日後を越えうる（実測 59〜182 日・6 社）
+
+    合う組が無くても年度の中にある公式は同じ分割とみなして外す（"mismatch"）。年度の外にあって倍率も違うものは
+    別の分割なので外さない。
+    """
+    # 期中の分（in_period・#756）を先に当てる。同じ年度の期末後の分（bps）が、期中の公式を先に取らないように。
+    waiting = sorted((e for e in events
+                      if e.canonical is not None and e.source in ("shares", "bps", "in_period")),
+                     key=lambda e: (e.year, e.source == "bps"))
+    out: dict[int, str] = {}
+
+    def unmatched_in(window: Optional[tuple[str, str]]) -> list[int]:
+        if window is None:
+            return []
+        return [i for i, (d, f) in enumerate(official)
+                if i not in out and f and f > 0 and f != 1.0 and window[0] < str(d)[:10] <= window[1]]
+
+    def within_year(e) -> Optional[tuple[str, str]]:
+        return event_window(e, slack_days=0)
+
+    def until_next_year_end(e) -> Optional[tuple[str, str]]:
+        end = _as_date(e.period_end)
+        if e.source != "bps" or end is None:
+            return None
+        return end.isoformat(), (end + timedelta(days=366)).isoformat()
+
+    for window_of in (within_year, event_window, until_next_year_end):
+        for e in list(waiting):
+            idx = unmatched_in(window_of(e))
+            # 多い組から試す＝窓の中の全部の積が合えばそれを採る（突合の `official_ratio_in_window` と同じ）。
+            hit = next((c for n in range(len(idx), 0, -1) for c in combinations(idx, n)
+                        if abs(_log(e.canonical * math.prod(official[i][1] for i in c)))
+                        <= _log(1 + OFFICIAL_MATCH_TOL)), None)
+            if hit:
+                out.update(dict.fromkeys(hit, "agree"))
+                waiting.remove(e)
+    for e in waiting:
+        out.update(dict.fromkeys(unmatched_in(within_year(e)), "mismatch"))
+    return out
+
 
 def split_windows(events: Sequence, awaiting: Sequence[dict],
                   official: Sequence[tuple]) -> list:
@@ -1604,7 +1664,8 @@ def split_windows(events: Sequence, awaiting: Sequence[dict],
     3 つは形が違うだけで、言っているのは同じ「この窓の中で株数の基準が変わった」である。
     寄せておかないと、判定側が 3 通りの形を知ることになる（そのうち 1 つを足し忘れても
     もっともらしい結果が返る）。登録表のスピンオフ（#740）は検出イベントと一緒に `events` で渡り、
-    権利落ち日の 1 点の窓になる。
+    権利落ち日の 1 点の窓になる。**同じ分割を検出器と公式の両方が知っていれば窓は 2 本のまま残し、
+    公式の方に印を付ける**（`duplicate`・#1442）。
     """
     out: list = []
     for e in events:
@@ -1624,12 +1685,13 @@ def split_windows(events: Sequence, awaiting: Sequence[dict],
     for a in awaiting:
         out.append(SplitWindow(_as_date(a.get("prev_period_end")), _as_date(a.get("period_end")),
                                None, "awaiting"))
-    for d, factor in official:
+    duplicates = _official_duplicates(events, official)
+    for i, (d, factor) in enumerate(official):
         day = _as_date(d)
         if day is None or not factor or factor == 1.0:
             continue
         # 公式は「過去株価に掛ける係数」なので 1:2 分割は 0.5。株数比へ直すため逆数を取る。
-        out.append(SplitWindow(day - timedelta(days=1), day, 1.0 / factor, "official"))
+        out.append(SplitWindow(day - timedelta(days=1), day, 1.0 / factor, "official", duplicates.get(i)))
     return out
 
 def _as_date(v) -> Optional[date]:
@@ -1645,11 +1707,12 @@ def factor_after(windows: Sequence[SplitWindow], filing_date: date) -> float:
 
     窓が提出日をまたぐイベントは呼び出し側（`ttm_composite.reject_reason`）が弾いているので、ここでは
     「丸ごと後」だけを掛ければ足りる。倍率の決まっていない窓（`canonical` が None）は
-    掛けない＝通期側の `cumulative_factors(use_canonical=True)` と同じ扱いである。
+    掛けない＝通期側の `cumulative_factors(use_canonical=True)` と同じ扱いである。検出器も知っている公式の窓
+    （`duplicate`・#1442）も掛けない——同じ分割が検出器の窓で 1 回入っている。
     """
     f = 1.0
     for w in windows:
-        if w.canonical and w.start is not None and w.start >= filing_date:
+        if w.canonical and not w.duplicate and w.start is not None and w.start >= filing_date:
             f *= w.canonical
     return f
 
