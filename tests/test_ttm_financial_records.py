@@ -134,6 +134,31 @@ class TestWithheldOfficialEvent:
         assert self._rebuild_with_official(db, "2027-01-05").split_factor == pytest.approx(1.5)
 
 
+class TestSplitKnownToBothSources:
+    """検出器と公式の両方が知る分割で、TTM 行の F が同じ年度の通期の行の F と一致する（#1442）。
+
+    片方だけが 2 乗になっても、どの値も妥当な株価指標なのでエラーは出ない。**2 種類の行を突き合わせる**のが
+    このテストの役目で、窓の作り方の細かい規則は `test_corporate_actions.py::TestTtmCountsASplitOnce` が縛る。
+    """
+
+    def test_ttm_factor_equals_the_annual_factor(self, db):
+        seed(db)
+        for year, shares, bps in ((2026, 10.0, 210.0), (2027, 30.0, 70.0)):      # 2027 年度に 1:3 の分割
+            db.add(FinancialRecord(
+                edinet_code="E00001", year=year, period_type="annual", period_end=date(year, 3, 31),
+                industry="小売業", pl_revenue=1000.0, pl_net_income_attr=60.0, pl_eps=600.0 / shares,
+                bs_total_assets=5000.0, bs_total_equity=2100.0, bs_bps=bps, issued_shares=shares))
+        upsert_jquants_adj_factor_events(db, [{"edinet_code": "E00001", "event_date": "2026-09-29",
+                                               "adj_factor": 1 / 3, "jq_code": None}])
+        db.commit()
+        ledger = C.build_ledger(db)
+        assert ledger.factors[("E00001", 2026)] == pytest.approx(3.0)
+        rows, stats, _ = T.compute_ttm_rows(db, ledger=ledger)
+        (r,) = [r for r in rows if r["year"] == 2026]
+        assert r["split_factor"] == pytest.approx(3.0)
+        assert stats["duplicates"] == {"agree": 1}
+
+
 class TestRegisteredSpinoff:
     """登録表のスピンオフ（#568）は権利落ち日の 1 点の窓として TTM に効く（#740）。
 

@@ -2093,6 +2093,98 @@ def test_canonical_ratios_are_log_sorted_and_unique():
     assert math.isclose(min(C.CANONICAL_RATIOS), 1 / 20)
 
 
+class TestTtmCountsASplitOnce:
+    """検出器と公式の両方が知っている分割は、TTM の F に 1 回だけ掛ける（#1442）。
+
+    両方とも窓のまま残す（「分割をまたぐので TTM 行を作らない」の判定に使う）。掛け算から外すのは公式の方で、
+    通期の行の F（`cumulative_factors`）と同じ検出器の倍率が残る＝2 種類の行の基準がずれない。
+    実測（2026-12-14）: 両方が知る 263 組のうち 260 組は倍率が合い、TTM の 743 行で F が 2 乗になっていた。
+    """
+    BEFORE = date(2019, 11, 14)          # 2020 年度の H1 の提出日＝下の分割（2021 年度）より前
+
+    def _windows(self, events, official):
+        return C.split_windows(events, (), official)
+
+    def _factor(self, events, official):
+        return C.factor_after(self._windows(events, official), self.BEFORE)
+
+    def test_a_split_known_to_both_is_multiplied_once(self):
+        assert self._factor([ev(2021, canonical=3.0)], [("2020-10-01", 1 / 3)]) == pytest.approx(3.0)
+
+    def test_the_official_window_is_kept_for_the_gate(self):
+        """窓は 2 本のまま＝TTM 行を作る・作らないの判定は変わらない。"""
+        ws = self._windows([ev(2021)], [("2020-10-01", 0.5)])
+        assert [(w.source, w.canonical, w.duplicate) for w in ws] == [
+            ("detected", 2.0, None), ("official", pytest.approx(2.0), "agree")]
+
+    def test_two_official_events_can_make_one_detected_event(self):
+        """1:2 と 1:1.5 が同じ年度にあると、検出器には 3 倍の 1 件に見える。"""
+        assert self._factor([ev(2021, canonical=3.0)],
+                            [("2020-07-01", 0.5), ("2020-12-01", 1 / 1.5)]) == pytest.approx(3.0)
+
+    def test_in_period_and_post_period_parts_are_matched_separately(self):
+        """期中と期末後の 2 件に分けた年（#756）は、それぞれを別の公式に当てる。期末後の分が期中の公式を先に取らない。"""
+        parts = [ev(2021, canonical=2.0)._replace(source="bps"), ev(2021, canonical=4.0)._replace(source="in_period")]
+        assert self._factor(parts, [("2020-06-01", 0.25), ("2021-04-20", 0.5)]) == pytest.approx(8.0)
+        # 期末後の分の公式がまだ無くても、期中の 2 件（1:2 が 2 回）は期中の 4 倍に当たる。
+        ws = self._windows(parts, [("2020-06-01", 0.5), ("2021-02-01", 0.5)])
+        assert C.factor_after(ws, self.BEFORE) == pytest.approx(8.0)
+        assert [w.duplicate for w in ws if w.source == "official"] == ["agree", "agree"]
+
+    def test_effective_day_just_after_the_year_end_is_the_same_split(self):
+        """期末後分割の権利落ち日は期末の後。突合（`event_window`）と同じ 45 日の余裕で同じ分割とみなす。"""
+        assert self._factor([ev(2021)], [("2021-04-28", 0.5)]) == pytest.approx(2.0)
+
+    def test_effective_day_months_after_the_year_end_is_the_same_split(self):
+        """決算の発表前に決めて半年後に実施した分割（E02242 型・期末の 182 日後）。倍率は翌年の株数から取っているので、
+        翌年の期末までの公式が同じ分割である。第1経路（当年の株数が動いた年）には広げない。"""
+        official = [("2021-09-29", 0.5)]
+        assert self._factor([ev(2021)._replace(source="bps")], official) == pytest.approx(2.0)
+        assert self._factor([ev(2021)], official) == pytest.approx(4.0)
+
+    def test_next_years_own_split_is_matched_first(self):
+        """翌年度に検出された分割の公式を、前の年度の期末後分割が先に取らない。"""
+        events = [ev(2021)._replace(source="bps"), ev(2022)]
+        ws = self._windows(events, [("2021-10-01", 0.5)])
+        assert C.factor_after(ws, self.BEFORE) == pytest.approx(4.0)
+        assert [w.duplicate for w in ws] == [None, None, "agree"]
+
+    def test_a_small_official_event_in_the_same_year_still_counts(self):
+        """検出器に見えない 1:1.1 の無償割当は、同じ年度に別の分割があっても公式の分として残る。"""
+        assert self._factor([ev(2021)], [("2020-07-01", 0.5), ("2020-12-01", 1 / 1.1)]) == pytest.approx(2.2)
+
+    def test_disagreeing_magnitude_follows_the_detector(self):
+        """倍率が合わなければ、通期の行と同じ検出器の倍率を採る（掛け合わせない）。数えられるよう印を残す。"""
+        ws = self._windows([ev(2021, canonical=3.0)], [("2020-06-27", 0.25)])
+        assert C.factor_after(ws, self.BEFORE) == pytest.approx(3.0)
+        assert [w.duplicate for w in ws] == [None, "mismatch"]
+
+    def test_disagreeing_event_outside_the_year_is_another_split(self):
+        """年度の外（45 日の余裕の中）で倍率も違えば、別の分割なので両方掛ける。"""
+        assert self._factor([ev(2021, canonical=3.0)], [("2021-04-28", 0.5)]) == pytest.approx(6.0)
+
+    def test_one_official_event_is_matched_to_one_year_only(self):
+        """2 年続けて同じ比で分割した社で、公式の 1 件が両方の年度の余裕に入っても、外れるのは 1 回だけ。"""
+        events = [ev(2021), ev(2022)]
+        ws = self._windows(events, [("2020-10-01", 0.5), ("2021-04-10", 0.5)])
+        assert C.factor_after(ws, self.BEFORE) == pytest.approx(4.0)
+        assert [w.duplicate for w in ws] == [None, None, "agree", "agree"]
+
+    def test_split_known_to_one_side_only_is_unchanged(self):
+        assert self._factor([ev(2021)], []) == pytest.approx(2.0)
+        assert self._factor([], [("2020-10-01", 0.5)]) == pytest.approx(2.0)
+
+    def test_event_without_a_magnitude_does_not_hide_the_official_one(self):
+        """倍率へ寄せられなかった検出（`unsnapped`）は掛からないので、公式の倍率を残す。"""
+        assert self._factor([ev(2021, canonical=None, kind="unsnapped")],
+                            [("2020-10-01", 0.5)]) == pytest.approx(2.0)
+
+    def test_post_period_split_is_not_taken_for_a_duplicate(self):
+        """最新の通期より後の分割（#1357）はイベントから窓を作らないので、公式の窓が唯一の 1 回である。"""
+        late = ev(2022, canonical=2.0, kind="post_period")._replace(source="post_period")
+        assert self._factor([ev(2021), late], [("2020-10-01", 0.5), ("2021-09-29", 0.5)]) == pytest.approx(4.0)
+
+
 class TestPostPeriodSplits:
     """最新の通期より後の分割を F に入れる（#1357・ADR-0055 決定4-14）。
 

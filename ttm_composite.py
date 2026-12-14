@@ -532,6 +532,11 @@ def compute_ttm_rows(db, *, ledger=None):
         rows, windows_by_ec=windows_by_ec, basis_by_key=basis_by_key, columns=columns,
         split_gate_ratio=DEFAULT_MIN_RATIO, embargo_days=JQUANTS_DISCLOSURE_DELAY_DAYS,
         today=date.today(), price_for=price_for, market_values=_compute_market_values)
+    # 検出器と公式の両方が知る分割（#1442）。倍率が合わない社は名前を出す＝どちらが正しいかは人が確かめる。
+    dup = [(ec, w) for ec, ws in windows_by_ec.items() for w in ws if w.duplicate]
+    stats["duplicates"] = dict(Counter(w.duplicate for _, w in dup))
+    stats["duplicate_mismatch"] = sorted(
+        "%s %s ×%.4g" % (ec, w.end, w.canonical) for ec, w in dup if w.duplicate == "mismatch")
     return out, stats, len(rows)
 
 
@@ -567,6 +572,9 @@ def rebuild_ttm_financial_records(db, *, ledger=None) -> int:
              n, stats["n_companies"], stats["by_year"])
     log.info("TTM 行: 作らなかった理由 %s", stats["rejected"])
     log.info("TTM 行: 注記 %s・引き継いだ列 %s", stats["notes"], stats["carried"])
+    log.info("TTM 行: 検出器も知っている公式の分割は掛けない（倍率が合う %d 件・合わず検出器を採った %d 件 %s）",
+             stats["duplicates"].get("agree", 0), stats["duplicates"].get("mismatch", 0),
+             stats["duplicate_mismatch"])
     return n
 
 
