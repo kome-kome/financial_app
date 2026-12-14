@@ -267,6 +267,7 @@ class TestGuardLocalTarget:
         "scripts.refetch_financials",
         "scripts.fix_naive_jst_timestamps",
         "scripts.repair_consolidation_prices",
+        "scripts.repair_registered_splits",
     ])
     def test_scripts_use_the_shared_guard(self, module):
         import importlib

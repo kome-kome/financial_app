@@ -946,6 +946,93 @@ class TestEarningsYieldUsesTheSameFactorAsPer:
         assert "earnings_yield" in FinancialMetric.__table__.columns
 
 
+class TestRegisteredSplitReachesTheTable:
+    """公式（J-Quants）が行を返さない社の分割は、登録表から係数表まで届く（#1254）。
+
+    札証・福証だけに上場する社は `AdjFactor` も `C ÷ AdjC` も来ないので、決定 4-14 の経路に乗らない。
+    登録した分割を公式と同じ形で渡すが、**DB の株価が分割後の単位へ直っているときだけ**にする。直る前に F だけが
+    入ると、株価が未調整のまま釣り合っていた過去の行が分割の比だけ割高に出る。
+    """
+    EC = "E00003"
+    EX = "2026-09-29"
+
+    @pytest.fixture
+    def registered(self, monkeypatch):
+        monkeypatch.setattr(C, "REGISTERED_SPLITS", {self.EC: ((self.EX, 0.25, "テスト用の登録・#1254"),)})
+
+    def _seed(self, db, make_fin, before, after):
+        _seed_split_company(db, make_fin)
+        for year, bps in ((2025, 2000.0), (2026, 2200.0)):
+            db.add(make_fin(edinet_code=self.EC, year=year, period_end=date(year, 3, 31), issued_shares=1000.0,
+                            bs_bps=bps, bs_total_equity=bps * 1000.0, pl_eps=100.0, dps=20.0, stock_price=200.0,
+                            per=2.0, pbr=0.1, div_yield=10.0, market_cap=0.2))
+        for ws, td, close in (("2026-09-14", "2026-09-18", before), ("2026-09-21", "2026-09-25", before),
+                              ("2026-09-28", "2026-10-02", after), ("2026-10-05", "2026-10-09", after)):
+            if close is not None:
+                db.add(StockPriceWeekly(edinet_code=self.EC, week_start=ws, trade_date=td, close_last=close))
+        db.commit()
+
+    def _factors(self, db):
+        return {r.year: r.factor for r in db.query(SplitAdjustmentFactor).filter_by(edinet_code=self.EC).all()}
+
+    def test_enters_when_the_price_is_already_on_the_new_scale(self, db, make_fin, registered, caplog):
+        self._seed(db, make_fin, before=1247.5, after=1270.0)
+        with caplog.at_level("INFO", logger="collector"):
+            rebuild_split_adjustment_factors(db)
+        assert self._factors(db) == {2025: pytest.approx(4.0), 2026: pytest.approx(4.0)}
+        assert "登録表の分割 %s %s ×4 を公式と同じ扱いで入れた" % (self.EC, self.EX) in caplog.text
+
+    @pytest.mark.parametrize("before, after, why", [(4990.0, 1270.0, "price_not_adjusted"),
+                                                    (None, 1270.0, "no_price"), (1247.5, None, "no_price")])
+    def test_does_not_enter_before_the_price_is_repaired(self, db, make_fin, registered, caplog, before, after, why):
+        """株価が分割前の単位のまま（修復待ち）か、前後の株価が無ければ入れず、理由を警告で出す。"""
+        self._seed(db, make_fin, before=before, after=after)
+        with caplog.at_level("WARNING", logger="collector"):
+            rebuild_split_adjustment_factors(db)
+        assert self._factors(db) == {}
+        assert "登録表の分割 %s %s を入れなかった（%s）" % (self.EC, self.EX, why) in caplog.text
+
+    @pytest.mark.parametrize("source", ["event", "coverage", "pending"])
+    def test_does_not_enter_for_a_company_jquants_returns(self, db, make_fin, registered, caplog, source):
+        """J-Quants が行を返す社では登録を使わない。公式と登録で同じ分割が 2 回入る経路を塞ぐ。"""
+        import json
+
+        from database import KEY_JQUANTS_PENDING_ADJ, upsert_setting
+        self._seed(db, make_fin, before=1247.5, after=1270.0)
+        if source == "event":
+            db.add(JQuantsAdjFactorEvent(edinet_code=self.EC, event_date="2024-09-27", adj_factor=0.5, jq_code="10030"))
+        elif source == "coverage":
+            db.add(JQuantsAdjFactorCoverage(edinet_code=self.EC, first_bar_date="2024-09-01",
+                                            last_bar_date="2026-09-18", n_bars=500))
+        else:
+            upsert_setting(db, KEY_JQUANTS_PENDING_ADJ, json.dumps(
+                {"version": 1, "as_of": "2026-09-18", "n_companies": 3700,
+                 "ratios": {self.EC: {"ratio": 4.0, "adj_close": 1246.25}}}))
+        db.commit()
+        with caplog.at_level("WARNING", logger="collector"):
+            rebuild_split_adjustment_factors(db)
+        assert self._factors(db) == {}
+        assert "を入れなかった（official_available）" in caplog.text
+
+    def test_company_without_annual_rows_is_silent(self, db, make_fin, registered, caplog):
+        """F を掛ける行が無い社（通期行が無い）は、入れもせず警告も出さない。"""
+        _seed_split_company(db, make_fin)
+        with caplog.at_level("INFO", logger="collector"):
+            rebuild_split_adjustment_factors(db)
+        assert "登録表の分割" not in caplog.text
+
+    def test_real_registry_is_well_formed(self):
+        """実登録の形。日付は読める ISO・係数は 1 でない「過去の株価に掛ける向き」・根拠は空でない。"""
+        for ec, splits in C.REGISTERED_SPLITS.items():
+            assert ec not in C.SPINOFF_ADJUSTMENTS and ec not in C.WITHHELD_OFFICIAL_ADJUSTMENTS
+            assert [d for d, _, _ in splits] == sorted({d for d, _, _ in splits})
+            for ex_date, factor, reason in splits:
+                assert date.fromisoformat(ex_date).isoformat() == ex_date
+                # 1.5 倍より小さい分割は、週をまたぐ値動きと見分けられない（株価が直っているかを比で判定する）
+                assert factor > 0 and max(factor, 1 / factor) >= 1.5 and reason
+        assert [(d, f) for d, f, _ in C.REGISTERED_SPLITS["E04232"]] == [("2026-09-29", 0.25)]
+
+
 class TestPostPeriodReachesTheTable:
     """残した `C ÷ AdjC` が係数表まで届く（#1357）。"""
     AS_OF = "2026-09-09"

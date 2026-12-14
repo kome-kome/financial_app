@@ -94,7 +94,8 @@ F に混ぜず（`>=` にすると per / pbr まで壊す）、別の係数 `sha
 分割の後の行がまだ無い社には比べる相手が無く、次の本決算まで F が入らない。そこだけは公式の調整の積
 （期日つきの `AdjFactor` × catchup が残した `C ÷ AdjC`）を倍率にして、最新の通期の翌年のイベントとして足す
 （`_post_period_events`・既定は `DEFAULT_POST_PERIOD`）。足すのは、DB の株価が公式と同じ単位で、最新の通期の
-1 株指標が分割前の基準のままの社だけ。
+1 株指標が分割前の基準のままの社だけ。**公式が行を返さない社**（札証・福証だけに上場・`REGISTERED_SPLITS`）の
+分割は、会社の発表で確かめて登録したものを公式と同じ形で渡す（#1254）。
 
 ## 構成
 
@@ -216,6 +217,31 @@ WITHHELD_OFFICIAL_ADJUSTMENTS: dict = {
     # DB と既に一致しているので窓に入れない。
     "E05716": (("2026-07-14", "2026-12-31", 0.668663,
                 "地域新聞社(2164) 新株予約権無償割当（買収防衛策）・DB（実約定値）が正・条件未確認・#1254"),),
+}
+
+
+# --- 公式が行を返さない社の分割（#1254）-------------------------------------------
+# J-Quants は東証の銘柄しか返さない。札証・福証だけに上場する社（`companies.yahoo_suffix` が `.S` / `.F`）には
+# `AdjFactor` も `C ÷ AdjC` も来ないので、最新の通期より後の分割（決定 4-14）が F に入らず、夜間の段差の検知
+# （公式との突合）にも出ない。Yahoo が分割を持っていなければ株価も直らない（実例 9027: 2026-09-28 の 5,490 円 →
+# 9-29 の 1,345 円がそのまま残り、per / pbr が 4 分の 1 に見えて買い候補の上位へ上がった）。
+#
+# 登録した分割は、台帳の入力を読むときに公式イベントへ足す（`_with_registered_splits`）＝F・TTM の窓・検出器が
+# 公式と同じ 1 か所の値を見る。**足すのは、DB の株価が分割後の単位へ直っているときだけ**（週次の前後の比で見る）。
+# 直っていなければ入れずに毎晩警告する——株価が未調整のまま F だけが入ると、釣り合っていた過去の行が壊れる。
+# 株価を直すのは `python -m scripts.repair_registered_splits`（Yahoo の取り直しでは直らない）。
+#
+# **登録は会社の発表で比と日付を確かめてから**。株価の段差だけでは本物の暴落と見分けられない。J-Quants が行を
+# 返す社は登録しない（登録しても使わず警告する）。次の本決算が入れば検出器が同じ分割を見つけ、この登録は F に
+# 効かなくなるが、TTM の窓と株価の修復の根拠なので消さない。
+#
+# {edinet_code: ((権利落ち日, AdjFactor の向きの係数＝過去の株価に掛ける数, 根拠), ...)}（日付順）
+REGISTERED_SPLITS: dict = {
+    # ロジネットジャパン（9027・札証単独）: 1 株を 4 株へ分割。基準日 2026-09-30・効力 2026-10-01（適時開示
+    # 2026-09-15）。権利落ち 2026-09-29 は、基準日の 1 営業日前で、終値の段差（5,490 → 1,345 円）の日とも合う。
+    # 1 株利益から逆算した株数も 2026-03 期の約 509 万株から 2026-09 中間期の約 1,964 万株へ動いている。
+    "E04232": (("2026-09-29", 1.0 / 4.0,
+                "ロジネットジャパン(9027) 1:4 株式分割・効力 2026-10-01・適時開示 2026-09-15・#1254"),),
 }
 
 
@@ -1787,7 +1813,8 @@ def _post_period_events(rows: Sequence[AnnualRow], events: Sequence[ShareEvent],
     小さく出て、順位表の上位を占めた（2026-12-02 実測 101 社・M-6 の上位 10 社のうち 8 社）。
 
     **倍率** ＝ 期日つきの公式 `AdjFactor`（期末より後・残した日まで）の積の逆数 × 残した `C ÷ AdjC`（残した日より後）。
-    残した日で必ず切る——残した日より後の期日つきを足すと同じ分割を 2 回掛ける。
+    残した日で必ず切る——残した日より後の期日つきを足すと同じ分割を 2 回掛ける。**例外は登録した分割**
+    （`REGISTERED_SPLITS`・#1254）: 公式が行を返さない社なので残した比が無く、2 回になる相手がいない。
 
     **入れるのは、次を全部満たす社だけ**（迷う社には入れない。入れない理由は数えて毎晩のログへ出す）:
 
@@ -1806,7 +1833,9 @@ def _post_period_events(rows: Sequence[AnnualRow], events: Sequence[ShareEvent],
     stats: dict = {"as_of": pending.as_of if pending else None, "n_pending": 0, "n_unverified": 0,
                    "n_events": 0, "skipped": {}, "events": [], "skipped_list": []}
     if pending is None:
-        return [], stats
+        if not any(ec in REGISTERED_SPLITS for ec in official):
+            return [], stats
+        pending = PendingAdjustments(as_of="", ratios={}, unverified={})    # 登録した分割だけを見る
     stats["n_pending"] = len(pending.ratios)
     stats["n_unverified"] = len(pending.unverified)
 
@@ -1838,8 +1867,10 @@ def _post_period_events(rows: Sequence[AnnualRow], events: Sequence[ShareEvent],
             if ec in pending.ratios:
                 skip(ec, "no_period_end")
             continue
-        dated = [f for d, f in official.get(ec, ()) if pe < d <= pending.as_of and f and f > 0]
         undated = pending.ratios.get(ec)
+        registered = {d for d, _, _ in REGISTERED_SPLITS.get(ec, ())} if undated is None else ()
+        dated = [f for d, f in official.get(ec, ())
+                 if pe < d and (d <= pending.as_of or d in registered) and f and f > 0]
         if ec in pending.unverified:
             skip(ec, "price_not_adjusted", pending.unverified[ec])
             continue
@@ -1858,7 +1889,8 @@ def _post_period_events(rows: Sequence[AnnualRow], events: Sequence[ShareEvent],
         if not usable or usable[-1] is not cur:
             skip(ec, "unusable_latest", total)
             continue
-        late = pe > pending.as_of       # 未公表の分に、期末より前の分割が残りうる行
+        # 未公表の分に、期末より前の分割が残りうる行（期日つきは必ず期末より後なので当たらない）
+        late = undated is not None and pe > pending.as_of
         same_year = [e for e in found.get((ec, cur.year), ()) if late or e.source == "bps"]
         if same_year:
             base = 1.0
@@ -1947,8 +1979,8 @@ def compute_ledger(rows: Sequence[AnnualRow], *,
     # 入るので、係数表の寄与種別と TTM の窓が同じイベントから決まる。
     registered, applied = _registered_spinoff_events(rows)
     # **最新の通期より後の分割も検出の後に足す**（#1357）。検出器には比べる相手の行が無いので、公式の倍率から作る。
-    post, post_stats = _post_period_events(
-        rows, events, official, pending if (DEFAULT_POST_PERIOD if post_period is None else post_period) else None)
+    post_on = DEFAULT_POST_PERIOD if post_period is None else post_period
+    post, post_stats = _post_period_events(rows, events, official if post_on else {}, pending if post_on else None)
     events = events + registered + post
     # use_canonical=True（既定）＝定番比へ寄せられなかった `unsnapped` を積から外す。
     factors = cumulative_factors(rows, events)
@@ -2105,6 +2137,55 @@ def load_price_series(db, *, min_hole_days: int) -> dict:
     return {ec: (s, tuple(holes.get(ec, ()))) for ec, s in starts.items()}
 
 
+def registered_split_price_state(db, edinet_code: str, ex_date: str, factor: float) -> tuple:
+    """登録した分割の前の株価が、分割後の単位へ直っているか。戻り値は `(理由, 直前, 直後)`（週次の終値）。
+
+    理由は、直っていれば None、前後どちらかの株価が無ければ `no_price`、前後の比が 1 より分割の比に近ければ
+    `price_not_adjusted`。週は最終営業日（`trade_date`）で前後に分ける。台帳（入れてよいか）と修復
+    （`scripts/repair_registered_splits.py`・直すべきか）が同じ判定を使う。
+    """
+    from database import StockPriceWeekly as W
+
+    q = db.query(W.close_last).filter(W.edinet_code == edinet_code, W.trade_date.isnot(None))
+    before = q.filter(W.trade_date < ex_date).order_by(W.trade_date.desc()).limit(1).scalar()
+    after = q.filter(W.trade_date >= ex_date).order_by(W.trade_date).limit(1).scalar()
+    if not before or not after:
+        return "no_price", before, after
+    return (None if _nearer_one(after / before, factor) else "price_not_adjusted"), before, after
+
+
+def _with_registered_splits(db, rows: Sequence[AnnualRow], official: Mapping[str, Sequence[tuple[str, float]]],
+                            coverage: Mapping[str, Sequence], pending: Optional[PendingAdjustments]) -> dict:
+    """公式イベントに、公式が行を返さない社の登録した分割（`REGISTERED_SPLITS`・#1254）を足して返す。
+
+    足さないのは次の場合で、**どれも理由を警告で出す**（黙って外れると、その社だけ割安に見え続ける）:
+
+    - `official_available`: J-Quants がその社の行を返している。公式の値と登録で同じ分割を 2 回掛けうる
+    - `no_price` / `price_not_adjusted`（`registered_split_price_state`）: 株価の単位を確かめられない（分割の前に
+      登録した間もここ）か、まだ分割前の単位（`scripts/repair_registered_splits.py` で直す）
+
+    通期行の無い社は、F を掛ける行が無いので何もしない。
+    """
+    out = {ec: list(evs) for ec, evs in official.items()}
+    known = {r.edinet_code for r in rows}
+    returned = set(official) | set(coverage) | (set(pending.ratios) | set(pending.unverified) if pending else set())
+    for ec, splits in REGISTERED_SPLITS.items():
+        if ec not in known:
+            continue
+        for ex_date, factor, reason in splits:
+            why, before, after = registered_split_price_state(db, ec, ex_date, factor)
+            if ec in returned:
+                why = "official_available"
+            if why:
+                log.warning("分割補正係数: 登録表の分割 %s %s を入れなかった（%s）（前後の週次終値 %s → %s・%s）",
+                            ec, ex_date, why, before, after, reason)
+                continue
+            out.setdefault(ec, []).append((ex_date, factor))
+            log.info("分割補正係数: 登録表の分割 %s %s ×%.4g を公式と同じ扱いで入れた（前後の週次終値 %.6g → %.6g・%s）",
+                     ec, ex_date, 1.0 / factor, before, after, reason)
+    return out
+
+
 def load_ledger_inputs(db) -> Optional[dict]:
     """台帳の入力（`compute_ledger` のキーワード `rows` / `official` / `coverage` / `series` / `pending`）を読む。
     annual 行が0件なら None。**書き込まない。**
@@ -2116,22 +2197,24 @@ def load_ledger_inputs(db) -> Optional[dict]:
     rows = _load_annual_rows(db)
     if not rows:
         return None
+    coverage = load_jquants_adj_factor_coverage(db)
+    pending = load_pending_adjustments(db)
     return {
         "rows": rows,
         # 翌年の行が無い第2経路の倍率は、catchup が残した公式 AdjFactor から取る（#661・決定4-5）。
         # **ここでは J-Quants を叩かない**。表が空なら検出器は今日までどおり採らない側へ倒れる。
-        # DB エラーは握らない（決定5）。
-        "official": load_jquants_adj_factor_events(db),
+        # DB エラーは握らない（決定5）。公式が行を返さない社の登録した分割もここで足す（#1254）。
+        "official": _with_registered_splits(db, rows, load_jquants_adj_factor_events(db), coverage, pending),
         # 公式のバーを社単位で受け取った区間（#668・決定4-8）。第1経路の偽陽性を「公式に分割が無い」と
         # **確かめられた**ときだけ外す。表が空なら何も外さない＝今日までどおり採る側へ倒れる。
-        "coverage": load_jquants_adj_factor_coverage(db),
+        "coverage": coverage,
         # 上場廃止をまたいで別の実体の行が隣り合うペアを比べないための週次株価の系列（開始日と途中の
         # 空白・#672・決定4-7）。**読み忘れると判定は黙って無効になり**、定番比の 15 が E05714 型の
         # 偽陽性を入れる。
         "series": load_price_series(db, min_hole_days=LISTING_GAP_MIN_DAYS),
         # catchup が残した最新の営業日の `C ÷ AdjC`（#1357・決定4-14）。**読み忘れると、最新の通期より後に分割した
         # 社の補正が黙って全部外れる**（どの値も妥当な株価指標なのでエラーは出ない）。
-        "pending": load_pending_adjustments(db),
+        "pending": pending,
     }
 
 
@@ -2301,7 +2384,8 @@ def _log_split_adjustment_stats(n: int, stats: dict) -> int:
     # （2026-12-02 の実測は 101 社）。入れなかった社は理由ごとに数え、保留と修復待ちを見分けられるようにする。
     pp = stats.get("post_period") or {}
     if pp.get("as_of") is None:
-        log.warning("分割補正係数（最新の通期より後）: J-Quants の C÷AdjC が残っていない＝1 件も入れていない（#1357）")
+        log.warning("分割補正係数（最新の通期より後）: J-Quants の C÷AdjC が残っていない＝公式の分は 1 件も入れて"
+                    "いない（#1357・登録した分割は %d 社）", pp.get("n_events", 0))
     else:
         age = (date.today() - date.fromisoformat(pp["as_of"])).days
         if age > PENDING_ADJ_STALE_DAYS:
