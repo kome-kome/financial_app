@@ -1238,48 +1238,6 @@ def value_features_at(src: ValueSource, close: float) -> dict[str, float]:
     return {k: v for k, v in out.items() if v is not None}
 
 
-def reprice_value_features(samples_by_ym: dict, ids_by_ym: dict, feat_names: list[str], fin_by_co: dict,
-                           prices_by_co: dict, sources: dict) -> tuple[dict, dict[str, dict[str, int]]]:
-    """学習パネルの割安の指標を、その行の月末の終値で作り直した**新しい**パネルを返す（#1420）。
-
-    戻り値は (samples_by_ym, {列: {"repriced": 作り直した行数, "kept": 元の値のままの行数}})。
-
-    - 月末の足と決算の行の選び方は `build_snapshots` と同じ（`month_end_closes`・`_find_applicable_fin` に月末の足の
-      日付を渡す）＝その月末に公表済みとみなせる決算だけを使い、先を読まない。
-    - **行も並びも目的変数も変えない。** 作り直せない値（無配の配当利回り・材料の欠けた行）は元のまま残す。元が
-      空欄（NaN）の値も埋めない——どちらも母集団か空欄の形が動き、測りたい差に混ざる。
-    - 入力は書き換えない（比べる側が同じパネルを読む）。交差項は作り直さないので、交差項を持つ M-1 には使わない。
-    """
-    from sector_gap_asof import month_end_closes
-
-    idx = {f: feat_names.index(f) for f in VALUE_ASOF_FEATURES if f in feat_names}
-    stats = {f: {"repriced": 0, "kept": 0} for f in idx}
-    closes: dict[str, dict] = {}
-    out: dict = {}
-    for ym, pairs in samples_by_ym.items():
-        new_pairs = []
-        for ec, (row, tgt) in zip(ids_by_ym[ym], pairs, strict=True):
-            if ec not in closes:
-                closes[ec] = month_end_closes(prices_by_co[ec])
-            vals: dict[str, float] = {}
-            hit = closes[ec].get(ym)
-            if hit is not None:
-                rec = _find_applicable_fin(fin_by_co.get(ec, []), hit[0])
-                src = sources.get((ec, to_date_str(rec.period_end))) if rec is not None else None
-                if src is not None:
-                    vals = value_features_at(src, hit[1])
-            new_row = list(row)
-            for f, i in idx.items():
-                if f in vals and row[i] == row[i]:
-                    new_row[i] = float(vals[f])
-                    stats[f]["repriced"] += 1
-                else:
-                    stats[f]["kept"] += 1
-            new_pairs.append((new_row, tgt))
-        out[ym] = new_pairs
-    return out, stats
-
-
 def fill_fin_blanks(fin_by_co: dict, sources: dict) -> tuple[dict, dict[str, int]]:
     """「無い」と確かめた空欄を 0 で埋めた財務の写しと、列ごとに埋めた行数を返す（#950）。
 
