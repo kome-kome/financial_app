@@ -36,7 +36,7 @@ from collector_utils import (
     JQuantsAccessError, JQuantsOutOfCoverage, JST, MACRO_SPIKE_MAX_RUN,
     MACRO_SPIKE_NEIGHBOR_TOL, MACRO_SPIKE_RATIO, MARKET_CLOSE_JST, MAX_GAP_DAYS,
     NIGHTLY_PRICE_BREAK_PROBE_MONTHS, OFFICIAL_SCALE_WRITABLE_UNTIL, PRICE_BATCH_MAX_ATTEMPTS,
-    PRICE_BATCH_RETRY_SLEEP, PRICE_BREAK_ACCEPTED,
+    PRE_LISTING_CHECK_FROM, PRICE_BATCH_RETRY_SLEEP, PRICE_BREAK_ACCEPTED,
     PRICE_BREAK_MAX_REPAIR, PRICE_BREAK_PROBE_MONTHS, PRICE_BREAK_THRESHOLD,
     PRICE_COMMIT_BATCH, PRICE_REFRESH_TAIL_DAYS, PROGRESS_REPORT_BATCH,
     ROUNDTRIP_MAX_GAP_DAYS, ROUNDTRIP_MIN_GAP_DAYS, ROUNDTRIP_NET_TOL, ROUNDTRIP_THRESHOLD,
@@ -830,6 +830,27 @@ def _period_end_closes(db, rows: list) -> dict:
     return out
 
 
+def _unlisted_at_period_end(db, rows: list) -> list:
+    """期末にまだ上場していなかった行＝その社の最初の週次の足が、期末の `MAX_GAP_DAYS` 日後より遅い行（#1434）。
+
+    期末の株価が存在しないので、保存された株価は必ず期末より後のもの。**「保存値が最近の終値と一致するか」では
+    選ばない**——古い正しい株価が今の終値と偶然同じになる行があり（2026-12-14 の実測で 2,946 行中 111 行）、
+    毎晩回すと正しい行が少しずつ消える。週次が 1 本も無い社と、期末が `PRE_LISTING_CHECK_FROM` より前の行は
+    判定しない。
+    """
+    cand = [r for r in rows if r.stock_price and r.period_end and r.period_end >= PRE_LISTING_CHECK_FROM]
+    if not cand:
+        return []
+    first_bar = dict(
+        db.query(StockPriceWeekly.edinet_code, sqla_func.min(StockPriceWeekly.trade_date))
+        .filter(StockPriceWeekly.edinet_code.in_({r.edinet_code for r in cand}), StockPriceWeekly.close_last > 0)
+        .group_by(StockPriceWeekly.edinet_code)
+        .all()
+    )
+    return [r for r in cand if first_bar.get(r.edinet_code, "")
+            > (r.period_end + timedelta(days=MAX_GAP_DAYS)).isoformat()]
+
+
 def _refresh_stale_market_values(db) -> int:
     """通期の行のうち、保存値が今の材料と合わない行だけを計算し直す（#1429）。戻り値は直した行数。
 
@@ -840,7 +861,8 @@ def _refresh_stale_market_values(db) -> int:
     - 書類を読み直すと 1 株純資産などの材料だけが新しくなり、`pbr` などが前の値のまま残る。
 
     株価は、最新でない行なら期末に最も近い週次終値、それが無い行と**最新の行**は保存済みの値のまま使う
-    （最新の行は今の株価が正しい）。材料が無くなった指標は空にする——この 5 列の書き手は
+    （最新の行は今の株価が正しい）。**期末にまだ上場していなかった行は、株価ごと 5 列とも空にする**
+    （期末の株価が存在しない・`_unlisted_at_period_end`）。材料が無くなった指標は空にする——この 5 列の書き手は
     `_compute_market_values` だけなので、材料が戻れば次の夜に入り直す。分割の補正は VIEW が掛けるので、
     ここでは掛けない（ADR-0055）。半期（H1）の行は補正が効かないので触らない。
 
@@ -860,11 +882,15 @@ def _refresh_stale_market_values(db) -> int:
     )
     # 「最新の行」は、今の株価を書く側と同じ規則で決める（食い違うと、片方が書いた行をもう片方が戻す）
     latest_ids = {r.id for r in _fetch_latest_fin_by_ec(db, list({r.edinet_code for r in rows})).values()}
-    closes = _period_end_closes(db, [r for r in rows if r.id not in latest_ids])
+    past = [r for r in rows if r.id not in latest_ids]
+    closes = _period_end_closes(db, past)
+    unlisted = _unlisted_at_period_end(db, [r for r in past if r.id not in closes])
 
-    pending: dict = {}
+    pending: dict = {r.id: dict.fromkeys(cols) for r in unlisted}
     n_price = 0
     for r in rows:
+        if r.id in pending:
+            continue
         price = closes.get(r.id) or r.stock_price
         if not price or price <= 0:
             continue
@@ -875,7 +901,11 @@ def _refresh_stale_market_values(db) -> int:
             n_price += vals["stock_price"] != r.stock_price
 
     _bulk_apply_market_values(db, pending)
-    log.info(f"過去の通期の行の計算し直し: {len(pending)}行（うち期末の株価へ戻した行 {n_price}行）")
+    log.info(f"過去の通期の行の計算し直し: {len(pending)}行（うち期末の株価へ戻した行 {n_price}行・"
+             f"期末に未上場で空にした行 {len(unlisted)}行）")
+    if unlisted:
+        log.info("期末に未上場で株価を空にした行: "
+                 + ", ".join(f"{r.edinet_code}({r.period_end})" for r in unlisted))
     return len(pending)
 
 

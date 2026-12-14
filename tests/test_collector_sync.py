@@ -533,6 +533,83 @@ class TestStaleMarketValues:
         db.refresh(prev)
         assert (prev.stock_price, prev.pbr) == (900.0, 1.5)
 
+    # ── 期末にまだ上場していなかった行（#1434）──────────────────────────────
+
+    def _listed_after(self, db, make_fin, make_weekly, *, first_bar, period_end="2025-03-31", year=2025):
+        """期末より後に株価の記録が始まる社の、前の年の行と最新の行（前の年の行には 1 年後の株価が残っている）。"""
+        prev = make_fin(year=year, period_end=period_end, stock_price=1034.0, pl_eps=100.0, bs_bps=500.0,
+                        per=10.34, pbr=2.07, market_cap=1034.0, div_yield=1.93, dps=20.0, issued_shares=1_000_000)
+        cur = make_fin(year=year + 1, period_end=f"{year + 1}-03-31", stock_price=1001.0, pl_eps=100.0,
+                       bs_bps=500.0, per=10.01, pbr=2.0, market_cap=None)
+        db.add_all([prev, cur, make_weekly(trade_date=first_bar, close_last=800.0),
+                    make_weekly(trade_date=f"{year + 1}-06-25", close_last=1034.0)])
+        db.commit()
+        return prev, cur
+
+    def test_row_before_the_listing_is_blanked(self, db, make_fin, make_weekly, caplog):
+        """期末の株価が存在しない行は、残った後の株価ごと空にする。最新の行は今の株価のまま。"""
+        from collector_prices import _refresh_stale_market_values
+        prev, cur = self._listed_after(db, make_fin, make_weekly, first_bar="2025-06-26")
+        with caplog.at_level("INFO"):
+            assert _refresh_stale_market_values(db) == 1
+        db.refresh(prev); db.refresh(cur)
+        assert self._values(prev) == (None, None, None, None, None)
+        assert (cur.stock_price, cur.per, cur.pbr) == (1001.0, 10.01, 2.0)
+        assert "期末に未上場で空にした行 1行" in caplog.text
+        assert f"{prev.edinet_code}(2025-03-31)" in caplog.text   # どの行を消したかを毎晩たどれる
+        assert _refresh_stale_market_values(db) == 0
+
+    def test_row_blanked_the_night_the_next_year_arrives(self, db, make_fin, make_weekly):
+        """最新の間は今の株価が正しい。次の年の行が入った夜に初めて空になる。"""
+        from collector_prices import _refresh_stale_market_values
+        rec = make_fin(year=2025, period_end="2025-03-31", stock_price=1034.0, bs_bps=500.0, pbr=2.07,
+                       market_cap=None)
+        db.add_all([rec, make_weekly(trade_date="2025-06-26", close_last=800.0)])
+        db.commit()
+        assert _refresh_stale_market_values(db) == 0
+        db.add(make_fin(year=2026, period_end="2026-03-31", stock_price=1034.0, market_cap=None))
+        db.commit()
+        assert _refresh_stale_market_values(db) == 1
+        db.refresh(rec)
+        assert (rec.stock_price, rec.pbr) == (None, None)
+
+    def test_listing_within_the_window_uses_the_nearby_close(self, db, make_fin, make_weekly):
+        """期末から 30 日以内に上場した行には、期末近くの終値がある。"""
+        from collector_prices import _refresh_stale_market_values
+        prev, _ = self._listed_after(db, make_fin, make_weekly, first_bar="2025-04-25")
+        assert _refresh_stale_market_values(db) == 1
+        db.refresh(prev)
+        assert (prev.stock_price, prev.pbr) == (800.0, 1.6)
+
+    def test_series_that_started_late_by_collection_is_kept(self, db, make_fin, make_weekly):
+        """週次が収集の都合で 2024-05-27 の週から始まる社の行は、期末の株価が別の経路で正しく入っている。"""
+        from collector_prices import _refresh_stale_market_values
+        prev, _ = self._listed_after(db, make_fin, make_weekly, first_bar="2024-05-31",
+                                     period_end="2024-03-31", year=2024)
+        assert _refresh_stale_market_values(db) == 0
+        db.refresh(prev)
+        assert prev.stock_price == 1034.0
+
+    def test_price_equal_to_a_later_close_is_not_a_reason_to_blank(self, db, make_fin, make_weekly):
+        """終値の一致では選ばない。古い正しい株価が、いまの終値と偶然同じになることがある。"""
+        from collector_prices import _refresh_stale_market_values
+        prev = make_fin(year=2019, period_end="2019-03-31", stock_price=1000.0, bs_bps=500.0, pbr=2.0,
+                        market_cap=None)
+        db.add_all([prev, make_fin(year=2020, period_end="2020-03-31", market_cap=None),
+                    make_weekly(trade_date="2019-08-02", close_last=1000.0)])
+        db.commit()
+        assert _refresh_stale_market_values(db) == 0
+        db.refresh(prev)
+        assert (prev.stock_price, prev.pbr) == (1000.0, 2.0)
+
+    def test_trading_gap_around_the_period_end_is_not_a_listing(self, db, make_fin, make_weekly):
+        """期末より前から足があり、期末の前後だけ抜けている社（売買停止など）は、上場前ではない。"""
+        from collector_prices import _refresh_stale_market_values
+        prev, _ = self._listed_after(db, make_fin, make_weekly, first_bar="2025-01-31")
+        assert _refresh_stale_market_values(db) == 0
+        db.refresh(prev)
+        assert prev.stock_price == 1034.0
+
     def test_latest_row_keeps_its_price(self, db, make_fin, make_weekly):
         """最新の行は、期末近くの足があっても株価を変えず、指標だけ直す（夜間に株価を押されない社）。"""
         from collector_prices import _refresh_stale_market_values
