@@ -17,7 +17,7 @@ from scripts import measure_split_leak as L
 
 def ev(ec, year, canonical, prev_period_end=None, period_end=None):
     return SimpleNamespace(edinet_code=ec, year=year, canonical=canonical,
-                           prev_period_end=prev_period_end, period_end=period_end)
+                           prev_period_end=prev_period_end, period_end=period_end, prior_lag=None)
 
 
 def fin(year, period_end):

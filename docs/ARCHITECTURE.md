@@ -429,7 +429,7 @@ erDiagram
 > `app_settings.jquants_pending_adj`（catchup が残した `C ÷ AdjC`＝最新の通期より後の分割の倍率・#1357）・
 > `stock_price_weekly`（系列の空白・登録した分割の前後の終値）を読む。作り直しは J-Quants を叩かない。J-Quants が行を
 > 返さない社の分割は登録表（`REGISTERED_SPLITS`・#1254）から公式と同じ形で入る。各経路の規則と理由は ADR-0055 の
-> 決定4-5・4-7・4-8・4-10・4-13・4-14・4-15、症状と実測は [GOTCHAS.md](GOTCHAS.md)「per / pbr の分割補正」。
+> 決定4-5・4-7・4-8・4-10・4-13〜4-17、症状と実測は [GOTCHAS.md](GOTCHAS.md)「per / pbr の分割補正」。
 > **通期のみを露出（`WHERE period_type='annual'`・Issue #219② フェーズA）**: 半期(H1)等の非通期行を
 > `financial_records` に同居させても、年度単位の Zスコア（`PARTITION BY year`）・成長率 LAG
 > （`ORDER BY year, period_end`）が期間混在で壊れないよう VIEW 段でソースを通期に限定する。
