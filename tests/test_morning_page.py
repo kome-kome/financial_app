@@ -112,3 +112,48 @@ class TestTradeCandidates:
 
     def test_sell_card_links_to_where_trades_are_recorded(self):
         assert 'class="cand-more" href="/analysis?tab=sell_ranking"' in HTML
+
+
+class TestBaselineReference:
+    """単純な基準線の上位 10 社（参考・#1436 / ADR-0087）。
+
+    買い候補と紛れると、新しい事前登録をせずに乗り換えることになる。紛れても画面は壊れないので、ここで縛る。
+    """
+
+    BOX = re.search(r'<details class="[^"]*\bcand-ref\b[^"]*" id="cand-baseline"([^>]*)>(.*?)</details>', HTML, flags=re.S)
+    RENDER = re.search(r"function renderBaseline\(.*?\n\}", JS, flags=re.S)
+    LOAD = re.search(r"async function loadCandidates\(\).*?\n\}", JS, flags=re.S)
+
+    def test_starts_folded_below_the_candidates_and_above_the_ranking(self):
+        assert self.BOX, "基準線の欄（#cand-baseline）を拾えない"
+        assert not re.search(r"\bopen\b", self.BOX.group(1)), "買い候補と並べて見せないよう、たたんで始める"
+        order = [HTML.index(s) for s in ('id="cand-sell-body"', 'id="cand-baseline"', ">おすすめ銘柄ランキング<")]
+        assert order == sorted(order), order
+
+    def test_says_it_is_not_a_buy_list(self):
+        summary = re.search(r"<summary>(.*?)</summary>", self.BOX.group(2), flags=re.S).group(1)
+        assert "参考" in summary and "買い候補ではありません" in summary, "たたんだままでも参考だと分かること"
+        assert "新しい事前登録" in self.BOX.group(2), "買い方を替えるには事前登録が要ると書く（ADR-0087）"
+
+    def test_the_score_is_not_shown_as_a_return(self):
+        assert self.RENDER, "renderBaseline が無い"
+        body = self.RENDER.group(0)
+        assert "fmtMu" not in body and "%" not in body and "r.score" in body
+
+    def test_shows_when_the_order_was_copied(self):
+        assert "d.snapshot_date" in self.RENDER.group(0), "毎晩は変わらないので、写した日を必ず出す"
+
+    def test_an_unreadable_model_list_is_not_counted_as_no_overlap(self):
+        assert "読めないため、重なりは分かりません" in JS
+
+    def test_the_buy_lists_do_not_wait_for_it(self):
+        """基準線が遅い・失敗しても、買い候補と売り候補は先に出す。"""
+        load = self.LOAD.group(0)
+        assert "'/api/morning/baseline'" in load
+        main = load[load.index("const [enet, gbdt, sell]"):load.index("]);")]
+        assert "baseline" not in main.lower()
+        assert load.index("renderSellCandidates(sell)") < load.index("renderBaseline(")
+
+    def test_it_is_not_a_buying_model(self):
+        models = re.search(r"const CAND_MODELS = \[(.*?)\];", JS, flags=re.S).group(1)
+        assert "baseline" not in models

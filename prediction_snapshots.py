@@ -219,6 +219,24 @@ def _read_baseline(db) -> list:
             for ec, p in sorted(baseline_points(values).items())]
 
 
+def latest_baseline(db) -> Optional[tuple]:
+    """最後に写した日の単純な基準線の点 `(写した日, {社: 点})`。写しが無ければ None（読むだけ・#1436）。
+
+    日付は**この源の行だけ**で探す。写した日は源ごとに違う（その月に初めて書けた夜）ので、表全体の最後の日で引くと、
+    基準線だけがまだ写されていない夜に空になる。
+    """
+    from sqlalchemy import func
+
+    from database import PredictionSnapshot as P
+
+    day = db.query(func.max(P.snapshot_date)).filter(P.source == BASELINE_SOURCE).scalar()
+    if day is None:
+        return None
+    rows = db.query(P.edinet_code, P.mu).filter(
+        P.source == BASELINE_SOURCE, P.snapshot_date == day, P.mu.isnot(None))
+    return day, dict(rows.all())
+
+
 def value_column(source: str) -> str:
     """その源の値の列（μ̂ の源・S2・単純な基準線は `mu`・sector_ols は `gap_ratio`）。"""
     return "gap_ratio" if source == GAP_SOURCE else "mu"

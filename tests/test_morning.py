@@ -536,3 +536,56 @@ class TestMacroKeyMissing:
         m = _mor._macro_block(db)
         assert m["level"] == "fresh"
         assert m["missing_keys"] == []
+
+
+class TestBaselineReference:
+    """単純な基準線の上位 10 社（参考・#1436 / ADR-0087）。読むのは最後に写した日の点だけで、学習も計算もしない。"""
+
+    @staticmethod
+    def _seed(db, make_company, snapshot_date, scores, source="simple_baseline"):
+        from database import Company, PredictionSnapshot
+        known = {ec for (ec,) in db.query(Company.edinet_code)}
+        for ec, score in scores.items():
+            if ec not in known:
+                db.add(make_company(edinet_code=ec, sec_code=ec[-4:], name=f"会社{ec}"))
+            db.add(PredictionSnapshot(snapshot_date=snapshot_date, source=source, edinet_code=ec, mu=score,
+                                      data_asof="2026-12-11"))
+        db.commit()
+
+    def test_latest_month_top_ten_in_score_order(self, db, make_company):
+        self._seed(db, make_company, "2026-11-02", {"E00099": 0.99, "E00001": 0.98})
+        self._seed(db, make_company, "2026-12-13", {f"E{i:05d}": i / 100 for i in range(1, 13)})
+        d = client.get("/api/morning/baseline").json()
+        assert d["saved"] is True and d["snapshot_date"] == "2026-12-13" and d["n_total"] == 12
+        assert [r["edinet_code"] for r in d["rows"]] == [f"E{i:05d}" for i in range(12, 2, -1)]
+        assert [r["rank"] for r in d["rows"]] == list(range(1, 11))
+        top = d["rows"][0]
+        assert (top["sec_code"], top["company_name"], top["score"]) == ("0012", "会社E00012", 0.12)
+
+    def test_a_newer_copy_of_another_source_does_not_hide_it(self, db, make_company):
+        """写した日は源ごとに違う（2026-12 の基準線は 12/13・ほかは月初）。表全体の最後の日で探すと空になる。"""
+        self._seed(db, make_company, "2026-12-13", {"E00001": 0.9})
+        self._seed(db, make_company, "2027-01-01", {"E00002": 0.5}, source="macro_enet")
+        d = client.get("/api/morning/baseline").json()
+        assert d["snapshot_date"] == "2026-12-13"
+        assert [r["edinet_code"] for r in d["rows"]] == ["E00001"]
+
+    def test_no_copy_yet_is_an_empty_answer_not_an_error(self):
+        r = client.get("/api/morning/baseline")
+        assert r.status_code == 200
+        assert r.json() == {"saved": False, "snapshot_date": None, "n_total": 0, "rows": []}
+
+    def test_only_companies_you_can_buy_now(self, db, make_company):
+        """買い候補の 2 枚と同じ母集団にそろえる（上場廃止の社を除き、順位を詰める）。空の点は出さない。"""
+        db.add(make_company(edinet_code="E00001", sec_code="0001", name="廃止", is_active=False))
+        db.commit()
+        self._seed(db, make_company, "2026-12-13", {"E00001": 0.9, "E00002": 0.8, "E00003": None, "E00004": 0.7})
+        d = client.get("/api/morning/baseline").json()
+        assert [(r["rank"], r["edinet_code"]) for r in d["rows"]] == [(1, "E00002"), (2, "E00004")]
+        assert d["n_total"] == 2
+
+    def test_the_score_is_not_named_like_an_expected_return(self, db, make_company):
+        """点は順位の平均（0〜1）。`mu` の名で返すと、画面が期待リターンとして % で出しうる。"""
+        self._seed(db, make_company, "2026-12-13", {"E00001": 0.9})
+        row = client.get("/api/morning/baseline").json()["rows"][0]
+        assert set(row) == {"rank", "edinet_code", "sec_code", "company_name", "score"}
