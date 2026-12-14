@@ -69,7 +69,8 @@ F に混ぜず（`>=` にすると per / pbr まで壊す）、別の係数 `sha
 届かない（実測 E02086: bps 比 1.631 に対し eps 比 1.200）。そこで分割では動かない純資産総額から
 「決算書が前提にしている株数」を逆算し、発行済株式数との比の年次変化（`consistency_ratio`）でも
 存在を認める。倍率の出どころにはせず、倍率と一致することを採る条件にする。既定は
-`DEFAULT_CONSISTENCY_CROSSCHECK`。
+`DEFAULT_CONSISTENCY_CROSSCHECK`。2 年続けて期末後に分割した社では、前の年の分割に株数が追いついた分を
+除いてから比べる（#1447・ADR-0055 決定4-17）。
 
 **第2経路の倍率は候補ゲートから取らず、翌年の `issued_shares` 比から取る**（#659）。
 `bs_bps` は分割以外（内部留保・評価差額）でも増えるので年次比は `F / (1 + g)` になり、
@@ -508,7 +509,11 @@ class ShareEvent(NamedTuple):
     # 認めたとき（#1445）だけ "official"、ほかは None。登録表のイベントも None。
     cross_check: Optional[str] = None
     # 第2経路のペアの整合度（#751）。計算できれば交差検証の種類によらず残す＝あとから照合できる。
+    # `prior_lag` があれば、その倍率を掛け戻した値（#1447）。
     consistency: Optional[float] = None
+    # 第2経路で、前の年の期末後分割に当年の株数が追いついた年なら、その前の年の倍率（#1447）。`sh_ratio` は
+    # 追いつきを含む観測値のままなので、当年の分割に株数が動いたかを見る側（`basis_lags`）はこれを除いて読む。
+    prior_lag: Optional[float] = None
 
 
 class PendingAdjustments(NamedTuple):
@@ -669,6 +674,20 @@ def magnitudes_agree(consistency: float, magnitude: float, tol: float = DEFAULT_
     決められないので採らない（実測: 翌年にもう 1 回分割して翌年の株数が 2 回分を含む E03186 型など）。
     """
     return abs(_log(consistency / magnitude)) <= _log(1 + tol)
+
+
+def _official_fits(prev: AnnualRow, cur: AnnualRow, consistency: float, official: float, tol: float) -> bool:
+    """整合度で存在を認めた第2経路の組で、公式の倍率を採ってよいか（#751・#1447・決定4-10 / 4-17）。
+
+    整合度か、発行済株式数を使わない**逆算の比**（純資産 ÷ 1株純資産 の前年比＝自己株式を除いた株数の動き）の
+    どちらかが公式と合えば認める。自己株式の消却で発行済株式数だけが減ると整合度は膨らむが、逆算の比は動かない
+    （実測 E02258 2026: 株数比 0.860・整合度 2.324・逆算の比 1.999・公式 2）。新株の発行では逆に整合度が合う。
+    逆算の比の許容を公式との突合（`OFFICIAL_MATCH_TOL`）に絞るのは、増資の分が残った比を公式と読まないため。
+    """
+    if magnitudes_agree(consistency, official, tol):
+        return True
+    eq = equity_ratio(prev, cur)
+    return eq is not None and magnitudes_agree(prev.bs_bps / cur.bs_bps * eq, official, OFFICIAL_MATCH_TOL)
 
 
 def _in_period_split(prev: AnnualRow, cur: AnnualRow, *, sh_ratio: float, bps_ratio: float,
@@ -894,6 +913,10 @@ def detect_events(rows: Sequence[AnnualRow], *,
     `consistency_magnitude_mismatch` に数え、一覧を `stats["bps_path"]["consistency"]` に残す）。
     救えなかったペアは従来どおり `eps_sign` / `eps_mismatch` に数え、救えなかった理由は同じ所に内訳で残す。
     EPS 照合を通ったペアの扱いは変えない。どちらの交差検証で認めたかは `ShareEvent.cross_check` に残る。
+    **前の年の第2経路がこの年の株数の動きを倍率に使っていたら、その倍率を整合度に掛け戻してから見る**（#1447・
+    決定4-17）。2 年続けて期末後に分割した社では、追いつきが今年のずれを打ち消して整合度が 1 に見える。掛け戻した
+    から認められた組は `stats["bps_path"]["after_prior_lag"]` に残る。公式の倍率は、整合度のほかに逆算の比と合っても
+    採る（`_official_fits`）。
 
     **`in_period_decompose` が真なら、同じ年に期中の分割と期末後分割が重なった第2経路の組を 2 件に分ける**
     （#756・ADR-0055 決定4-13）。期中の分割は株数と 1 株指標の両方に、期末後分割は 1 株指標だけに入るので、
@@ -915,7 +938,8 @@ def detect_events(rows: Sequence[AnnualRow], *,
     - `confirmed`: bps の交差検証に落ちた第1経路のペアを公式が裏付けたもの（`_official_backs_share_move`）。倍率は
       公式の値（`cross_check="official"`）。前年の第2経路が倍率に使った株数の動き（`lag_consumed`）は使わない——
       第1経路が採ると、下の重複除去が前年のイベントを消す。公式が増資の分を残さないので純資産比チェックは要らない
-    - `lagged`: 整合度で存在を認めた第2経路の組で、翌年の株数の倍率が整合度と食い違い、公式の倍率が合うもの
+    - `lagged`: 整合度で存在を認めた第2経路の組で、翌年の株数の倍率が整合度と食い違い、公式の倍率が整合度か逆算の
+      比（#1447）と合うもの
     - `replaced`: 採った第1経路の倍率（株数比を定番比へ寄せた値）が公式と `OFFICIAL_MATCH_TOL` を超えて違い、公式の
       倍率へ置き換えたもの。**公式のバーが窓を覆い（`official_coverage`）、窓の公式イベントが全部会計年度の中に
       ある社だけ**——取り込みの抜けや隣の年の分割で、正しい倍率を壊さない
@@ -963,7 +987,10 @@ def detect_events(rows: Sequence[AnnualRow], *,
     # in_period_partner は期中のイベントの添字 -> 対の第2経路のイベントの添字（重複除去で一緒に消すため）。
     # in_period_reason は分けなかった第2経路のイベントの添字 -> 理由。数えるのは重複除去の後に残った組だけ
     # （消えた組まで数えると、内訳の合計が「株数も動いた第2経路のイベント」の数と合わなくなる）。
-    lag_consumed: set[tuple[str, int, Optional[str]]] = set()
+    # 値はそのイベントの倍率＝株数の動きのうち前の年の分割の分（#1447）。
+    lag_consumed: dict[tuple[str, int, Optional[str]], float] = {}
+    # 追いつきを除いたから整合度で認められた第2経路のイベントの添字（#1447）。
+    after_prior_lag: list[int] = []
     in_period_partner: dict[int, int] = {}
     in_period_reason: dict[int, str] = {}
     in_period_not: Counter = Counter()
@@ -1079,8 +1106,14 @@ def detect_events(rows: Sequence[AnnualRow], *,
                     # 2件に数えない（数えると `cumulative_factors` が比を二乗する）。
                     bps_rejected["dup_with_shares"] += 1
                     continue
-                cons = consistency_ratio(prev, cur)
+                cons_raw = cons = consistency_ratio(prev, cur)
+                prior_lag = lag_consumed.get((ec, cur.year, _iso(cur.period_end)))
+                if cons is not None and prior_lag is not None:
+                    # 当年の株数の動きは前の年の分割の追いつき。除かないと、2 年続けて期末後に分割した社で
+                    # 今年のずれが打ち消されて 1 に見える（#1447・E34729 2025: 1.002 → 2.004）。
+                    cons *= prior_lag
                 via: Optional[str] = "eps"
+                by_prior_lag = False
                 eps_why = _eps_cross_check(prev, cur, bps_ratio, bps_tol)
                 if eps_why is not None:
                     # 交差検証で落ちた本体。減損・大幅赤字・タグ基準の変更と、利益が大きく動いた年の
@@ -1092,6 +1125,7 @@ def detect_events(rows: Sequence[AnnualRow], *,
                         if why is None:
                             via = "consistency"
                             n_consistency_rescued += 1
+                            by_prior_lag = _consistency_cross_check(cons_raw, bps_ratio, gate) is not None
                         else:
                             consistency_not_rescued[why] += 1
                     if via is None:
@@ -1110,7 +1144,7 @@ def detect_events(rows: Sequence[AnnualRow], *,
                         period_end=cur.period_end, prev_period_end=prev.period_end,
                         sh_ratio=sh_ratio, bps_ratio=bps_ratio,
                         canonical=None, residual=bps_ratio, kind="unsnapped", source="bps",
-                        cross_check=via, consistency=cons)
+                        cross_check=via, consistency=cons, prior_lag=prior_lag)
                     off, _ = (official_ratio_in_window(official_events.get(ec, ()),
                                                        event_window(cand))
                               if official_events is not None else (None, 0))
@@ -1128,8 +1162,8 @@ def detect_events(rows: Sequence[AnnualRow], *,
                         bps_rejected["official_flat"] += 1
                     elif _log(off) * _log(bps_ratio) < 0:
                         bps_rejected["official_direction"] += 1
-                    elif via == "consistency" and not magnitudes_agree(cons, off, bps_tol):
-                        # 整合度で存在を認めた組は、倍率が整合度と合うときだけ採る（#751・決定4-10）。
+                    elif via == "consistency" and not _official_fits(prev, cur, cons, off, bps_tol):
+                        # 整合度で存在を認めた組は、倍率が整合度か逆算の比と合うときだけ採る（決定4-10・4-17）。
                         bps_rejected["consistency_magnitude_mismatch"] += 1
                         magnitude_mismatch.append({
                             "edinet_code": ec, "year": cur.year, "prev_year": prev.year,
@@ -1141,6 +1175,8 @@ def detect_events(rows: Sequence[AnnualRow], *,
                         # そのもの＝F の正本である。丸めると定番比の表に無い 1:6 が 5 へ寄って
                         # F が 17% 小さく入り、1:7 は採られない（実測 2026-09-13: E38205 /
                         # E38979 / E02128）。
+                        if by_prior_lag:
+                            after_prior_lag.append(len(events))
                         events.append(cand._replace(
                             canonical=off, residual=1.0,
                             kind="split" if off > 1 else "reverse", official_ratio=off))
@@ -1161,10 +1197,12 @@ def detect_events(rows: Sequence[AnnualRow], *,
                         lag_off: Optional[float] = None
                         if (canonical is not None and via == "consistency"
                                 and not magnitudes_agree(cons, canonical, bps_tol)):
-                            # 翌年の株数には増資や翌年の分割が混ざる。公式が整合度と合うなら公式で決める（#1445）。
+                            # 翌年の株数には増資や翌年の分割が混ざる。公式が整合度か逆算の比と合うなら公式で
+                            # 決める（#1445・#1447）。
                             lag_off, _ = official_ratio_in_window(
-                                (official_events or {}).get(ec, ()), pair_window(prev.period_end, cur.period_end))
-                            if lag_off is not None and not magnitudes_agree(cons, lag_off, bps_tol):
+                                (official_events or {}).get(ec, ()),
+                                pair_window(prev.period_end, cur.period_end, prior_lag=prior_lag))
+                            if lag_off is not None and not _official_fits(prev, cur, cons, lag_off, bps_tol):
                                 lag_off = None
                         if canonical is None:
                             bps_rejected["lagged_unsnapped"] += 1
@@ -1174,14 +1212,17 @@ def detect_events(rows: Sequence[AnnualRow], *,
                                 "consistency": cons, "lagged_sh_ratio": lag, "official": lag_off})
                             # 株数の動きは翌年の行に入っている＝使い済みにするのは翌年の株数で決めた組と同じ。
                             lagged_year_of[len(events)] = nxt.year
-                            lag_consumed.add((ec, nxt.year, _iso(nxt.period_end)))
+                            lag_consumed[(ec, nxt.year, _iso(nxt.period_end))] = lag_off
+                            if by_prior_lag:
+                                after_prior_lag.append(len(events))
                             events.append(ShareEvent(
                                 edinet_code=ec, year=cur.year, prev_year=prev.year,
                                 gap_years=cur.year - prev.year,
                                 period_end=cur.period_end, prev_period_end=prev.period_end,
                                 sh_ratio=sh_ratio, bps_ratio=bps_ratio, canonical=lag_off, residual=1.0,
                                 kind="split" if lag_off > 1 else "reverse", source="bps",
-                                official_ratio=lag_off, cross_check=via, consistency=cons))
+                                official_ratio=lag_off, cross_check=via, consistency=cons,
+                                prior_lag=prior_lag))
                         elif via == "consistency" and not magnitudes_agree(cons, canonical,
                                                                            bps_tol):
                             # 整合度と翌年の株数が倍率で食い違う（翌年にもう1回分割した・翌年の株数に
@@ -1194,7 +1235,7 @@ def detect_events(rows: Sequence[AnnualRow], *,
                         else:
                             # 同じ年に株数も動いていたら、期中の分割が重なっていないかを確かめる（#756）。
                             if in_period_decompose and abs(_log(sh_ratio)) >= gate:
-                                if (ec, cur.year, _iso(cur.period_end)) in lag_consumed:
+                                if prior_lag is not None:
                                     # 前年の第2経路がこの株数の動きを倍率に使った（前年の期末後分割に
                                     # 株数が追いついた・E00066 2024）。2 回数えない。
                                     ip, why = None, "prior_lag"
@@ -1220,7 +1261,9 @@ def detect_events(rows: Sequence[AnnualRow], *,
                             # **倍率は `lag` から決め、`bps_ratio` / `sh_ratio` は観測値の
                             # まま残す**（あとから「当年は株数が動いていない」が読める）。
                             lagged_year_of[len(events)] = nxt.year
-                            lag_consumed.add((ec, nxt.year, _iso(nxt.period_end)))
+                            lag_consumed[(ec, nxt.year, _iso(nxt.period_end))] = canonical
+                            if by_prior_lag:
+                                after_prior_lag.append(len(events))
                             events.append(ShareEvent(
                                 edinet_code=ec, year=cur.year, prev_year=prev.year,
                                 gap_years=cur.year - prev.year,
@@ -1228,13 +1271,14 @@ def detect_events(rows: Sequence[AnnualRow], *,
                                 sh_ratio=sh_ratio, bps_ratio=bps_ratio,
                                 canonical=canonical, residual=residual, kind=kind,
                                 source="bps", lagged_sh_ratio=lag,
-                                cross_check=via, consistency=cons))
+                                cross_check=via, consistency=cons, prior_lag=prior_lag))
 
     # **同じ株数の動きを2回数えない。** bps 経路が翌年の動きを倍率に使い、かつ第1経路が
     # その翌年を独立したイベントとして採っていたら、`cumulative_factors` が比を二乗する
     # （`dup_with_shares` と同じ実害）。第1経路を残す側に倒すのは、株数が分割で必ず動く量で
     # 基準として素直だからである。判定はループを抜けてから——第1経路が採るかどうかは
     # 翌年のペアを処理するまで決まらない。
+    prior_lag_list = [(i, events[i]) for i in after_prior_lag]
     if lagged_year_of:
         dropped = {i for i, ly in lagged_year_of.items()
                    if (events[i].edinet_code, ly) in shares_pairs}
@@ -1311,6 +1355,11 @@ def detect_events(rows: Sequence[AnnualRow], *,
                 "official": sum(1 for e in bps_events if e.official_ratio is not None),
             },
             "awaiting_magnitude": awaiting,
+            # 前の年の追いつきを除いたから整合度で認められた組（#1447・決定4-17）。
+            "after_prior_lag": [
+                {"edinet_code": e.edinet_code, "year": e.year, "factor": e.canonical, "prior_lag": e.prior_lag,
+                 "sh_ratio": e.sh_ratio, "consistency": e.consistency}
+                for i, e in prior_lag_list if i not in dropped],
             "official": {
                 "enabled": official_events is not None,
                 "crosscheck": crosscheck,
@@ -1435,7 +1484,12 @@ def basis_lags(rows: Sequence[AnnualRow], events: Sequence[ShareEvent]
     期末後の分の遅れが入らない（実測 E35140 2022: 株数比 2.015・期中 2・期末後 2）。株数は `sh_ratio / f_in`、
     配当は `(当年 ÷ 前の行) × f_in` を比べ、遅れの値は今までどおり期末後の分（第2経路の倍率）だけにする。
     期中の分割そのものには遅れが無い（第1経路と同じ）。
+
+    **前の年も期末後に分割した組（`prior_lag`・#1447・決定4-17）も、その倍率を同じ形で除く**——株数の動きは前の年の
+    分割の追いつきで、除かないと「株数が既に動いた」と読む（実測 E34729 2025: 株数比 2.012・前の年 2・当年 2）。
+    配当は、前の行の配当が分割後の基準へ書き直し済みなら追いつきが無いので除かない（イベントは社ごとに年の順）。
     """
+    dps_restated: set[tuple[str, int]] = set()
     by_row = {(r.edinet_code, r.year, _iso(r.period_end)): r for r in rows}
     n_rows_in_year = Counter((r.edinet_code, r.year) for r in rows)
     inner = in_period_factors(events)
@@ -1450,11 +1504,13 @@ def basis_lags(rows: Sequence[AnnualRow], events: Sequence[ShareEvent]
         item = {"edinet_code": e.edinet_code, "year": e.year, "factor": e.canonical}
         # 同じ年の期中の分割（#756）の分は、株数にも配当にも既に入っている。除いてから期末後の分を見る。
         f_in = inner.get((e.edinet_code, e.year, _iso(e.period_end)), 1.0)
+        # 前の年の期末後分割の追いつき（#1447）も同じ扱い＝当年の分割の分だけを見る。
+        caught_up = e.prior_lag or 1.0
         if not e.sh_ratio or e.sh_ratio <= 0:
             # 検出器の行は株数が必ずある（`_usable`）ので、ここへ来るのは手で作ったイベントだけ。
             counts["shares_unknown"] += 1
             continue
-        if not _nearer_one(e.sh_ratio / f_in, e.canonical):
+        if not _nearer_one(e.sh_ratio / (f_in * caught_up), e.canonical):
             counts["shares_moved"] += 1
             continue
         if n_rows_in_year[key] > 1:
@@ -1479,11 +1535,14 @@ def basis_lags(rows: Sequence[AnnualRow], events: Sequence[ShareEvent]
         if not a or not b or a <= 0 or b <= 0:
             counts["dps_missing"] += 1
             continue
-        if _nearer_one(b / a * f_in, 1.0 / e.canonical):
+        if (e.edinet_code, e.prev_year) in dps_restated:
+            caught_up = 1.0     # 前の行の配当は前の年の分割後の基準。追いつきは配当には無い
+        if _nearer_one(b / a * f_in * caught_up, 1.0 / e.canonical):
             dps[key] = dps.get(key, 1.0) * e.canonical
             counts["dps_lag"] += 1
         else:
             counts["dps_restated"] += 1
+            dps_restated.add(key)
             listed["dps_restated"].append(dict(item, prev_dps=a, dps=b))
     stats = {
         "n_shares_lag": counts["shares_lag"],
@@ -1511,17 +1570,24 @@ def _iso(d) -> Optional[str]:
 def event_window(ev: ShareEvent, *, slack_days: int = 45) -> Optional[tuple[str, str]]:
     """突合に使う日付窓 (前期末 - slack, 当期末 + slack]。
 
-    分割の効力発生日と、株数がどちらの期に計上されるかのズレを吸収するための余裕。
+    分割の効力発生日と、株数がどちらの期に計上されるかのズレを吸収するための余裕。前の年も期末後に分割した
+    組（`prior_lag`）では、前の年の窓と重ならないように始まりを後ろへずらす（`pair_window`）。
     """
-    return pair_window(ev.prev_period_end, ev.period_end, slack_days=slack_days)
+    return pair_window(ev.prev_period_end, ev.period_end, slack_days=slack_days, prior_lag=ev.prior_lag)
 
 
-def pair_window(prev_period_end, period_end, *, slack_days: int = 45) -> Optional[tuple[str, str]]:
-    """`event_window` の中身。イベントを作る前のペアにも同じ窓を使う（#1445）。"""
+def pair_window(prev_period_end, period_end, *, slack_days: int = 45,
+                prior_lag: Optional[float] = None) -> Optional[tuple[str, str]]:
+    """`event_window` の中身。イベントを作る前のペアにも同じ窓を使う（#1445）。
+
+    `prior_lag`（前の年の期末後分割の倍率）があれば、始まりを前期末 + slack（＝前の年の窓の終わり）にする。
+    前の年の分割の権利落ちは前期末の前後にあり、余裕に入れると公式の積が 2 年分になる（#1447・E34729 2025:
+    2024-08-29 と 2025-08-28 で 4 倍）。
+    """
     p0, p1 = _iso(prev_period_end), _iso(period_end)
     if not p0 or not p1:
         return None
-    return ((date.fromisoformat(p0) - timedelta(days=slack_days)).isoformat(),
+    return ((date.fromisoformat(p0) - timedelta(days=-slack_days if prior_lag else slack_days)).isoformat(),
             (date.fromisoformat(p1) + timedelta(days=slack_days)).isoformat())
 
 
@@ -2541,6 +2607,12 @@ def _log_split_adjustment_stats(n: int, stats: dict) -> int:
                      ("公式の倍率へ置き換えた第1経路", "replaced")):
         for r in ob.get(k) or ():
             log.info("分割補正係数: %s %s", label, r)
+    # 前の年の追いつきを除いて認めた組も**毎晩出す**（#1447）。2026-12-14 の実測は 3 社で、公式の記録が無い年も
+    # 含む。新しい社が出たら、2 年続けて分割したかを翌年の株数と株価で確かめる。
+    apl = (stats.get("bps_path") or {}).get("after_prior_lag") or ()
+    log.info("分割補正係数: 前の年の分割の追いつきを除いて認めた第2経路 %d 件", len(apl))
+    for r in apl:
+        log.info("分割補正係数: 追いつきを除いて認めた第2経路 %s", r)
     # 保留の窓（#652）で外した公式イベントも**毎晩出す**（#739）。外したものは F の検出にも TTM の
     # 分割窓にも届かない。登録した社のイベントが catchup の取得範囲に届くまでは 0 件が正常で、届いた
     # あとに 0 件へ戻ったら、登録の窓か台帳の読み込みが壊れている。同じ社の第1経路が上の「公式に分割が
