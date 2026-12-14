@@ -364,6 +364,25 @@ class TestOfficialEventsReachTheTable:
         assert got == {(2020, 2.0, 1.0, 1, "split"), (2021, 2.0, 1.0, 1, "split"),
                        (2022, 1.0, 2.0, 0, None)}
 
+    def test_official_event_confirms_a_split_in_a_year_of_equity_growth(self, db, make_fin):
+        """純資産が増えた年の分割（#1445・E01330 の実値）は、公式イベントが表にある晩から補正が入る。"""
+        for year, shares, bps, eps, equity in ((2024, 48328193.0, 5745.42, 287.38, 302046000000.0),
+                                               (2025, 46328193.0, 6421.37, 585.97, 319588000000.0),
+                                               (2026, 185312772.0, 1916.24, 214.75, 384866000000.0)):
+            db.add(make_fin(edinet_code="E01330", year=year, period_end=date(year, 3, 31),
+                            issued_shares=shares, bs_bps=bps, pl_eps=eps, dps=20.0, stock_price=1000.0,
+                            per=10.0, pbr=0.5, div_yield=2.0, market_cap=5000.0, bs_total_equity=equity))
+        _seed_split_company(db, make_fin)
+        rebuild_split_adjustment_factors(db)
+        assert db.query(SplitAdjustmentFactor).filter_by(edinet_code="E01330").count() == 0
+
+        self._official(db, [{"edinet_code": "E01330", "event_date": "2025-09-29",
+                             "adj_factor": 0.25, "jq_code": "99990"}])
+        rebuild_split_adjustment_factors(db)
+        got = {(r.year, r.factor, r.shares_lag, r.kinds)
+               for r in db.query(SplitAdjustmentFactor).filter_by(edinet_code="E01330").all()}
+        assert got == {(2024, 4.0, 1.0, "split"), (2025, 4.0, 1.0, "split")}
+
     def test_factor_matches_the_pure_functions_given_the_same_official_events(self, db, make_fin):
         """表の値は、同じ公式イベントを純関数に渡した結果と厳密に一致する（写していない証拠）。"""
         _seed_latest_year_bps_company(db, make_fin)
