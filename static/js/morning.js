@@ -348,8 +348,45 @@ function renderSellCandidates(res) {
   }).join('') || candEmptyRow(5, '判定できる保有がありません');
 }
 
-// 3 本は互いに独立なので、1 本が失敗しても他は出す（allSettled）。
+// 参考：単純な基準線（割安の 3 指標の順位の平均）の上位（#1436・ADR-0087）。買い候補ではないので CAND_MODELS へ足さない。
+// 点は順位の平均（0〜1）で期待リターンではない。月に 1 回写した順位なので、写した日を必ず出す。
+function renderBaseline(res, lists) {
+  const asof = document.getElementById('cand-baseline-asof');
+  const overlap = document.getElementById('cand-baseline-overlap');
+  const body = document.getElementById('cand-baseline-body');
+  overlap.textContent = '';
+  if (res.status !== 'fulfilled' || !res.value) {
+    asof.textContent = '取得できませんでした';
+    body.innerHTML = candEmptyRow(4, (res.reason && res.reason.message) || '応答がありません');
+    return;
+  }
+  const d = res.value;
+  if (!d.saved || !(d.rows || []).length) {
+    asof.textContent = 'まだ写しがありません';
+    body.innerHTML = candEmptyRow(4, '夜間バッチが月に 1 回、この並びを写します。写した後に、ここへ出ます');
+    return;
+  }
+  asof.textContent = `${d.snapshot_date} に写した順位（月に 1 回だけ更新）／今買える ${Number(d.n_total).toLocaleString()} 社のうち上位 ${d.rows.length} 社`;
+  // 一覧を読めなかったモデルは「重なり 0 社」と書かない（違う会社を選んだように読める）。
+  overlap.textContent = lists.map(m => m.codes.size
+    ? `${m.label} の上位 ${m.codes.size} 社と重なるのは ${d.rows.filter(r => m.codes.has(r.edinet_code)).length} 社`
+    : `${m.label} の一覧が読めないため、重なりは分かりません`).join('／');
+  body.innerHTML = d.rows.map(r => {
+    const tags = lists.filter(m => m.codes.has(r.edinet_code))
+      .map(m => `<span class="cand-tag cand-tag-both">${esc(m.label)} にも</span>`).join('');
+    return `<tr>
+      <td class="rank-num">${Number(r.rank)}</td>
+      <td class="cand-code">${esc(r.sec_code || '—')}</td>
+      <td class="cand-name">${candCompany(r, tags)}</td>
+      <td class="num">${fmt(r.score, 3)}</td>
+    </tr>`;
+  }).join('');
+}
+
+// 3 本は互いに独立なので、1 本が失敗しても他は出す（allSettled）。参考の基準線は同時に読み始めるが、
+// 遅れても失敗しても買い候補・売り候補の表示を待たせないよう、別に待つ。
 async function loadCandidates() {
+  const baseline = Promise.allSettled([apiFetch('/api/morning/baseline')]);
   const [enet, gbdt, sell] = await Promise.allSettled([
     ...CAND_MODELS.map(m => apiFetch(`/api/plugins/${m.name}/saved?limit=${CAND_TOP_K}`)),
     apiFetch('/api/portfolio/sell-candidates'),
@@ -363,6 +400,7 @@ async function loadCandidates() {
   renderBuyCandidates('enet', enet, inBoth, held);
   renderBuyCandidates('gbdt', gbdt, inBoth, held);
   renderSellCandidates(sell);
+  renderBaseline((await baseline)[0], [{ label: 'M-6', codes: a }, { label: 'M-2', codes: b }]);
 }
 
 // data-change 属性を持つコントロールの変更で再読込（インラインハンドラを使わない）

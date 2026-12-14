@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 import api
 import plugins as plugin_registry
 from database import (
-    RegressionResult, business_days_between, get_producer_asof, get_setting,
+    Company, RegressionResult, business_days_between, get_producer_asof, get_setting,
     PRICE_STALE_WARN_BDAYS, REPLICA_SYNCED_AT_KEY,
 )
 
@@ -402,3 +402,32 @@ async def morning(
         },
         "recommend": rec,
     }
+
+
+@router.get("/api/morning/baseline")
+async def morning_baseline(db: Session = Depends(api.get_db)):
+    """単純な基準線（割安の 3 指標の順位の平均）の上位を、**参考**として返す（#1436・ADR-0087）。
+
+    最後に写した月の点を読むだけで、学習も計算もしない（毎晩は変わらないので `snapshot_date` を必ず添える）。
+    買い候補の 2 枚（`/api/plugins/{name}/saved`）と見比べるものなので、同じ「今買える社」に絞り、社数も同じにする。
+    点は順位の平均（0〜1）で期待リターンではない。`mu` と呼ばず `score` で返す（画面が % で出さないように）。
+    """
+    from plugins.macro_snapshots import tradable_results
+    from plugins.sell_ranking import KEEP_TOP
+    from prediction_snapshots import latest_baseline
+
+    got = latest_baseline(db)
+    if got is None:
+        return {"saved": False, "snapshot_date": None, "n_total": 0, "rows": []}
+    snapshot_date, scores = got
+    kept, _excluded = tradable_results(db, [{"edinet_code": ec, "score": v} for ec, v in scores.items()])
+    top = sorted(kept, key=lambda r: (-r["score"], r["edinet_code"]))[:KEEP_TOP]
+    names = {ec: (sec, name) for ec, sec, name in
+             db.query(Company.edinet_code, Company.sec_code, Company.name)
+               .filter(Company.edinet_code.in_([r["edinet_code"] for r in top]))}
+    rows = []
+    for i, r in enumerate(top, 1):
+        sec, name = names.get(r["edinet_code"], (None, None))
+        rows.append({"rank": i, "edinet_code": r["edinet_code"], "sec_code": sec, "company_name": name,
+                     "score": round(float(r["score"]), 4)})
+    return {"saved": True, "snapshot_date": snapshot_date, "n_total": len(kept), "rows": rows}
