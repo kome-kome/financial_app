@@ -427,8 +427,9 @@ erDiagram
 > ペアの除外・公式の不在による除外）は企業イベント台帳 `corporate_actions.py`（ADR-0062）が持ち、
 > `jquants_adj_factor_events`（最新年の倍率）・`jquants_adj_factor_coverage`（公式の日次バーを受け取った区間）・
 > `app_settings.jquants_pending_adj`（catchup が残した `C ÷ AdjC`＝最新の通期より後の分割の倍率・#1357）・
-> `stock_price_weekly`（系列の空白）を読む。作り直しは J-Quants を叩かない。各経路の規則と理由は ADR-0055 の
-> 決定4-5・4-7・4-8・4-10・4-13、症状と実測は [GOTCHAS.md](GOTCHAS.md)「per / pbr の分割補正」。
+> `stock_price_weekly`（系列の空白・登録した分割の前後の終値）を読む。作り直しは J-Quants を叩かない。J-Quants が行を
+> 返さない社の分割は登録表（`REGISTERED_SPLITS`・#1254）から公式と同じ形で入る。各経路の規則と理由は ADR-0055 の
+> 決定4-5・4-7・4-8・4-10・4-13・4-14・4-15、症状と実測は [GOTCHAS.md](GOTCHAS.md)「per / pbr の分割補正」。
 > **通期のみを露出（`WHERE period_type='annual'`・Issue #219② フェーズA）**: 半期(H1)等の非通期行を
 > `financial_records` に同居させても、年度単位の Zスコア（`PARTITION BY year`）・成長率 LAG
 > （`ORDER BY year, period_end`）が期間混在で壊れないよう VIEW 段でソースを通期に限定する。
@@ -1431,6 +1432,7 @@ graph TB
 | [`scripts/backfill_adj_factor_events.py`](SCRIPTS_REFERENCE.md#scriptsbackfill_adj_factor_eventspy) | ユーティリティ | **公式 `AdjFactor` のイベントを契約窓の過去2年ぶん `jquants_adj_factor_events` へ取り込む**（`python -m scripts.backfill_adj_factor_events [--dry-run] [--only ...]`・#661・ADR-0055 決定4-5）。 | — |
 | [`scripts/repair_splits_from_jquants.py`](SCRIPTS_REFERENCE.md#scriptsrepair_splits_from_jquantspy) | ユーティリティ | **Yahoo が遡及反映しない分割で残る週次段差を、JPX 公式の裏付けを取ってから直す**（`python -m scripts.repair_splits_from_jquants`・#466）。 | collector_prices, database, weekly_price_cache |
 | [`scripts/repair_consolidation_prices.py`](SCRIPTS_REFERENCE.md#scriptsrepair_consolidation_pricespy) | ユーティリティ | **Yahoo が株式併合を split として返した比率倍の株価を戻す一回性の修復**（`python -m scripts.repair_consolidation_prices [--apply]`・#765）。 | collector_prices, database, weekly_price_cache |
+| [`scripts/repair_registered_splits.py`](SCRIPTS_REFERENCE.md#scriptsrepair_registered_splitspy) | ユーティリティ | **J-Quants が行を返さない社の、登録した分割より前の株価を分割後の単位へ直す**（`python -m scripts.repair_registered_splits [--apply]`・#1254・ADR-0055 決定4-15）。 | corporate_actions, collector_prices, database, weekly_price_cache |
 | [`scripts/repair_scale_mixture.py`](SCRIPTS_REFERENCE.md#scriptsrepair_scale_mixturepy) | ユーティリティ | **1つの価格列に2つのスケールが混ざった帯を Yahoo で取り直して均す**（`python -m scripts.repair_scale_mixture`・#620・ADR-0053）。 | collector_prices, collector_utils |
 | [`scripts/refetch_financials.py`](SCRIPTS_REFERENCE.md#scriptsrefetch_financialspy) | ユーティリティ | **誤った値の入った過去の財務行を、`doc_id` から書類を取り直して上書きする**（`python -m scripts.refetch_financials [--apply]`・#870・#858）。既定は試運転。`--clear-nonconsolidated` で連結を作る書類の単体の値で入った列を NULL へ戻す（#896）。 | collector_financials, collector_interim, database |
 | [`scripts/check_nightly_collect.py`](SCRIPTS_REFERENCE.md#scriptscheck_nightly_collectpy) | ユーティリティ | **夜間バッチの収集ログを晩ごとに並べて読む**（`python -m scripts.check_nightly_collect`・#556 / #620）。 | collector_utils.py, scripts/_textwidth.py |

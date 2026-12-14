@@ -79,6 +79,7 @@
 | [`scripts/backfill_adj_factor_events.py`](#scriptsbackfill_adj_factor_eventspy) | ユーティリティ |
 | [`scripts/repair_splits_from_jquants.py`](#scriptsrepair_splits_from_jquantspy) | ユーティリティ |
 | [`scripts/repair_consolidation_prices.py`](#scriptsrepair_consolidation_pricespy) | ユーティリティ |
+| [`scripts/repair_registered_splits.py`](#scriptsrepair_registered_splitspy) | ユーティリティ |
 | [`scripts/repair_scale_mixture.py`](#scriptsrepair_scale_mixturepy) | ユーティリティ |
 | [`scripts/refetch_financials.py`](#scriptsrefetch_financialspy) | ユーティリティ |
 | [`scripts/check_nightly_collect.py`](#scriptscheck_nightly_collectpy) | ユーティリティ |
@@ -551,6 +552,12 @@ NUTS 軌道長（`max_tree_depth`）× `target_accept` の格子ドライバ（I
 **Yahoo が株式併合を split として返した比率倍の株価を戻す一回性の修復**（`python -m scripts.repair_consolidation_prices [--apply]`・#765）。直す行は Issue #765 の表 D を1行ずつ書いた台帳 `FIXES`（日次18・週次4。うち日次2件は 2026-09-30 の Yahoo が返していた廃止後の幽霊バーで、DB に無ければ処理済みとして読む）に限る——取引の無い日（上場廃止日の幽霊バー）を戻すか消すかは外部の事実で決まり、値の形からは決められないため。観測した異常値は実値と比率から `float32` でビット単位まで再現できることをテストが縛る。**状態は値の完全一致ではなく単位で読む**（夜間が同じ単位のまま違う値で書き直すため）。**ドライランと適用は同じ手順**＝1トランザクションで日次を直す→触れた週を`_recompute_weeks_from_daily` で作り直す→日次が空になった保持窓内の週は週次も消す→E03530 の週次を直接直す→**確定の前に株価表を走査し直し、段差が残れば巻き戻して拒否**（exit 2）。ドライランは必ず巻き戻す。適用後に世代印（確定の後）と6社限定の point-in-time（`update_market_data_from_history(only=...)`）を回す。接続先が local でなければ `SystemExit`
 
 種別: ユーティリティ ／ 依存先: collector_prices, database, weekly_price_cache
+
+## `scripts/repair_registered_splits.py`
+
+**J-Quants が行を返さない社の、登録した分割より前の株価を分割後の単位へ直す**（`python -m scripts.repair_registered_splits [--apply]`・#1254・ADR-0055 決定4-15）。直す社・日付・比は `corporate_actions.REGISTERED_SPLITS` だけから取る（段差の形から見つけない）。権利落ち日より前の日次は終値 × 係数・出来高 ÷ 係数、週次も同じ（売買代金は不変）。権利落ち日をまたぐ週は終値が既に分割後なので、日次から集計し直す（日次がそろわなければそのまま残して表示する）。**2 回掛けない**: 前後の週次の比が 1 に近ければ「処理済み」（台帳が F を入れてよいかの判定 `registered_split_price_state` と同じ関数）、権利落ち日より前の途中にも同じ大きさの段差があれば単位が混ざっているので「拒否」（exit 2）。ドライランと適用は同じ手順で、直した後に判定し直してから巻き戻す／確定する。`--apply` は確定の前に変更前の行を `.logs/registered_splits_<日時>.json` へ控え、確定の後に世代印とその社限定の point-in-time を回す。**F はここでは入れない**——株価が直ったことを台帳が見て次の夜間で入るので、17:20 より前・バッチの無い時間に回す。接続先が local でなければ `SystemExit`
+
+種別: ユーティリティ ／ 依存先: corporate_actions, collector_prices, database, weekly_price_cache
 
 ## `scripts/repair_scale_mixture.py`
 

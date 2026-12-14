@@ -6,7 +6,7 @@ accepted（2026-09-12）。Issue [#655](https://github.com/kome-kome/financial_a
 被害の測定は [#653](https://github.com/kome-kome/financial_app/issues/653) と
 [#654](https://github.com/kome-kome/financial_app/issues/654)、隣接する事象は
 [#568](https://github.com/kome-kome/financial_app/issues/568) と
-[#464](https://github.com/kome-kome/financial_app/issues/464)。決定 4-2〜4-14 は
+[#464](https://github.com/kome-kome/financial_app/issues/464)。決定 4-2〜4-15 は
 #656 / #659 / #657 / [#661](https://github.com/kome-kome/financial_app/issues/661) /
 [#669](https://github.com/kome-kome/financial_app/issues/669) /
 [#672](https://github.com/kome-kome/financial_app/issues/672) /
@@ -16,7 +16,8 @@ accepted（2026-09-12）。Issue [#655](https://github.com/kome-kome/financial_a
 [#753](https://github.com/kome-kome/financial_app/issues/753) /
 [#758](https://github.com/kome-kome/financial_app/issues/758) /
 [#756](https://github.com/kome-kome/financial_app/issues/756) /
-[#1357](https://github.com/kome-kome/financial_app/issues/1357) で追記した。
+[#1357](https://github.com/kome-kome/financial_app/issues/1357) /
+[#1254](https://github.com/kome-kome/financial_app/issues/1254) で追記した。
 **決定 7 は [#687](https://github.com/kome-kome/financial_app/issues/687) で根拠を定義へ
 置き直し、#685 の事前判定を退役させた（2026-09-18）。**測り直す条件と判定式は
 [#690](https://github.com/kome-kome/financial_app/issues/690) に測る前から書いてあり、
@@ -1234,11 +1235,40 @@ E35767 2022）。決定 4-11 の基準の遅れも、この形を「株数が既
 #### 限界
 
 - 分割の直後で DB の過去の株価がまだ直っていない数日は入れない（夜間の「未調整の分割・併合」の警告を見て人が直すと入る）
-- J-Quants が行を返さない社（9027 など）・残した日まで 5 営業日続けて取引の無い社（#1359）・最新の通期に株数や
-  1 株純資産が無い社には入らない
+- 残した日まで 5 営業日続けて取引の無い社（#1359）・最新の通期に株数や 1 株純資産が無い社には入らない。J-Quants が
+  行を返さない社（札証・福証だけに上場）は、分割を登録した社だけが入る（決定 4-15）
 - 期末後分割の倍率待ち（決定 4-5）は変えていない。`C ÷ AdjC` を倍率待ちの出どころにする余地はある
 - **過去の順位の写し（`prediction_snapshots`）は書き直さない。** OOF の成績への影響は未測定（101 社の過去の通期行も
   F が無いまま学習パネルに入っていた＝決定 7 の形）
+
+### 4-15. J-Quants が行を返さない社の分割は、登録して公式と同じ形で渡す（#1254）
+
+J-Quants は東証の銘柄しか返さない。札証・福証だけに上場する社（2026-12 時点で 37 社）が分割しても `AdjFactor` も
+`C ÷ AdjC` も来ないので、決定 4-14 の経路に乗らず、夜間の段差の検知（公式との突合）にも出ない。9027
+（ロジネットジャパン・1:4・権利落ち 2026-09-29）は株価も F も直らないまま、最新の通期が per 2.63・pbr 0.31・配当
+利回り 11.28% と約 4 倍割安に見え、2026-12-03 には M-6 の 9 位＝買い候補の上位 10 社に入っていた。公式の記録を待つ
+引き継ぎ（#1254）は、待っても満たされない条件だった。
+
+1. **会社の発表で比と日付を確かめた分割を `corporate_actions.REGISTERED_SPLITS` に登録する。** 台帳の入力を読むとき
+   （`load_ledger_inputs`）に公式イベントへ足す＝F・TTM の窓・検出器が同じ 1 か所の値を見る。決定 4-14 の条件
+   （1 株指標が分割前の基準のまま等）もそのまま通る
+2. **足すのは、DB の株価が分割後の単位へ直っているときだけ**（権利落ち日の前後の週次終値の比が、分割の比より 1 に
+   近い）。株価が未調整のままなら、過去の行は「当時の株価 ÷ 当時の 1 株指標」で釣り合っているので、F だけが入ると
+   4 倍割高に壊れる。入れなかった理由は毎晩の警告に出る
+3. **J-Quants が行を返す社では登録を使わない**（公式イベント・受信区間・残した比のどれかがある社）。決定 4-14 は
+   「残した日で必ず切る」ことで 2 回掛けを防いでいる。登録した日付だけがこの切れ目を越えられるのは、残した比が無い
+   ＝同じ分割がもう 1 つ入る相手がいないから
+4. **株価は `scripts/repair_registered_splits.py` で、登録した比を使って直す。** Yahoo は 9027 の分割を持っておらず
+   （`events=split` が空）、取り直しても未調整の値が返る
+
+| 採らなかった案 | 理由 |
+|---|---|
+| 株価の段差から自動で F を決める | 本物の暴落と見分けられない（`scan_unadjusted_corporate_actions` が公式との突合を必要とするのと同じ理由） |
+| 次の本決算まで待つ | 検出器が F を入れるのは 2027-06 ごろ。株価の段差は残り、週次リターンに 75% の偽の下落が入り続ける |
+| 9027 を順位から外す | 同上。過去の値も学習パネルに残る |
+
+**限界**: 札証・福証の社の新しい分割は、登録するまで誰にも見えない（自動の検知は別の Issue）。1.5 倍より小さい分割は
+週をまたぐ値動きと区別できないので、この登録表では扱わない（テストが縛る）。
 
 ### 5. 係数の洗い替えは収集パイプラインの内側（Phase 4 の直後）に置く
 

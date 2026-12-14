@@ -2256,6 +2256,41 @@ class TestPostPeriodSplits:
             ("2026-06-28", 2.0, "official"), (self.AS_OF, 10.0, "official")]
         assert C.factor_after(ws, date(2026, 5, 10)) == pytest.approx(20.0)
 
+    # ── 公式を受け取れない社の登録した分割（#1254） ──
+    @pytest.fixture
+    def registered(self, monkeypatch):
+        monkeypatch.setitem(C.REGISTERED_SPLITS, self.EC, (("2026-09-29", 0.25, "テスト用の登録・#1254"),))
+
+    def test_registered_split_enters_once_past_the_stored_day(self, registered):
+        """登録した分割は、残した日（as_of）より後の日付でもちょうど 1 回だけ入る。公式の行が来ない社なので、
+        残した比に同じ分割が混ざることは無い。"""
+        ledger = self._ledger(official={self.EC: [("2026-09-29", 0.25)]}, pending=self._pending(ratios={}))
+        assert ledger.factors == {(self.EC, 2025): pytest.approx(4.0), (self.EC, 2026): pytest.approx(4.0)}
+        (w,) = ledger.windows_by_company()[self.EC]
+        assert (w.start, w.end, w.canonical) == (date(2026, 9, 28), date(2026, 9, 29), pytest.approx(4.0))
+
+    def test_registered_split_enters_even_when_nothing_is_stored(self, registered):
+        """残した値が 1 度も無い晩でも、登録した分割は公式の残りに頼らない。"""
+        ledger = self._ledger(official={self.EC: [("2026-09-29", 0.25)]}, pending=None)
+        assert ledger.factors[(self.EC, 2026)] == pytest.approx(4.0)
+
+    def test_registered_split_is_not_added_to_an_undated_ratio(self, registered):
+        """残した比を持つ社（＝公式が行を返す社）では、登録の日付で 2 回目を掛けない。"""
+        ledger = self._ledger(official={self.EC: [("2026-09-29", 0.25)]}, pending=self._pending(ratios={self.EC: 4.0}))
+        assert ledger.factors[(self.EC, 2026)] == pytest.approx(4.0)
+
+    def test_registered_split_is_dropped_once_the_next_annual_shows_it(self, registered):
+        """次の本決算に分割が入れば検出器の 1 回だけになる（4 × 4 = 16 にならない）。"""
+        rows = self._rows() + [row(2027, 4000.0, 60.0, ec=self.EC, equity=240_000.0, period_end="2027-03-31")]
+        ledger = self._ledger(rows, official={self.EC: [("2026-09-29", 0.25)]}, pending=self._pending(ratios={}))
+        assert ledger.factors == {(self.EC, 2025): pytest.approx(4.0), (self.EC, 2026): pytest.approx(4.0),
+                                  (self.EC, 2027): pytest.approx(1.0)}
+
+    def test_unregistered_date_past_the_stored_day_still_does_not_enter(self):
+        """登録の無い社は今までどおり残した日で切る（例外は登録した日だけ）。"""
+        ledger = self._ledger(official={self.EC: [("2026-09-29", 0.25)]}, pending=self._pending(ratios={}))
+        assert ledger.factor_rows() == []
+
     def test_inputs_still_fail_without_pending(self):
         """渡し忘れると最新の通期より後の補正が黙って外れる＝必須のキーワードにする。"""
         with pytest.raises(TypeError):
