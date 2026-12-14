@@ -659,7 +659,7 @@ class TestOfficialMagnitude:
         assert f[("E03137", 2026)] == pytest.approx(1.0)
 
     def test_shares_path_is_untouched_by_official_events(self):
-        """第1経路（当年の株数比）は公式を見ない。公式が食い違っても同じイベントのまま。"""
+        """公式のバーを受け取った区間が無ければ、第1経路の倍率は公式が食い違っても変えない（決定4-16 の C）。"""
         rows = [row(2020, 1000.0, 200.0), row(2021, 2000.0, 100.0)]
         base, _ = C.detect_events(rows)
         events, _ = C.detect_events(rows, official_events={"E00001": [("2020-10-01", 0.2)]})
@@ -1808,6 +1808,188 @@ class TestEquityCheck:
         r = C.AnnualRow("E1", 2020, "2020-03-31", 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0)
         assert r.bs_total_equity is None
 
+
+
+class TestOfficialBacksTheSplit:
+    """公式 `AdjFactor` を分割の裏付けと倍率に使う — Issue #1445・ADR-0055 決定4-16。
+
+    - A: 株数の比が公式と合い、1株指標も同じ年に動いていれば、1株純資産の比が 15% の許容の外でも採る
+    - B: 期末後分割で翌年の株数が整合度と合わず、公式が合うなら、公式の倍率で採る
+    - C: 採った第1経路の倍率が公式と違えば、公式のバーが窓を覆う社に限り公式の倍率へ置き換える
+
+    検体は `financial_records` と `jquants_adj_factor_events` の実値（2026-12-14・接続先 local）。
+    """
+
+    # E01330。1:4 分割（権利落ち 2025-09-29）の年に純資産が 1.2 倍。株数 4.000 倍に対し 1株純資産は 1/3.351
+    EQUITY_GREW = ((2024, "2024-03-31", 48328193.0, 5745.42, 287.38, 302046000000.0),
+                   (2025, "2025-03-31", 46328193.0, 6421.37, 585.97, 319588000000.0),
+                   (2026, "2026-03-31", 185312772.0, 1916.24, 214.75, 384866000000.0))
+    EQUITY_GREW_OFFICIAL = {"E01330": [("2025-09-29", 0.25)]}
+    # E35614。1:2 を 2 年続けて期中に行った（権利落ち 2024-10-30 と 2025-10-30・7 月期）
+    TWICE = ((2023, "2023-07-31", 5951800.0, 1195.86, 166.09, 7132380000.0),
+             (2024, "2024-07-31", 5975600.0, 1483.03, 308.83, 8877647000.0),
+             (2025, "2025-07-31", 11968400.0, 925.01, 199.37, 11085182000.0),
+             (2026, "2026-07-31", 23972000.0, 551.2, 98.9, 13227000000.0))
+    TWICE_OFFICIAL = {"E35614": [("2024-10-30", 0.5), ("2025-10-30", 0.5)]}
+    # E34729。1:2 を 2 年続けて**期末の直後**に効力発生（権利落ち 2024-08-29 と 2025-08-28・8 月期）。
+    # 2025 年の株数 2.012 倍は前の年の分割の追いつきで、2025 年の分割ではない
+    TWICE_AFTER_YEAR_END = ((2023, "2023-08-31", 7439100.0, 830.39, 155.95, 6176908000.0),
+                            (2024, "2024-08-31", 7450800.0, 512.69, 104.31, 7639325000.0),
+                            (2025, "2025-08-31", 14993100.0, 325.99, 81.34, 9797903000.0),
+                            (2026, "2026-08-31", 30091000.0, 397.06, 83.07, 12008489000.0))
+    TWICE_AFTER_YEAR_END_OFFICIAL = {"E34729": [("2024-08-29", 0.5), ("2025-08-28", 0.5)]}
+    # E34289。1:2（権利落ち 2025-08-28・8 月期）で、翌年の株数 2.485 倍には増資が混ざる。整合度は 2.044
+    ISSUED_NEXT_YEAR = ((2024, "2024-08-31", 9859947.0, 2729.17, 541.68, 27739576000.0),
+                        (2025, "2025-08-31", 9905629.0, 1830.18, 520.37, 38193000000.0),
+                        (2026, "2026-08-31", 24618929.0, 3531.57, 709.49, 87836000000.0))
+    ISSUED_NEXT_YEAR_OFFICIAL = {"E34289": [("2025-08-28", 0.5)]}
+    # E01234。1:4（権利落ち 2025-06-27）と自己株式の消却で株数は 3.376 倍＝定番比 3 へ寄っていた
+    CANCELLED = ((2024, "2024-03-31", 19886675.0, 12712.37, 334.03, 262010000000.0),
+                 (2025, "2025-03-31", 19109187.0, 12142.53, 398.02, 243398000000.0),
+                 (2026, "2026-03-31", 64520820.0, 3690.48, 170.63, 248926000000.0))
+    CANCELLED_OFFICIAL = {"E01234": [("2025-06-27", 0.25)]}
+    SPAN = [("2024-06-24", "2026-06-22")]
+
+    @staticmethod
+    def _factors(rows, events):
+        return {k[1]: f for k, f in C.cumulative_factors(rows, events).items()}
+
+    # ── A ──
+    def test_split_in_a_year_of_equity_growth_is_taken_with_the_official_ratio(self):
+        rows = real_rows("E01330", self.EQUITY_GREW)
+        assert C.detect_events(rows, official_events={})[0] == []      # 公式が無ければ今までどおり採らない
+        events, stats = C.detect_events(rows, official_events=self.EQUITY_GREW_OFFICIAL)
+        assert [(e.year, e.source, e.kind, e.cross_check) for e in events] == [
+            (2026, "shares", "split", "official")]
+        assert events[0].canonical == pytest.approx(4.0)
+        assert self._factors(rows, events) == {2024: pytest.approx(4.0), 2025: pytest.approx(4.0), 2026: 1.0}
+        assert [(d["edinet_code"], d["year"]) for d in stats["official_basis"]["confirmed"]] == [("E01330", 2026)]
+
+    def test_the_official_ratio_must_match_the_share_count(self):
+        """公式が 1:2 なら、株数 4 倍の残りは増資。倍率を決められないので採らない。"""
+        rows = real_rows("E01330", self.EQUITY_GREW)
+        events, stats = C.detect_events(rows, official_events={"E01330": [("2025-09-29", 0.5)]})
+        assert events == [] and stats["official_basis"]["confirmed"] == []
+
+    def test_per_share_values_must_move_in_the_same_year(self):
+        """株数だけが動いた年（前の年の期末後分割の追いつき）は、公式が窓の余裕に入っていても採らない。
+
+        1株指標はもう前の年に書き直されている。採ると前の年の行に F が余計に掛かる。"""
+        rows = [row(2024, 1000.0, 200.0, equity=200000.0, eps=None),
+                row(2025, 1000.0, 100.0, equity=200000.0, eps=None),
+                row(2026, 2000.0, 100.0, equity=200000.0, eps=None)]
+        events, _ = C.detect_events(rows, official_events={"E00001": [("2025-03-28", 0.5)]},
+                                    consistency_crosscheck=False)
+        assert events == []
+
+    def test_unknown_equity_is_not_taken(self):
+        rows = [r._replace(bs_total_equity=None) for r in real_rows("E01330", self.EQUITY_GREW)]
+        assert C.detect_events(rows, official_events=self.EQUITY_GREW_OFFICIAL)[0] == []
+
+    def test_two_consecutive_in_period_splits_are_both_counted(self):
+        """2025 年の組は第2経路が翌年の株数で 1 件にまとめていた。両方が期中の分割なので 2 件になる。"""
+        rows = real_rows("E35614", self.TWICE)
+        before, _ = C.detect_events(rows, official_events={})
+        assert self._factors(rows, before) == {2023: 2.0, 2024: 2.0, 2025: 1.0, 2026: 1.0}
+        events, _ = C.detect_events(rows, official_events=self.TWICE_OFFICIAL)
+        assert [(e.year, e.source) for e in events] == [(2025, "shares"), (2026, "shares")]
+        assert self._factors(rows, events) == {2023: pytest.approx(4.0), 2024: pytest.approx(4.0),
+                                               2025: pytest.approx(2.0), 2026: 1.0}
+
+    def test_catching_up_shares_do_not_replace_the_previous_split(self):
+        """2025 年の株数の動きは 2024 年の分割が使っている。採ると 2024 年の分割が消えて入れ替わるだけになる。
+
+        2025 年の分割はまだ入らない（既知の限界）。"""
+        rows = real_rows("E34729", self.TWICE_AFTER_YEAR_END)
+        before, _ = C.detect_events(rows, official_events={})
+        events, stats = C.detect_events(rows, official_events=self.TWICE_AFTER_YEAR_END_OFFICIAL)
+        assert self._factors(rows, events) == self._factors(rows, before) == {
+            2023: 2.0, 2024: 1.0, 2025: 1.0, 2026: 1.0}
+        assert stats["official_basis"]["confirmed"] == []
+
+    def test_share_move_used_by_the_previous_year_is_not_reused(self):
+        """公式が今年の分だけ残っていても（前の年の分が取得範囲の外）、使い済みの株数の動きは採らない。"""
+        rows = real_rows("E34729", self.TWICE_AFTER_YEAR_END)
+        events, _ = C.detect_events(rows, official_events={"E34729": [("2025-08-28", 0.5)]})
+        assert [(e.year, e.source) for e in events] == [(2024, "bps")]
+
+    def test_reverse_split_is_confirmed_too(self):
+        rows = [row(2024, 10000.0, 100.0, equity=1000000.0), row(2025, 1000.0, 700.0, equity=700000.0)]
+        assert C.detect_events(rows, official_events={})[0] == []
+        events, _ = C.detect_events(rows, official_events={"E00001": [("2024-09-27", 10.0)]})
+        assert [(e.kind, e.canonical) for e in events] == [("reverse", pytest.approx(0.1))]
+
+    # ── B ──
+    def test_official_decides_when_next_year_shares_disagree_with_consistency(self):
+        rows = real_rows("E34289", self.ISSUED_NEXT_YEAR)
+        before, st = C.detect_events(rows, official_events={})
+        assert before == [] and st["bps_path"]["rejected"]["consistency_magnitude_mismatch"] == 1
+        events, stats = C.detect_events(rows, official_events=self.ISSUED_NEXT_YEAR_OFFICIAL)
+        assert [(e.year, e.source, e.canonical, e.lagged_sh_ratio) for e in events] == [(2025, "bps", 2.0, None)]
+        assert "consistency_magnitude_mismatch" not in stats["bps_path"]["rejected"]
+        assert [d["edinet_code"] for d in stats["official_basis"]["lagged"]] == ["E34289"]
+        # 倍率の出どころは公式に数え、翌年の株数と公式の突合には混ぜない
+        assert stats["bps_path"]["magnitude_source"] == {"lagged_shares": 0, "official": 1}
+        assert stats["bps_path"]["official"]["crosscheck"]["agree"] == 0
+
+    def test_official_that_disagrees_with_consistency_is_not_used(self):
+        rows = real_rows("E34289", self.ISSUED_NEXT_YEAR)
+        events, stats = C.detect_events(rows, official_events={"E34289": [("2025-08-28", 0.25)]})
+        assert events == [] and stats["official_basis"]["lagged"] == []
+
+    def test_agreeing_next_year_shares_keep_their_ratio(self):
+        """翌年の株数が整合度と合う組は、今までどおり翌年の株数の倍率（決定4-5）。"""
+        rows = real_rows("E02086", TestConsistencyCrossCheck.BUFFALO) + real_rows(
+            "E02086", ((2027, "2027-03-31", 24000000.0, 1900.0, 330.0, 45000000000.0),))
+        events, stats = C.detect_events(rows, official_events=TestConsistencyCrossCheck.BUFFALO_OFFICIAL)
+        assert [(e.year, e.lagged_sh_ratio, e.official_ratio) for e in events] == [(2026, 2.0, None)]
+        assert stats["official_basis"]["lagged"] == []
+
+    # ── C ──
+    def test_snapped_ratio_is_replaced_by_the_official_one(self):
+        rows = real_rows("E01234", self.CANCELLED)
+        before, _ = C.detect_events(rows, official_events=self.CANCELLED_OFFICIAL)
+        assert [e.canonical for e in before] == [3.0]                 # 区間が無ければ変えない
+        events, stats = C.detect_events(rows, official_events=self.CANCELLED_OFFICIAL,
+                                        official_coverage={"E01234": self.SPAN})
+        assert [(e.canonical, e.kind, e.source) for e in events] == [(pytest.approx(4.0), "split", "shares")]
+        assert [(d["edinet_code"], d["canonical"], d["official"]) for d in stats["official_basis"]["replaced"]] == [
+            ("E01234", 3.0, pytest.approx(4.0))]
+
+    def test_partial_coverage_does_not_replace(self):
+        """窓の途中からしかバーが無ければ、別の分割を見落としている恐れがあるので変えない。"""
+        rows = real_rows("E01234", self.CANCELLED)
+        events, _ = C.detect_events(rows, official_events=self.CANCELLED_OFFICIAL,
+                                    official_coverage={"E01234": [("2025-05-01", "2026-06-22")]})
+        assert [e.canonical for e in events] == [3.0]
+
+    def test_official_event_in_the_slack_belongs_to_a_neighbour_year(self):
+        """窓の余裕（前後 45 日）に隣の年の分割が入る社では、積が 2 年分になるので変えない。"""
+        rows = real_rows("E01234", self.CANCELLED)
+        events, _ = C.detect_events(rows, official_events={"E01234": [("2025-03-28", 0.5), ("2025-06-27", 0.25)]},
+                                    official_coverage={"E01234": self.SPAN})
+        assert [e.canonical for e in events] == [3.0]
+
+    def test_agreeing_ratio_keeps_the_canonical_value(self):
+        rows = [row(2024, 1000.0, 200.0), row(2025, 2010.0, 100.0), ]
+        events, stats = C.detect_events(rows, official_events={"E00001": [("2024-09-27", 0.5)]},
+                                        official_coverage={"E00001": [("2023-12-01", "2025-06-30")]})
+        assert [(e.canonical, e.kind, e.official_ratio) for e in events] == [(2.0, "split", None)]
+        assert stats["official_basis"]["replaced"] == []
+
+    # ── 台帳 ──
+    def test_withheld_event_does_not_confirm(self, monkeypatch):
+        """保留の窓（#652）に入る公式イベントは、裏付けにも倍率にも使わない。"""
+        monkeypatch.setitem(C.WITHHELD_OFFICIAL_ADJUSTMENTS, "E01330",
+                            (("2025-09-01", "2025-10-31", 0.25, "検体"),))
+        led = C.compute_ledger(real_rows("E01330", self.EQUITY_GREW), official=self.EQUITY_GREW_OFFICIAL,
+                               coverage={}, series={}, pending=None)
+        assert led.events == []
+
+    def test_ttm_counts_the_confirmed_split_once(self):
+        led = C.compute_ledger(real_rows("E01330", self.EQUITY_GREW), official=self.EQUITY_GREW_OFFICIAL,
+                               coverage={}, series={}, pending=None)
+        assert C.factor_after(led.windows_by_company()["E01330"], date(2024, 11, 14)) == pytest.approx(4.0)
 
 
 class TestLedger:
