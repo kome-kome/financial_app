@@ -145,6 +145,8 @@ python -m scripts.check_nightly_collect                        # 夜間ログの
 
 # J-Quants が行を返さない社（札証・福証だけに上場）の分割で残った、分割前の株価を直す（#1254）。対象は
 # corporate_actions.REGISTERED_SPLITS に登録した社だけ。既定はドライラン。**夜間（17:20）より前に回す**＝その晩に F が入る
+# 入口は夜間ログ／watchdog の「札証・福証の分割・併合の疑い: N社」（#1441）。会社の発表で比と日付を確かめ、分割なら登録して
+# この2本、分割でなければ collector_utils.LOCAL_STEP_ACCEPTED へ理由付きで登録する（どちらもしない間は毎晩出る）
 python -m scripts.repair_registered_splits                     # 直して判定→巻き戻す（何も残らない）
 python -m scripts.repair_registered_splits --apply             # 変更前の行を .logs/ へ控える→確定→世代印→その社の point-in-time
 

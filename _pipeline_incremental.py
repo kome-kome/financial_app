@@ -20,9 +20,9 @@ from collector import (
     load_judged_scale_bands, exclude_judged_bands, exclude_unmixable_bands, roundtrip_log_line,
 )
 from collector_prices import (
-    format_yahoo_http_stats, oldest_daily_trade_date, scale_rejection_log_line,
-    scale_step_log_line,
-    scan_price_scale_steps,
+    format_yahoo_http_stats, local_exchange_step_log_line, oldest_daily_trade_date,
+    scale_rejection_log_line, scale_step_log_line,
+    scan_local_exchange_steps, scan_price_scale_steps,
     scan_unadjusted_corporate_actions, unadjusted_split_log_line,
 )
 from corporate_actions import build_ledger, rebuild_split_adjustment_factors
@@ -259,6 +259,14 @@ async def main():
         except Exception as e:
             db4.rollback()
             log(f"  未調整の分割・併合の検知に失敗（継続します）: {type(e).__name__}: {e}")
+
+        # 札証・福証だけに上場する社は、公式が行を返さないので上の突合に出ない（#1441。実例 9027 は分割の後
+        # 2 か月半、約 4 倍割安に見えていた）。日次の終値の形だけで見る＝確かめるのは人・直さない。
+        try:
+            log(f"  {local_exchange_step_log_line(scan_local_exchange_steps(db4))}")
+        except Exception as e:
+            db4.rollback()
+            log(f"  札証・福証の分割・併合の検知に失敗（継続します）: {type(e).__name__}: {e}")
 
         # 「飛んで数日で戻る」帯の検知（#620）。**この壊れ方は例外を出さない**——
         # どちらの値も妥当な株価で、upsert は成功し、行数も鮮度も上の指標も正常に見える。

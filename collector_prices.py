@@ -5,6 +5,7 @@ import csv
 import io
 import asyncio
 import json
+import math
 import os
 from collections import defaultdict, deque
 from contextlib import contextmanager
@@ -33,7 +34,8 @@ from collector_utils import (
     BULK_UPDATE_CHUNK, DELISTED_RETRY_INTERVAL_DAYS, DELISTED_STALE_DAYS,
     HEAVY_STATEMENT_TIMEOUT, JQUANTS_BACKFILL_DAYS, JQUANTS_ENDPOINT,
     JQUANTS_MASTER_ENDPOINT, JQUANTS_MAX_CONSECUTIVE_FORBIDDEN, JQUANTS_RATE_SLEEP,
-    JQuantsAccessError, JQuantsOutOfCoverage, JST, MACRO_SPIKE_MAX_RUN,
+    JQuantsAccessError, JQuantsOutOfCoverage, JST, LOCAL_STEP_ACCEPTED, LOCAL_STEP_RATIO,
+    LOCAL_STEP_RETURN_BARS, MACRO_SPIKE_MAX_RUN,
     MACRO_SPIKE_NEIGHBOR_TOL, MACRO_SPIKE_RATIO, MARKET_CLOSE_JST, MAX_GAP_DAYS,
     NIGHTLY_PRICE_BREAK_PROBE_MONTHS, OFFICIAL_SCALE_WRITABLE_UNTIL, PRICE_BATCH_MAX_ATTEMPTS,
     PRE_LISTING_CHECK_FROM, PRICE_BATCH_RETRY_SLEEP, PRICE_BREAK_ACCEPTED,
@@ -47,7 +49,7 @@ from collector_utils import (
     yahoo_ticker,
 )
 # 企業イベントの知識（公式 AdjFactor の判定・登録済みスピンオフ）は台帳が唯一の源（#746・ADR-0062）。
-from corporate_actions import (WITHHELD_OFFICIAL_ADJUSTMENTS, adj_factor_event, before_spinoff_ex_date,
+from corporate_actions import (REGISTERED_SPLITS, WITHHELD_OFFICIAL_ADJUSTMENTS, adj_factor_event, before_spinoff_ex_date,
                                load_jquants_adj_factor_events, snap_to_canonical, spinoff_factor)
 
 
@@ -2392,6 +2394,88 @@ def unadjusted_split_log_line(res: dict) -> str:
     return (line + "（例: " + " / ".join(ex) + "）＝分割・併合の後で過去の株価が調整されていない。"
             "`python collector.py --repair-price-breaks` で確かめてから `--persist` で直す"
             "（docs/GOTCHAS.md「株価のスケール（1）」・#1253）")
+
+
+
+# ── 札証・福証だけに上場する社の段差（#1441）────────────────────────────────────
+def lasting_price_steps(rows, ratio: float = LOCAL_STEP_RATIO, return_bars: int = LOCAL_STEP_RETURN_BARS) -> list:
+    """日付順の `[(日付, 終値)]` から、戻らない段差を選ぶ（純関数）。
+
+    前の行との比が `ratio` 倍以上か `1/ratio` 以下の所を段差とし、続く `return_bars` 本のどれかが段差の半分以上
+    （対数）を戻したら、戻った行まで飛ばす（戻る側も段差に数えない）。**最新の行の段差はすぐ出す**——確かめを待つ
+    あいだ、割安に見えて買い候補に載るため。戻れば翌晩以降に消える。
+    """
+    out, i = [], 1
+    while i < len(rows):
+        (d0, before), (d1, after) = rows[i - 1], rows[i]
+        if max(after / before, before / after) >= ratio:
+            step = abs(math.log(after / before))
+            back = next((j for j in range(i + 1, min(i + 1 + return_bars, len(rows)))
+                         if abs(math.log(rows[j][1] / before)) < step / 2), None)
+            if back is None:
+                out.append({"from_date": d0, "from_close": before, "to_date": d1, "to_close": after,
+                            "ratio": after / before})
+            else:
+                i = back
+        i += 1
+    return out
+
+
+def scan_local_exchange_steps(db, *, accepted: Optional[dict] = None, registered: Optional[dict] = None) -> dict:
+    """札証・福証だけに上場する社の日次に、戻らない段差が無いかを見る（#1441・読み取りのみ・直さない）。
+
+    `scan_unadjusted_corporate_actions`（公式 AdjC との突合）の隙間を埋める。公式が無いので形だけで選ぶ＝**本物の
+    急落・急騰でも出る**。人が会社の発表で確かめ、分割なら `corporate_actions.REGISTERED_SPLITS` へ、違えば
+    `collector_utils.LOCAL_STEP_ACCEPTED` へ登録する。
+
+    **登録済みの分割も、株価が直るまで出し続ける**（`registered`）。登録しただけで
+    `scripts/repair_registered_splits.py` を回し忘れた状態を、夜間ログの警告の種類はほかに拾わない。直れば段差
+    そのものが消える。対象が 0 社なら失敗にする（`yahoo_suffix` か日次が読めていない＝「疑いなし」ではない）。
+    """
+    accepted = LOCAL_STEP_ACCEPTED if accepted is None else accepted
+    registered = REGISTERED_SPLITS if registered is None else registered
+    closes: dict = {}
+    for ec, sec_code, d, close in (
+            db.query(StockPriceDaily.edinet_code, Company.sec_code, StockPriceDaily.trade_date, StockPriceDaily.close)
+            .join(Company, Company.edinet_code == StockPriceDaily.edinet_code)
+            .filter(Company.yahoo_suffix.isnot(None), StockPriceDaily.close > 0)
+            .order_by(StockPriceDaily.edinet_code, StockPriceDaily.trade_date)):
+        closes.setdefault((ec, sec_code), []).append((str(d)[:10], float(close)))
+    if not closes:
+        raise RuntimeError("札証・福証だけに上場する社の日次株価が 0 社（companies.yahoo_suffix か日次を読めていない）")
+    hits, n_accepted = [], 0
+    for (ec, sec_code), rows in closes.items():
+        for s in lasting_price_steps(rows):
+            if (ec, s["to_date"]) in accepted:
+                n_accepted += 1
+                continue
+            hits.append({**s, "edinet_code": ec, "sec_code": sec_code,
+                         "registered": any(s["from_date"] < ex <= s["to_date"]
+                                           for ex, _, _ in registered.get(ec, ()))})
+    return {"hits": hits, "n_checked": len(closes), "n_accepted": n_accepted}
+
+
+def local_exchange_step_log_line(res: dict) -> str:
+    """夜間ログの1行（`scripts/check_nightly_collect.py::RE_LOCAL_STEPS` が読む・#1441）。"""
+    hits = res["hits"]
+    line = (f"札証・福証の分割・併合の疑い: {len({h['edinet_code'] for h in hits})}社"
+            f"（日次のある {res['n_checked']}社・受け入れ済み {res['n_accepted']}件を除く）")
+    if not hits:
+        return line
+
+    def example(h):
+        down = h["ratio"] < 1
+        # 当日の値動きが乗るので、ぴったりの比（split）だけでなく composite も「近い」として出す（参考・判定には使わない）
+        near, _residual, _kind = snap_to_canonical(1.0 / h["ratio"] if down else h["ratio"])
+        notes = [] if near is None else [f"1:{near:g} の分割に近い" if down else f"{near:g}:1 の併合に近い"]
+        notes += ["登録済み・株価が未修復"] if h["registered"] else []
+        return (f"{h['sec_code'] or h['edinet_code']} {h['to_date']} {h['from_close']:g}→{h['to_close']:g}円"
+                + (f"（{'・'.join(notes)}）" if notes else ""))
+
+    return (line + "（例: " + " / ".join(example(h) for h in hits[:3]) + "）＝J-Quants が扱わない社なので、公式の記録は"
+            "待っても来ない。会社の発表で比と日付を確かめ、分割なら corporate_actions.REGISTERED_SPLITS へ登録して "
+            "`python -m scripts.repair_registered_splits`、分割でなければ collector_utils.LOCAL_STEP_ACCEPTED へ"
+            "（docs/GOTCHAS.md・#1441）")
 
 
 # ── 公式の係数だけで直した社の印（#466・#1279）────────────────────────────────

@@ -7,7 +7,7 @@
 import pytest
 
 from collector_prices import (
-    format_yahoo_http_stats, roundtrip_log_line, scale_rejection_log_line,
+    format_yahoo_http_stats, local_exchange_step_log_line, roundtrip_log_line, scale_rejection_log_line,
     scale_step_log_line, unadjusted_split_log_line,
 )
 from nightly_scores import ridge_high_edge_log_line
@@ -431,6 +431,40 @@ class TestUnadjustedSplitRules:
         assert not WARNING_KINDS["unadjusted_splits"].known(r)
 
 
+class TestLocalExchangeStepRules:
+    """札証・福証だけに上場する社の段差の行（#1441）を読む。検体は書式関数の実出力。"""
+
+    @staticmethod
+    def night(n=0, failed=False):
+        hits = [{"edinet_code": f"E{i:05d}", "sec_code": f"{1000 + i}", "from_date": "2026-09-28",
+                 "from_close": 5490.0, "to_date": "2026-09-29", "to_close": 1345.0, "ratio": 1345 / 5490,
+                 "registered": i == 0} for i in range(n)]
+        line = ("[17:49:31]   札証・福証の分割・併合の検知に失敗（継続します）: RuntimeError: x" if failed else
+                "[17:49:31]   " + local_exchange_step_log_line({"hits": hits, "n_checked": 37, "n_accepted": 1}))
+        return LOG_AFTER + line + "\n"
+
+    def test_companies_are_flagged_with_both_ways_out(self):
+        r = parse_nightly_log(self.night(2))
+        assert (r["local_steps"], r["local_steps_failed"]) == (2, False)
+        assert r["unadjusted_splits"] is None                # 公式との突合の行（#1253）と取り違えない
+        [msg] = [m for k, m in warning_items(r) if k == "local_exchange_steps"]
+        assert "2社" in msg and "REGISTERED_SPLITS" in msg and "LOCAL_STEP_ACCEPTED" in msg
+
+    def test_zero_night_is_quiet_and_known(self):
+        r = parse_nightly_log(self.night(0))
+        assert not [k for k, _ in warning_items(r) if k == "local_exchange_steps"]
+        assert WARNING_KINDS["local_exchange_steps"].known(r)
+
+    def test_failure_is_flagged(self):
+        r = parse_nightly_log(self.night(failed=True))
+        assert r["local_steps_failed"] is True and r["local_steps"] is None
+        assert r["unadjusted_splits_failed"] is None
+        assert any("検知が例外で落ちた" in m for k, m in warning_items(r) if k == "local_exchange_steps")
+
+    def test_old_format_is_unknown_not_zero(self):
+        assert not WARNING_KINDS["local_exchange_steps"].known(parse_nightly_log(LOG_AFTER))
+
+
 # 2026-09-29 の実ログ（`.logs/nightly_20260929.log`）から写した。往復段差 4社・解決済みなのに空
 # 1社が出ていたが `END pipeline: exit=0` で何も起票されなかった晩（#767 の発端）。
 LOG_0929 = """\
@@ -459,12 +493,13 @@ class TestWarningKinds:
             guard._night(rejected=4, new=1, steps=guard._steps(2)),
             _night_with(TestRidgeHighEdge.line(high=1)),
             TestUnadjustedSplitRules.night(2),
+            TestLocalExchangeStepRules.night(2),
         )
         kinds = {k for t in logs for k, _ in warning_items(parse_nightly_log(t))}
         assert kinds <= set(WARNING_KINDS)
         assert {"collect_incomplete", "yahoo_http", "exchange_rejected", "roundtrip",
                 "price_freshness", "scale_rejected", "scale_steps", "ridge_high_edge",
-                "unadjusted_splits"} == kinds
+                "unadjusted_splits", "local_exchange_steps"} == kinds
 
     def test_warnings_for_is_the_text_of_warning_items(self):
         r = parse_nightly_log(LOG_0929)
