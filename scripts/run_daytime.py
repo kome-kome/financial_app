@@ -1248,9 +1248,9 @@ JOBS: dict[str, Job] = {
                                                 "--out", ".logs/bench_1355_chains4.jsonl"),
         why="鎖を 2 本から 4 本にすると `mu_universe` の r_hat の p99 が下がるかを、合成パネルの 6 セルで測る（#1355）。"
             "表は `python -m scripts.bench_macro_beta_report --view scale --inputs .logs/bench_1355_chains4.jsonl`。",
-        # 見積り（実測なし）。比べる元の 6 セルは 71.8 分。鎖は計算デバイスに 1 本ずつ載り並列に走るが、6 コアを
-        # 4 本で分けるので遅くなる——上限側の 2 倍で置く。初回の END で差し替える。
-        measured_min=144.0,
+        # 2026-12-14 の END（並走なし）。比べる元の 6 セルは 71.8 分。6 コアを鎖 4 本で分けるので、500 銘柄の 1 セルが
+        # 約 15 分から約 45 分へ延びた。判定は不合格（発散 76・ADR-0002 の #1355 節）。
+        measured_min=170.2,
         parallel_sensitive=True,
         runner=bc.RUNNER_WSL,
     ),
@@ -1261,9 +1261,8 @@ JOBS: dict[str, Job] = {
         why="抽出を 800 回から 1,600 回にすると `mu_universe` の r_hat の p99 が下がるかを、合成パネルの 6 セルで測る"
             "（#1355）。表は `python -m scripts.bench_macro_beta_report --view scale "
             "--inputs .logs/bench_1355_draws1600.jsonl`。",
-        # 見積り（実測なし）。比べる元の 6 セルは 71.8 分で、抽出の部分が 2 倍になる——上限側の 2 倍で置く。
-        # 初回の END で差し替える。
-        measured_min=144.0,
+        # 2026-12-14 の END（日中枠・並走なし）。比べる元の 6 セルは 71.8 分。判定は合格（ADR-0002 の #1355 節）。
+        measured_min=117.0,
         parallel_sensitive=True,
         runner=bc.RUNNER_WSL,
     ),

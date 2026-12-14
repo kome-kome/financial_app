@@ -632,7 +632,7 @@ watchdog をタスクスケジューラへ登録する（毎日 JST 20:00・上�
 
 ## `scripts/run_monthly_beta.py`
 
-**M-1 の入力 `macro_beta_loadings` を作る専用バッチ**（毎月2日 JST 01:00・窓16h・#579）。本番規模の実測 **360分**で月次本体の予算180分に収まらず、本体の窓にも空きが無かったため切り出した。所要が縮む見込みは #600 で否定済み（軌道長のレバーは存在しなかった）。**M-1 探索（毎月3日）より前の日でなければならない**——`macro_beta_loadings` は探索の入力で、後ろに置くと毎月「前月の値で探索」になり**失敗として現れない**。収束ゲートに落ちた run は `status=quarantined` で保全され exit は非0。`--force` は人手で精査したときだけの経路。**2026-12 から `deps_smoke`・`macro_beta` とも WSL2 で回す**（`runner=RUNNER_WSL`・確認は版の照合 `--pins bc.WSL_PINS` 付き・ユーザー判断 2026-11-30・#1323・[ADR-0080](adr/0080-jax-jobs-run-in-wsl2-while-smart-app-control-stays-on.md)）。Windows との MCMC の数値の差は**未測定のまま**移した＝11 月以前と 12 月以降で比較の土台が変わる。Windows のピークのメモリは 570MB（2026-11-02）で、WSL の上限 `memory=5GB` に収まる
+**M-1 の入力 `macro_beta_loadings` を作る専用バッチ**（毎月2日 JST 01:00・窓16h・#579）。本番規模の実測 **360分**で月次本体の予算180分に収まらず、本体の窓にも空きが無かったため切り出した。所要が縮む見込みは #600 で否定済み（軌道長のレバーは存在しなかった）。**M-1 探索（毎月3日）より前の日でなければならない**——`macro_beta_loadings` は探索の入力で、後ろに置くと毎月「前月の値で探索」になり**失敗として現れない**。収束ゲートに落ちた run は `status=quarantined` で保全され exit は非0。`--force` は人手で精査したときだけの経路。**2026-12 から `deps_smoke`・`macro_beta` とも WSL2 で回す**（`runner=RUNNER_WSL`・確認は版の照合 `--pins bc.WSL_PINS` 付き・ユーザー判断 2026-11-30・#1323・[ADR-0080](adr/0080-jax-jobs-run-in-wsl2-while-smart-app-control-stays-on.md)）。Windows との MCMC の数値の差は**未測定のまま**移した＝11 月以前と 12 月以降で比較の土台が変わる。Windows のピークのメモリは 570MB（2026-11-02）で、WSL の上限 `memory=5GB` に収まる。**`--trial` は本番の全銘柄で設定を試す経路**（#1355・ADR-0002 の #1355 節）: 計算は `scripts.bench_macro_beta --mode real` で、引数は本番のステップから組み立てて `--draws` だけを変える（`TRIAL_DRAWS`）。**予測の表・足跡・起票には触らない**（足跡を残すと「今月は済んだ」に化ける）。ほかのバッチが動いていれば始めずに exit 2。ログと実行中マーカーは本番と同じ名前を使う
 
 種別: バッチ ／ 依存先: scripts/batch_common.py, macro_beta_inference.py
 
@@ -656,7 +656,7 @@ watchdog をタスクスケジューラへ登録する（毎日 JST 20:00・上�
 
 ## `run_monthly_beta.ps1`
 
-`scripts/run_monthly_beta.py` の薄い起動口（タスクスケジューラから呼ばれる・毎月2日）。`-DryRun` / `-Steps` / `-NoIssue` / `-Force`（収束ゲートを無視して live で persist）
+`scripts/run_monthly_beta.py` の薄い起動口（タスクスケジューラから呼ばれる・毎月2日）。`-DryRun` / `-Steps` / `-NoIssue` / `-Force`（収束ゲートを無視して live で persist）/ `-Trial`（本番の全銘柄で設定を試す・予測の表へ書かない・#1355）。**`-Trial` はタスク経由ではなく利用者が直に起動する**ので、スタートメニューの PowerShell から叩く（アプリや IDE のターミナルの子にすると、閉じたときに一緒に止まる・#515）
 
 種別: ユーティリティ ／ 依存先: scripts/run_monthly_beta.py
 

@@ -38,6 +38,14 @@ producer からは見えないまま保全される。2026-09-03 は 6時間か�
 （毎月の自動実行は通常判定）。人手で結果を精査したときの1回きりの経路で、初回の足跡入れも
 これで兼ねる。
 
+## 試し実行（`--trial`・#1355）
+
+抽出の回数を増やす案を、本番の全銘柄で 1 回試すための経路（ADR-0002 の #1355 節 決定 5）。**予測の表へ何も
+書かず、足跡も残さず、起票もしない**——足跡を残すと「今月の `macro_beta` は済んだ」に化け、月次が走らなくても
+watchdog が気づけない。計算は `scripts.bench_macro_beta --mode real`（本番と同じパネル・同じ因子の選び方・同じ
+モデル・同じ合否の関数）で、引数は本番のステップから組み立てる＝違うのは `--draws` だけ。結果は `TRIAL_OUT` の
+1 行と、このバッチのログに残る。**起動は利用者が行い、終わるまで PC を触らない。**
+
 ## 走らなかったことの検知
 
 月次本体と同じく `app_settings` へ足跡を残し、`batch_freshness.WATCHED` が読む。
@@ -49,6 +57,7 @@ producer からは見えないまま保全される。2026-09-03 は 6時間か�
     python -m scripts.run_monthly_beta                # 通常（ゲート判定あり）
     python -m scripts.run_monthly_beta --dry-run      # 実行計画だけ出す
     python -m scripts.run_monthly_beta --force        # ゲートを無視して live で persist
+    python -m scripts.run_monthly_beta --trial        # 本番の全銘柄で試す（予測の表へ書かない・#1355）
 
 出力は ASCII 記号のみ（Windows cp932 リダイレクト対策）。
 """
@@ -60,6 +69,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Optional, Sequence
 
+import batch_activity
 from scripts import batch_common as bc
 from scripts.batch_common import LOG_DIR, ROOT, Runner, Step  # noqa: F401 （既存 import 互換）
 
@@ -98,6 +108,15 @@ SPEC = bc.BatchSpec(
     issue_title="[ops] ローカル月次バッチ（macro_beta）失敗: {failed}",
     headline="ローカル月次バッチ（`scripts/run_monthly_beta.py`）でステップが失敗した。",
 )
+
+
+# 試し実行（`--trial`・#1355）。実行中マーカーとログは本番と同じ `log_prefix` を使う＝画面の「バッチ実行中」の
+# 判定（`batch_freshness.WATCHED`）がそのまま効く。足跡と起票は `main` がフックごと外す。
+TRIAL_SPEC = replace(SPEC, name="試し実行（macro_beta・予測の表へ書かない・#1355）")
+TRIAL_STEP = "macro_beta_trial"
+TRIAL_DRAWS = 1600
+TRIAL_OUT = ".logs/bench_1355_full.jsonl"
+EXIT_OTHER_BATCH_RUNNING = 2
 
 
 def steps_for(python: str, force: bool = False) -> tuple[Step, ...]:
@@ -148,6 +167,28 @@ def steps_for(python: str, force: bool = False) -> tuple[Step, ...]:
     return tuple(replace(s, budget_min=BUDGET_MIN.get(s.name)) for s in steps)
 
 
+def trial_steps(python: str) -> tuple[Step, ...]:
+    """試し実行のステップ列（#1355）。依存の確認は本番と同じもの、計算は `bench_macro_beta --mode real`。
+
+    **引数は本番のステップから組み立てる**（書き写さない）。変えるのは `--draws` だけで、写しにすると本番の引数を
+    動かしたときに「本番で試した」が嘘になる。`--r-hat-threshold` は外す——計測の道具は同じ値を
+    `macro_beta_inference.MONTHLY_RHAT_THRESHOLD` から読む。`--n-stock 0` は間引かない（全銘柄）。
+    """
+    smoke, beta = steps_for(python)
+    script, *args = bc.python_args(beta)
+    at = args.index("--r-hat-threshold")
+    del args[at:at + 2]
+    args[args.index("--draws") + 1] = str(TRIAL_DRAWS)
+    trial = replace(
+        beta, name=TRIAL_STEP,
+        argv=bc.wsl_argv(("-m", "scripts.bench_macro_beta", "--mode", "real", "--n-stock", "0", *args,
+                          "--probe-draws", "0", "--label", f"trial-draws{TRIAL_DRAWS}", "--out", TRIAL_OUT)),
+        why=f"抽出を {TRIAL_DRAWS} 回にした `{script}` を、本番の全銘柄で 1 回試す（#1355・ADR-0002 の #1355 節 "
+            f"決定 5）。予測の表へは書かない。結果は {TRIAL_OUT}。表は `python -m scripts.bench_macro_beta_report "
+            f"--view scale --inputs {TRIAL_OUT}`")
+    return smoke, trial
+
+
 def heavy_models() -> tuple[str, ...]:
     """このバッチが回す heavy プラグイン名（`HEAVY_AUTOMATION` の照合先）。
 
@@ -178,13 +219,32 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # 共通側へ足さないのは、**force を持ってよいバッチはここだけ**だから（収集や探索に
     # 「ゲートを無視する」概念は無く、増やすと意味が曖昧になる）。
     args = list(sys.argv[1:] if argv is None else argv)
-    force = "--force" in args
-    while "--force" in args:
-        args.remove("--force")
+    force, trial = "--force" in args, "--trial" in args
+    args = [a for a in args if a not in ("--force", "--trial")]
+    if trial:
+        if force:
+            raise SystemExit("--trial と --force は同時に使えない（試し実行は何も保存しない）")
+        return run_trial(args)
 
     # フックは**ここでモジュール属性として解決する**——テストが差し替えたときに効くように。
     hooks = bc.Hooks(log_path=log_path, record_footprint=record_footprint, notify=notify)
     return bc.run_batch(SPEC, steps_for(sys.executable, force=force), hooks, args)
+
+
+def run_trial(args: Sequence[str]) -> int:
+    """試し実行（#1355）。**足跡も起票も残さない**（理由は冒頭の「試し実行」）。
+
+    ほかのローカルバッチが動いていたら始めない。並走は所要を延ばし、予算（900分）に収まるかという判定を汚す。
+    """
+    if "--dry-run" not in args:
+        running = batch_activity.read_activity()["running"]
+        if running:
+            names = "・".join(str(r["label"]) for r in running)
+            print(f"中止: ほかのバッチが動いている（{names}）。終わってから叩き直すこと。何も始めていない。")
+            return EXIT_OTHER_BATCH_RUNNING
+    hooks = bc.Hooks(log_path=log_path, record_footprint=lambda results: None,
+                     notify=lambda results, log: None)
+    return bc.run_batch(TRIAL_SPEC, trial_steps(sys.executable), hooks, args)
 
 
 if __name__ == "__main__":
