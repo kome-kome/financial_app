@@ -148,8 +148,8 @@ class TestFillFinBlanksOnProductionRows:
             out, n = ms.fill_fin_blanks(_fin(), {("E1", "2025-03-31"): (None, 1000.0, None, revenue)})
             assert out["E1"][0].rd_intensity is None and n["rd_intensity"] == 0
 
-    def test_ttm_rows_do_not_match_an_annual_source(self):
-        """TTM 行（period_end が半期末）は通期の生の値と突き合わず、埋まらない（今と同じく外れる）。"""
+    def test_a_row_without_its_own_source_is_not_filled(self):
+        """期末の違う行の値では埋めない（TTM 行の材料を通期から読むと、ここで 1 行も埋まらなくなる・#1444）。"""
         vals = dict.fromkeys(ms.FIN_LOAD_FIELDS)
         vals.update(edinet_code="E1", period_end=datetime.date(2025, 9, 30))
         out, n = ms.fill_fin_blanks({"E1": [ms._FinRow(**vals)]}, SOURCES)

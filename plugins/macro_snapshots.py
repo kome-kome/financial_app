@@ -1034,6 +1034,19 @@ def fin_rows_model() -> tuple:
     return m, [m.edinet_code, m.period_end, m.id]
 
 
+def _fin_columns_by_period(db, fields) -> dict[tuple[str, str], tuple]:
+    """いまの行の基準の VIEW から {(edinet_code, period_end の ISO): fields の順の値} を引く（読み取りのみ）。
+
+    `_FinRow` に入れない列を、断面の行へ後から突き合わせるための読み口（0 埋めの判定・E/P・割安の指標の材料・
+    時価総額）。**断面と同じ基準で読む**——通期だけを読んでいた間は、`use_fin_rows("with_ttm")` の TTM 行が
+    どれとも突き合わず、E/P が空欄になって 1 行残らず断面から落ちていた（例外は出ない・#1444）。
+    通期の行と TTM 行の期末は重ならない（同じ社の通期の期末と半期の期末）。
+    """
+    model, _order = fin_rows_model()
+    rows = db.query(model.edinet_code, model.period_end, *[getattr(model, f) for f in fields]).all()
+    return {(r[0], to_date_str(r[1])): tuple(r[2:]) for r in rows if r[1]}
+
+
 def load_data(db, with_volume: bool = True) -> tuple:
     """Company / FinancialMetric / StockPriceWeekly を一括ロード。
 
@@ -1099,7 +1112,7 @@ def _load_data_impl(db, with_volume: bool = True) -> tuple:
 # sector_ols など他の読み手には効かない（`PREPROCESS_VERSION` は上げない）。
 # `scripts/momentum_gate` の分母と `Cond.fin_fill` の既定はこの値から取る（ゲートの「本番の構成」を書き写さない）。
 FIN_FILL = True
-# 埋める判定に使う生の値（`financial_records` の通期の行）。`_FinRow` には入っていないので別に引く。
+# 埋める判定に使う生の値（VIEW は補正せずにそのまま出す）。`_FinRow` には入っていないので別に引く。
 # `FIN_LOAD_FIELDS` に足さないのは、検証スクリプトのキャッシュ（`_FinRow` の形）を変えないため。
 FIN_FILL_SOURCE_FIELDS = ("dps", "stock_price", "pl_rd_expenses", "pl_revenue")
 # 埋める列（`fill_fin_blanks` が数える列）。
@@ -1108,29 +1121,19 @@ FIN_FILL_COLUMNS = ("rd_intensity", "div_yield")
 
 def load_fill_sources(db) -> dict[tuple[str, str], tuple]:
     """埋める判定に使う生の値を {(edinet_code, period_end の ISO): FIN_FILL_SOURCE_FIELDS の順} で返す
-    （#950・読み取りのみ）。
-
-    通期の行で突き合わせる。TTM 行（`use_fin_rows("with_ttm")`）は period_end が通期と重ならないので
-    突き合わず、埋まらない（今と同じく空欄の行は外れる）。
+    （#950・読み取りのみ）。行の基準は `use_fin_rows` に従う（`_fin_columns_by_period`）。
     """
-    from database import FinancialRecord
-    cols = [getattr(FinancialRecord, f) for f in FIN_FILL_SOURCE_FIELDS]
-    rows = (db.query(FinancialRecord.edinet_code, FinancialRecord.period_end, *cols)
-            .filter(FinancialRecord.period_type == "annual").all())
-    return {(r[0], to_date_str(r[1])): tuple(r[2:]) for r in rows if r[1]}
+    return _fin_columns_by_period(db, FIN_FILL_SOURCE_FIELDS)
 
 
 def load_earnings_yields(db) -> dict[tuple[str, str], float]:
-    """通期の行の益利回り E/P を {(edinet_code, period_end の ISO): earnings_yield} で返す（#1082・読み取りのみ）。
+    """益利回り E/P を {(edinet_code, period_end の ISO): earnings_yield} で返す（#1082・読み取りのみ）。
 
-    出どころは `financial_metrics` VIEW の `earnings_yield`（#950・`(pl_eps ÷ stock_price) ÷ F`＝per と同じ F・
+    出どころは `financial_metrics` VIEW（TTM の基準では `financial_metrics_with_ttm`）の `earnings_yield`（#950・`(pl_eps ÷ stock_price) ÷ F`＝per と同じ F・
     赤字の行にも値が入る）。`_FinRow` に列を足さないのは `load_fill_sources` / `load_market_caps` と同じ理由
     （検証スクリプトのキャッシュの形を変えない）。値の無い行は入れない。
     """
-    from database import FinancialMetric as FM
-    rows = (db.query(FM.edinet_code, FM.period_end, FM.earnings_yield)
-            .filter(FM.earnings_yield.isnot(None)).all())
-    return {(r[0], to_date_str(r[1])): float(r[2]) for r in rows if r[1]}
+    return {k: float(ey) for k, (ey,) in _fin_columns_by_period(db, ("earnings_yield",)).items() if ey is not None}
 
 
 # ── PER → 益利回り E/P（#950・#1082）───────────────────────────────────────
@@ -1138,8 +1141,7 @@ def load_earnings_yields(db) -> dict[tuple[str, str], float]:
 # 赤字の行にも値が入る）に差し替えてから `build_snapshots` へ渡す。per は赤字の行で空欄になり、財務特徴量が 1 つでも
 # 空欄の行は捨てる規則なので、差し替えないと赤字の社が学習と予測から丸ごと外れる（2026-10-30 の
 # `momentum_gate --earnings-yield` で共通域で害なし・ユーザー判断で両モデルとも採用）。**列の名前は `per` のまま**で、
-# 値の向きは逆（大きいほど割安）。E/P の無い行は `per` も空欄にする（2 つの量を混ぜない）。TTM 行は通期の
-# period_end と突き合わないので per が空欄になって外れる（TTM は本番ではない）。M-1 には掛けない。
+# 値の向きは逆（大きいほど割安）。E/P の無い行は `per` も空欄にする（2 つの量を混ぜない）。M-1 には掛けない。
 # `FIN_FILL` と同じく `scripts/momentum_gate` の分母と `Cond.earnings_yield` の既定はこの値から取る。
 FIN_EARNINGS_YIELD = True
 
@@ -1182,13 +1184,10 @@ ValueSource = namedtuple("ValueSource", VALUE_SOURCE_FIELDS)
 def load_value_sources(db) -> dict[tuple[str, str], ValueSource]:
     """作り直しの材料を {(edinet_code, period_end の ISO): ValueSource} で返す（#1420・読み取りのみ）。
 
-    出どころは `financial_metrics` VIEW の通期の行。株価に依らない列は生の値のまま出ており、分割の係数だけを
+    出どころは断面と同じ行の基準の VIEW（`_fin_columns_by_period`）。株価に依らない列は生の値のまま出ており、分割の係数だけを
     `corporate_actions.view_basis` で当てる。`_FinRow` に列を足さないのは `load_market_caps` と同じ理由。
     """
-    from database import FinancialMetric as FM
-    cols = [getattr(FM, f) for f in VALUE_SOURCE_FIELDS]
-    rows = db.query(FM.edinet_code, FM.period_end, *cols).all()
-    return {(r[0], to_date_str(r[1])): ValueSource(*r[2:]) for r in rows if r[1]}
+    return {k: ValueSource(*v) for k, v in _fin_columns_by_period(db, VALUE_SOURCE_FIELDS).items()}
 
 
 def value_sources_for(db) -> dict[tuple[str, str], ValueSource] | None:
@@ -1196,7 +1195,7 @@ def value_sources_for(db) -> dict[tuple[str, str], ValueSource] | None:
 
     **1 行も読めなければ止める**——空の表を渡すと全行が決算期末の株価の値のまま残り、切り替えたつもりで元の
     計算が続く。`per` の列は E/P で計算するので、`FIN_EARNINGS_YIELD` だけを外した構成も止める（PER と E/P が混ざる）。
-    `shared_snapshot_cache()` の内側では db ごとに 1 回だけ読む。毎回読むと、id で鍵を作る `build_snapshots` の
+    `shared_snapshot_cache()` の内側では db と行の基準ごとに 1 回だけ読む。毎回読むと、id で鍵を作る `build_snapshots` の
     キャッシュが M-2 と M-6・探索の候補ごとに外れる（`apply_fin_fill` と同じ）。
     """
     if not VALUE_ASOF:
@@ -1213,7 +1212,7 @@ def value_sources_for(db) -> dict[tuple[str, str], ValueSource] | None:
                              "まま学習が続いてしまうので止めます（#1420）")
         return sources
 
-    return shared_cache_get_or_compute("value_sources", id(db), _compute)
+    return shared_cache_get_or_compute("value_sources", (id(db), current_fin_rows()), _compute)
 
 
 def value_features_at(src: ValueSource, close: float) -> dict[str, float]:
@@ -1321,17 +1320,14 @@ def _month_end_bound(ym: str) -> str:
 
 
 def load_market_caps(db) -> dict[tuple[str, str], float]:
-    """通期の行の時価総額を {(edinet_code, period_end の ISO): 時価総額} で返す（#970・#995・読み取りのみ）。
+    """時価総額を {(edinet_code, period_end の ISO): 時価総額} で返す（#970・#995・読み取りのみ）。
 
-    出どころは `financial_metrics` VIEW（パネルの財務の出どころと同じ通期の行）。**`financial_records` の
+    出どころはパネルの財務と同じ VIEW・同じ行の基準（`_fin_columns_by_period`）。**`financial_records` の
     生の値は使わない**——分割のあった年は遡及調整済みの株価 × 提出当時の株数で 1/F ずれ、VIEW が ×F で
     直している（ADR-0055）。`_FinRow` に列を足さないのは、本番の読み込みと検証スクリプトのキャッシュの形を
     変えないため（`load_fill_sources` と同じ）。
     """
-    from database import FinancialMetric
-    rows = db.query(FinancialMetric.edinet_code, FinancialMetric.period_end,
-                    FinancialMetric.market_cap).all()
-    return {(ec, to_date_str(pe)): float(mc) for ec, pe, mc in rows if pe and mc is not None}
+    return {k: float(mc) for k, (mc,) in _fin_columns_by_period(db, ("market_cap",)).items() if mc is not None}
 
 
 def _log_cap_for(fin_recs: list, snap_date: str, ec: str,

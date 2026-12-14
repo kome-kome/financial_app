@@ -336,7 +336,7 @@ blank_groups`（`OOF_CSV_COLUMNS`）で、`standard` は会計基準、`blank_gr
 「研究開発活動 該当事項はありません」と書く（2026-10-15 に 8 社ずつ確認・#950 のコメント）。埋めるのは
 `rd_intensity`（`pl_rd_expenses` が空欄で売上 > 0）と `div_yield`（`dps` が空欄か 0 で株価 > 0）だけで、**株価が
 空欄の行は埋めない**（赤字・無配と関係の無い欠けで、0 にすると別の意味になる）。差し替えは読み込んだ財務の行の
-写しだけで、VIEW は変えない（`fill_fin_blanks`・判定の生の値は `load_fill_sources` が通期の行から引く。どちらも
+写しだけで、VIEW は変えない（`fill_fin_blanks`・判定の生の値は `load_fill_sources` が引く。どちらも
 本番の `plugins.macro_snapshots` から import する）。`drop` 側は `fill` 側に含まれるので、共通域で測れるのは
 「埋めた行を学習に足すと財務が揃った社の予測がどう変わるか」で、広がった社の効果は raw で読む（`--fin-nan` と
 同じ形）。埋めた行が0、または `fill` 側のサンプルが `drop` 側より多くないときは CV の前に止める
@@ -1634,6 +1634,18 @@ def ttm_row_count(fins: dict[str, dict]) -> int | None:
         return None
     n = {src: sum(len(rows) for rows in fins[src].values()) for src in FIN_ROWS_CONDS}
     return n["with_ttm"] - n["annual"]
+
+
+def complete_ttm_rows(annual: dict, with_ttm: dict, features: list[str]) -> tuple[int, int]:
+    """「通期＋TTM」側にだけある行（＝TTM 行）の数と、そのうち財務特徴量が全部そろった行の数（#1444）。
+
+    財務特徴量が1つでも空欄の行は断面から落ちる。`per` を E/P に差し替える材料を通期からだけ読んでいた間は、
+    TTM 行の E/P が1行も引けず、**TTM 行が1行も断面へ入らないまま例外なく走った**。渡すのは差し替え・0 埋めの
+    後の財務（`build_fin_sources` の出力）。
+    """
+    have = {(ec, _iso(r.period_end)) for ec, rows in annual.items() for r in rows}
+    ttm = [r for ec, rows in with_ttm.items() for r in rows if (ec, _iso(r.period_end)) not in have]
+    return len(ttm), sum(1 for r in ttm if all(getattr(r, f, None) is not None for f in features))
 
 
 def _same_value(a, b) -> bool:
@@ -3254,22 +3266,25 @@ def main() -> None:
         std_by_pe = load_standards(db) if mode == "fin_nan" else {}
         # 規模の中立化（#970）の時価総額。M-6 を本番の後処理（#995）で測る軸でも要る。同じく CPU 計算の前に読む
         m6_post = any(m6_production_post(m, mode) for m in models)
-        market_caps = load_market_caps(db) if (mode == "size_neutral" or m6_post) else {}
-        # 「無い」空欄を 0 で埋める判定の生の値（#950・#983）。M-2 / M-6 を埋める条件があるときだけ、CPU 計算の前に読む
-        fill_sources = (load_fill_sources(db)
-                        if any(fin_source_key(c, MODEL_SPECS[m][2])[2]
-                               for c in conds.values() for m in models) else {})
-        # PER → E/P（#1082）。差し替える条件があるときだけ、CPU 計算の前に読む
-        ey_sources = (load_earnings_yields(db)
-                      if any(fin_source_key(c, MODEL_SPECS[m][2])[3]
-                             for c in conds.values() for m in models) else {})
-        # 割安の指標を各月末の株価で計算する材料（#1420）。M-2 / M-6 で使う条件があるときだけ、CPU 計算の前に読む
-        value_sources = None
-        if any(c.value_asof for c in conds.values()) and any(MODEL_SPECS[m][2] != "m1" for m in models):
-            value_sources = load_value_sources(db)
-            if not value_sources:
-                raise SystemExit("中止: 割安の指標の材料を1行も読めませんでした（financial_metrics）。"
-                                 "本番と違う値のまま測ることになる")
+        # **以下の4つは断面の行へ後から突き合わせる材料なので、断面と同じ行の基準で読む**（#1444）。TTM 側がある
+        # ときは「通期＋TTM」から読む——通期の行は両方の VIEW で同じ値なので、通期側の条件も同じ材料で足りる。
+        with use_fin_rows("with_ttm" if "with_ttm" in fins else "annual"):
+            market_caps = load_market_caps(db) if (mode == "size_neutral" or m6_post) else {}
+            # 「無い」空欄を 0 で埋める判定の生の値（#950・#983）。M-2 / M-6 を埋める条件があるときだけ読む
+            fill_sources = (load_fill_sources(db)
+                            if any(fin_source_key(c, MODEL_SPECS[m][2])[2]
+                                   for c in conds.values() for m in models) else {})
+            # PER → E/P（#1082）。差し替える条件があるときだけ読む
+            ey_sources = (load_earnings_yields(db)
+                          if any(fin_source_key(c, MODEL_SPECS[m][2])[3]
+                                 for c in conds.values() for m in models) else {})
+            # 割安の指標を各月末の株価で計算する材料（#1420）。M-2 / M-6 で使う条件があるときだけ読む
+            value_sources = (load_value_sources(db)
+                             if any(c.value_asof for c in conds.values())
+                             and any(MODEL_SPECS[m][2] != "m1" for m in models) else None)
+        if value_sources is not None and not value_sources:
+            raise SystemExit("中止: 割安の指標の材料を1行も読めませんでした（financial_metrics）。"
+                             "本番と違う値のまま測ることになる")
         if mode == "train_exclude_index":
             # 台帳は CPU 計算の前に読む。読めなければ止める（空の群で回ると「差なし」だけが残る）。
             try:
@@ -3313,6 +3328,17 @@ def main() -> None:
         # 作る（`build_fin_sources`）。元の `fins` は書き換えない（他の条件が同じ財務を読む）。
         fin_srcs, de_nulled_rows, fin_filled_by_rows = build_fin_sources(conds, kinds, fins, fill_sources,
                                                                           ey_sources)
+        if mode == "fin_rows":
+            for kind in kinds:
+                features = coerce_params(get_plugin("macro_risk_return" if kind == "m1" else "macro_gbdt")
+                                         .params_schema(), {})["fin_features"]
+                n_ttm, n_complete = complete_ttm_rows(
+                    *(fin_srcs[fin_source_key(conds[src], kind)] for src in FIN_ROWS_CONDS), features)
+                print(f"[fin_rows/{kind}] ttm rows with every financial feature present: {n_complete} / {n_ttm}",
+                      flush=True)
+                if not n_complete:
+                    raise SystemExit(f"中止: 財務特徴量がそろった TTM 行が1行もありません（{kind}・TTM 行 {n_ttm}）。"
+                                     "TTM 行が断面へ1行も入らないまま比べることになる（#1444）")
         built: dict[tuple, tuple] = {}
         for cond, c in conds.items():
             # 鍵は CV だけに効く欄を外した `Cond`（#971）。内側 CV のモードは2条件で1枚を共有する。

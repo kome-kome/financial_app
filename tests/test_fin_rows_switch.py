@@ -131,6 +131,65 @@ class TestFinRowsModel:
         assert [c.key for c in order] == ["edinet_code", "period_end", "id"]
 
 
+class TestSourcesFollowTheRowBasis:
+    """断面の行へ後から突き合わせる材料も、断面と同じ行の基準で読む（#1444）。
+
+    通期だけを読んでいた間は、TTM 行の益利回りが1行も引けず `per` が空欄になり、**TTM 行が1行も断面へ
+    入らないまま例外なく走った**（2026-12-15 に見つけた。PER を益利回りへ替えた #950 から）。
+    """
+    ANNUAL = ("E00001", "2025-03-31")
+    TTM = ("E00001", "2025-09-30")
+
+    def _seed(self, db):
+        common = dict(edinet_code="E00001", year=2025, period_end=date(2025, 3, 31), earnings_yield=0.05,
+                      market_cap=100.0, pl_revenue=1000.0, dps=5.0, pl_eps=50.0, split_factor=1.0)
+        db.add(database.FinancialMetric(**common))
+        db.add(database.FinancialMetricWithTTM(id=1, basis="annual", **common))
+        db.add(database.FinancialMetricWithTTM(id=-2, basis="ttm", **dict(
+            common, year=2026, period_end=date(2025, 9, 30), earnings_yield=0.07, market_cap=120.0,
+            pl_revenue=1100.0, dps=6.0, pl_eps=70.0)))
+        db.commit()
+
+    @pytest.mark.parametrize("loader", ["load_fill_sources", "load_earnings_yields", "load_value_sources",
+                                        "load_market_caps"])
+    def test_each_loader_reads_the_ttm_rows_only_under_the_switch(self, db, loader):
+        self._seed(db)
+        load = getattr(ms, loader)
+        annual = load(db)
+        with ms.use_fin_rows("with_ttm"):
+            both = load(db)
+        assert set(annual) == {self.ANNUAL}
+        assert set(both) == {self.ANNUAL, self.TTM}
+        # 通期の行は両方の VIEW で同じ値＝計測の通期側も、広いほうの材料で同じ結果になる
+        assert both[self.ANNUAL] == annual[self.ANNUAL]
+        assert both[self.TTM] != both[self.ANNUAL]
+
+    def test_the_shared_cache_separates_the_two_bases(self, db, monkeypatch):
+        self._seed(db)
+        monkeypatch.setattr(ms, "VALUE_ASOF", True)
+        monkeypatch.setattr(ms, "FIN_EARNINGS_YIELD", True)
+        token = ms._shared_cache.set({"value_sources": ms._BoundedCache(4)})
+        try:
+            assert set(ms.value_sources_for(db)) == {self.ANNUAL}
+            fin_token = ms._fin_rows.set("with_ttm")
+            try:
+                assert set(ms.value_sources_for(db)) == {self.ANNUAL, self.TTM}
+            finally:
+                ms._fin_rows.reset(fin_token)
+        finally:
+            ms._shared_cache.reset(token)
+
+    def test_a_ttm_row_keeps_its_earnings_yield_through_the_swap(self, db):
+        """差し替えの後も TTM 行の `per` が残る（空欄になると断面から落ちる）。"""
+        self._seed(db)
+        vals = dict.fromkeys(ms.FIN_LOAD_FIELDS)
+        vals.update(edinet_code="E00001", period_end=date(2025, 9, 30), per=14.0)
+        with ms.use_fin_rows("with_ttm"):
+            ey = ms.load_earnings_yields(db)
+        out, n_swap, _n_new = ms.swap_per_for_earnings_yield({"E00001": [ms._FinRow(**vals)]}, ey)
+        assert out["E00001"][0].per == 0.07 and n_swap == 1
+
+
 class TestBakeoffFinancials:
     """検証スクリプトの財務ロード（`candidate_bakeoff._load_financials`・#424 子3）。
 
