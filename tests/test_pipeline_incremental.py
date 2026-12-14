@@ -29,6 +29,9 @@ def _no_jquants_in_unadjusted_scan(monkeypatch):
     このファイルの全テストで差し替える（測るテストは `patch.multiple` で上書きする）。"""
     monkeypatch.setattr(pinc, "scan_unadjusted_corporate_actions",
                         AsyncMock(return_value=dict(_EMPTY_UNADJ)))
+    # 札証・福証の段差の検知（#1441）は DB を読む。このファイルのセッションは偽物なので同じく差し替える。
+    monkeypatch.setattr(pinc, "scan_local_exchange_steps",
+                        MagicMock(return_value={"hits": [], "n_checked": 37, "n_accepted": 0}))
 
 
 def _run_main_with_mocks(*, cancelled=False):
@@ -318,6 +321,16 @@ class TestUnadjustedSplitLine:
         lines = self._run(unadj)
         unadj.assert_awaited_once()
         assert any("未調整の分割・併合: 0社（公式 AdjC と 1% 超ずれ 2社・突合 3日" in l for l in lines)
+
+    def test_local_exchange_line_is_logged_every_night(self):
+        lines = self._run(AsyncMock(return_value=dict(_EMPTY_UNADJ)))
+        assert any("札証・福証の分割・併合の疑い: 0社（日次のある 37社" in l for l in lines)
+
+    def test_local_exchange_failure_does_not_stop_the_pipeline(self, monkeypatch):
+        monkeypatch.setattr(pinc, "scan_local_exchange_steps", MagicMock(side_effect=RuntimeError("0 社")))
+        lines = self._run(AsyncMock(return_value=dict(_EMPTY_UNADJ)))
+        assert any("札証・福証の分割・併合の検知に失敗（継続します）: RuntimeError" in l for l in lines)
+        assert any("差分収集パイプライン完了" in l for l in lines)
 
     def test_failure_does_not_stop_the_pipeline(self):
         lines = self._run(AsyncMock(side_effect=RuntimeError("JQUANTS_API_KEY が未設定")))

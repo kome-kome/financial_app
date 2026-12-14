@@ -16,6 +16,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import collector_prices                   # noqa: E402
+from database import StockPriceDaily        # noqa: E402
 from collector_prices import (            # noqa: E402
     OFFICIAL_SPLIT_STAMP_KEY,
     _pick_probe_dates,
@@ -27,7 +28,10 @@ from collector_prices import (            # noqa: E402
     collect_stock_price_history_jquants,
     compare_official_vs_weekly,
     detect_price_scale_breaks,
+    lasting_price_steps,
+    local_exchange_step_log_line,
     repair_price_scale_breaks,
+    scan_local_exchange_steps,
     scan_unadjusted_corporate_actions,
     unadjusted_split_log_line,
 )
@@ -814,3 +818,86 @@ class TestScanUnadjustedCorporateActions:
         with pytest.raises(RuntimeError, match="JQUANTS_API_KEY"):
             asyncio.run(scan_unadjusted_corporate_actions(object()))
         slept.assert_not_called()
+
+
+class TestLastingPriceSteps:
+    """戻らない段差の選び方（#1441・純関数）。"""
+
+    @staticmethod
+    def _steps(*closes):
+        rows = [(f"2026-09-{i + 1:02d}", float(c)) for i, c in enumerate(closes)]
+        return [(s["to_date"], round(s["ratio"], 3)) for s in lasting_price_steps(rows)]
+
+    def test_split_and_consolidation_are_found(self):
+        assert self._steps(5490, 5490, 1345, 1300, 1310) == [("2026-09-03", 0.245)]      # 9027 の実値（1:4）
+        assert self._steps(100, 1000, 1010) == [("2026-09-02", 10.0)]
+        assert self._steps(700, 100, 101) == [("2026-09-02", 0.143)]                     # 1:7 は分割比の表に無い
+
+    def test_step_on_the_latest_day_is_reported_at_once(self):
+        assert self._steps(1000, 1005, 500) == [("2026-09-03", 0.498)]
+
+    @pytest.mark.parametrize("closes", [
+        (1000, 100, 1010, 1000),                # 1 日だけ跳んで戻る
+        (1000, 100, 101, 100, 990, 1000),       # 3 本続いて戻る。戻る側も段差に数えない
+        (1000, 910, 1000, 905),                 # 1.1 倍
+        (1000, 730, 720, 700),                  # 大きな値下がりでもしきい値の手前
+    ])
+    def test_round_trips_and_small_moves_are_ignored(self, closes):
+        assert self._steps(*closes) == []
+
+    def test_return_after_the_limit_is_two_steps(self):
+        """4 本以上続いてから戻ったものは、別々の段差として両方出す（どちらかが誤りだと人が見る）。"""
+        assert [d for d, _ in self._steps(1000, 100, 100, 100, 100, 1000)] == ["2026-09-02", "2026-09-06"]
+
+
+class TestScanLocalExchangeSteps:
+    """札証・福証だけに上場する社の段差（#1441）。J-Quants が行を返さないので、公式との突合には出ない。"""
+
+    @staticmethod
+    def _add(db, make_company, ec, closes, suffix=".S"):
+        db.add(make_company(edinet_code=ec, sec_code=ec[-4:], yahoo_suffix=suffix))
+        db.flush()
+        for i, c in enumerate(closes):
+            db.add(StockPriceDaily(edinet_code=ec, trade_date=f"2026-09-{25 + i:02d}", close=float(c)))
+        db.flush()
+
+    def test_only_local_exchange_companies_are_checked(self, db, make_company):
+        self._add(db, make_company, "E00001", (5490, 1345, 1300))
+        self._add(db, make_company, "E00002", (5490, 1345, 1300), suffix=None)    # 東証は公式との突合が見る
+        self._add(db, make_company, "E00003", (1000, 1010, 1005), suffix=".F")
+        res = scan_local_exchange_steps(db, accepted={}, registered={})
+        assert [(h["edinet_code"], h["sec_code"], h["from_close"], h["to_close"]) for h in res["hits"]] == [
+            ("E00001", "0001", 5490.0, 1345.0)]
+        assert (res["n_checked"], res["n_accepted"]) == (2, 0)
+        line = local_exchange_step_log_line(res)
+        assert line.startswith("札証・福証の分割・併合の疑い: 1社（日次のある 2社・受け入れ済み 0件を除く）")
+        assert "0001 2026-09-26 5490→1345円（1:4 の分割に近い）" in line and "REGISTERED_SPLITS" in line
+
+    def test_registered_split_keeps_warning_until_the_price_is_repaired(self, db, make_company):
+        """登録しただけで株価を直し忘れると誰も気づかない。直れば段差そのものが消える。"""
+        self._add(db, make_company, "E00001", (5490, 1345, 1300))
+        registered = {"E00001": (("2026-09-26", 0.25, "検体"),)}
+        res = scan_local_exchange_steps(db, accepted={}, registered=registered)
+        assert [h["registered"] for h in res["hits"]] == [True]
+        assert "登録済み" in local_exchange_step_log_line(res) and "repair_registered_splits" in local_exchange_step_log_line(res)
+
+    def test_accepted_step_is_counted_but_not_listed(self, db, make_company):
+        """受け入れるのは会社と日付の組。同じ社の次の段差は鳴る。"""
+        self._add(db, make_company, "E00001", (1000, 600, 610, 605, 600, 200))
+        res = scan_local_exchange_steps(db, accepted={("E00001", "2026-09-26"): "業績予想の修正"}, registered={})
+        assert [h["to_date"] for h in res["hits"]] == ["2026-09-30"] and res["n_accepted"] == 1
+
+    def test_quiet_night(self, db, make_company):
+        self._add(db, make_company, "E00001", (1000, 1010, 1005))
+        assert local_exchange_step_log_line(scan_local_exchange_steps(db)) == (
+            "札証・福証の分割・併合の疑い: 0社（日次のある 1社・受け入れ済み 0件を除く）")
+
+    def test_no_company_to_check_is_a_failure(self, db):
+        """対象が 0 社なら、`yahoo_suffix` か日次の読み込みが壊れている。「疑いなし」と読ませない。"""
+        with pytest.raises(RuntimeError, match="0 社"):
+            scan_local_exchange_steps(db)
+
+    def test_every_accepted_step_has_a_reason(self):
+        from collector_utils import LOCAL_STEP_ACCEPTED
+        for (ec, d), reason in LOCAL_STEP_ACCEPTED.items():
+            assert ec.startswith("E") and date.fromisoformat(d) and reason.strip()

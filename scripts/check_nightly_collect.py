@@ -97,6 +97,9 @@ RE_SCALE_STEPS_FAIL = re.compile(r"株価スケール段差の走査に失敗")
 # 括弧の中の内訳は読まない（足しても読み落とさない）
 RE_UNADJ_SPLITS = re.compile(r"未調整の分割・併合: (\d+)社")
 RE_UNADJ_SPLITS_FAIL = re.compile(r"未調整の分割・併合の検知に失敗")
+# 札証・福証だけに上場する社の、戻らない段差（#1441・源は `collector_prices.local_exchange_step_log_line`）
+RE_LOCAL_STEPS = re.compile(r"札証・福証の分割・併合の疑い: (\d+)社")
+RE_LOCAL_STEPS_FAIL = re.compile(r"札証・福証の分割・併合の検知に失敗")
 # 夜間バッチの開始・終了行（源は `batch_common.run_batch` の `{spec.name}開始` / `{spec.name}終了`）。
 # 同じ日のログに2回ぶん追記されることがある（手動の追いつき実行）ので、**最後の開始の後に
 # 終了がある**ときだけ完了とみなす。
@@ -133,6 +136,7 @@ WARNING_KINDS: dict[str, WarningKind] = {
     "scale_rejected":     WarningKind("Yahoo のスケール段差で不採用", ("scale_rejected_new",)),
     "scale_steps":        WarningKind("株価表のスケール段差", ("scale_steps_failed",)),
     "unadjusted_splits":  WarningKind("株価の履歴で未調整の分割・併合", ("unadjusted_splits_failed",)),
+    "local_exchange_steps": WarningKind("札証・福証だけに上場する社の分割・併合の疑い", ("local_steps_failed",)),
     "ridge_high_edge":    WarningKind("業種別回帰の ridge α が上端", ("ridge_high_edge",)),
 }
 
@@ -162,6 +166,7 @@ def parse_nightly_log(text: str) -> dict:
         "scale_steps": None, "scale_steps_daily": None, "scale_steps_weekly": None,
         "scale_steps_failed": None, "ridge_high_edge": None,
         "unadjusted_splits": None, "unadjusted_splits_failed": None,
+        "local_steps": None, "local_steps_failed": None,
         "completed": False,
     }
     t_start = t_end = None
@@ -231,6 +236,11 @@ def parse_nightly_log(text: str) -> dict:
             r["unadjusted_splits_failed"] = False
         elif RE_UNADJ_SPLITS_FAIL.search(line):
             r["unadjusted_splits_failed"] = True
+        if (m := RE_LOCAL_STEPS.search(line)):
+            r["local_steps"] = int(m.group(1))
+            r["local_steps_failed"] = False
+        elif RE_LOCAL_STEPS_FAIL.search(line):
+            r["local_steps_failed"] = True
         if (m := RE_RIDGE_HIGH_HIT.search(line)):
             r["ridge_high_edge"] = int(m.group(1))
         elif RE_RIDGE_HIGH_NONE.search(line):
@@ -312,6 +322,16 @@ def warning_items(row: dict) -> list:
     if row.get("unadjusted_splits_failed"):
         w.append(("unadjusted_splits",
                   "未調整の分割・併合の検知が例外で落ちた（収集自体は継続している・J-Quants のキーや応答を確かめる）"))
+    if row.get("local_steps"):
+        w.append(("local_exchange_steps",
+                  f"札証・福証だけに上場する {row['local_steps']}社の株価が 1.4 倍以上跳んだまま戻っていない"
+                  "（社名と日付は夜間ログの行）＝分割・併合の疑い。会社の発表で確かめ、分割なら"
+                  " `corporate_actions.REGISTERED_SPLITS` へ登録して `python -m scripts.repair_registered_splits`、"
+                  "分割でなければ `collector_utils.LOCAL_STEP_ACCEPTED` へ理由付きで登録する"
+                  "（docs/GOTCHAS.md・#1441）"))
+    if row.get("local_steps_failed"):
+        w.append(("local_exchange_steps",
+                  "札証・福証の分割・併合の検知が例外で落ちた（収集自体は継続している）"))
     if row.get("ridge_high_edge"):
         w.append(("ridge_high_edge",
                   f"業種別回帰の ridge α が上端（1000）{row['ridge_high_edge']}業種"
@@ -384,6 +404,8 @@ ROWS = [
                                        else _fmt(r["scale_steps"])),
     ("未調整の分割・併合 社", lambda r: "失敗" if r.get("unadjusted_splits_failed")
                                        else _fmt(r["unadjusted_splits"])),
+    ("札証・福証の段差 社",  lambda r: "失敗" if r.get("local_steps_failed")
+                                       else _fmt(r["local_steps"])),
     ("鮮度 p50",             lambda r: _fmt(r["fresh_p50"])),
     ("鮮度 p05",             lambda r: _fmt(r["fresh_p05"])),
     ("鮮度 level",           lambda r: _fmt(r["fresh_level"])),

@@ -612,6 +612,13 @@ Phase 4 の末尾では、書き手によらず株価表そのもの（日次＝
 **直さない**（直すのは人が `collector.py --repair-price-breaks --persist` で行う・GOTCHAS「株価のスケール（1）」）。
 失敗（J-Quants のキーが無い・応答の異常）は握って「検知に失敗」と出し、収集は続ける。
 
+札証・福証だけに上場する社（`companies.yahoo_suffix` のある社）は J-Quants が行を返さず、上の突合に出ない。そこで
+日次の終値だけを読み、前の取引日から 1.4 倍以上（か 1/1.4 以下）跳んで 3 本以内に戻らない段差を数える
+（`scan_local_exchange_steps`・#1441・通信なし）。しきい値は `collector_utils.LOCAL_STEP_*`、書式は
+`local_exchange_step_log_line`、警告の種類は `local_exchange_steps`。`LOCAL_STEP_ACCEPTED`（会社と日付の組・理由必須）は
+除いて数だけ出す。登録済みの分割（`REGISTERED_SPLITS`）は**株価が直るまで出し続ける**。対象が 0 社なら「疑いなし」で
+なく失敗にする。これも直さない（直し方は GOTCHAS「札証・福証だけに上場する社の分割は、公式を待っても来ない」）。
+
 ---
 
 ## 4-3. 認証フロー
