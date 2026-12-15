@@ -809,10 +809,11 @@ class _BoundedCache:
 # （M-3・plugins/macro_dlm.py）と cv_by_selected_features（M-1・plugins/macro_risk_return.py）
 # は `shared_cache_get_or_compute` 経由で他モジュールから使う汎用名前空間（Issue #304）。
 # fin_fill は M-2 / M-6 の空欄を 0 で埋めた財務の写し（`apply_fin_fill`・#983）。
+# value_sources は M-2 / M-6 の割安の指標を各月末の株価で計算する材料（`value_sources_for`・#1420）。
 _CACHE_NAMESPACES = (
     "load_data", "preload_macro", "build_snapshots",
     "load_prices", "load_macro_levels",
-    "cv_by_selected_features", "fin_fill",
+    "cv_by_selected_features", "fin_fill", "value_sources",
 )
 
 
@@ -1162,11 +1163,14 @@ def swap_per_for_earnings_yield(fin_by_co: dict, ey: dict) -> tuple[dict, int, i
     return out, n_swap, n_new
 
 
-# ── 株価を使う指標を各月末の株価で作り直す（#1420・計測専用）──────────────────────
+# ── 株価を使う指標を各月末の株価で計算する（#1420・ADR-0089）──────────────────────
 # 過去の行の per（中身は E/P）・pbr・div_yield・nc_ratio は決算期末の株価で計算した値で、学習に使う月末から見ると
-# 約 1.5〜15 か月古い。今日の予想だけは最新の株価で計算した値を使うので、学習と予測で作り方がそろっていない。
-# **本番の M-2 / M-6 はまだ通らない**（呼ぶのは `scripts.momentum_gate --value-asof` だけ）。採否の規則は
-# docs/prereg/value-asof.md。
+# 約 1.5〜15 か月古い。今日の断面だけは最新の株価で計算した値なので、そのまま使うと学習と予測で作り方がそろわない。
+# M-2 / M-6（と、同じパネルを読む S2・M-7・M-4 の M-2 / M-6 のレグ）の本番は、学習の行も今日の断面も、その行の
+# 月末の終値で計算した値を使う（2026-12-15 の計測で害なし・docs/prereg/value-asof.md）。**M-1 には掛けない**。
+# False に戻すと保存済みの値（決算期末の株価）へ戻る。`FIN_FILL` と同じく `scripts/momentum_gate` の
+# `Cond.value_asof` の既定はこの値から取る。`financial_metrics` VIEW は変えない（`PREPROCESS_VERSION` は上げない）。
+VALUE_ASOF = True
 VALUE_ASOF_FEATURES = ("per", "pbr", "div_yield", "nc_ratio")
 # 作り直しの材料（株価を含まない列と、VIEW の分割補正の係数）。`stock_price` は読まない——後の株価が残った行が
 # あるので（#1420・docs/GOTCHAS.md）、保存済みの株価との比では直さない。
@@ -1185,6 +1189,31 @@ def load_value_sources(db) -> dict[tuple[str, str], ValueSource]:
     cols = [getattr(FM, f) for f in VALUE_SOURCE_FIELDS]
     rows = db.query(FM.edinet_code, FM.period_end, *cols).all()
     return {(r[0], to_date_str(r[1])): ValueSource(*r[2:]) for r in rows if r[1]}
+
+
+def value_sources_for(db) -> dict[tuple[str, str], ValueSource] | None:
+    """M-2 / M-6 の execute が `build_snapshots(value_sources=...)` へ渡す材料（#1420）。`VALUE_ASOF` が False なら None。
+
+    **1 行も読めなければ止める**——空の表を渡すと全行が決算期末の株価の値のまま残り、切り替えたつもりで元の
+    計算が続く。`per` の列は E/P で計算するので、`FIN_EARNINGS_YIELD` だけを外した構成も止める（PER と E/P が混ざる）。
+    `shared_snapshot_cache()` の内側では db ごとに 1 回だけ読む。毎回読むと、id で鍵を作る `build_snapshots` の
+    キャッシュが M-2 と M-6・探索の候補ごとに外れる（`apply_fin_fill` と同じ）。
+    """
+    if not VALUE_ASOF:
+        return None
+    if not FIN_EARNINGS_YIELD:
+        raise ValueError("VALUE_ASOF は per の列を益利回り E/P で計算する。FIN_EARNINGS_YIELD を外すときは VALUE_ASOF も"
+                         "外してください（PER と E/P が 1 つの列に混ざります・#1420）")
+
+    def _compute():
+        progress.emit("割安の指標の材料をロード")
+        sources = load_value_sources(db)
+        if not sources:
+            raise ValueError("割安の指標の材料を 1 行も読めませんでした（financial_metrics）。決算期末の株価の値の"
+                             "まま学習が続いてしまうので止めます（#1420）")
+        return sources
+
+    return shared_cache_get_or_compute("value_sources", id(db), _compute)
 
 
 def value_features_at(src: ValueSource, close: float) -> dict[str, float]:
@@ -1207,48 +1236,6 @@ def value_features_at(src: ValueSource, close: float) -> dict[str, float]:
         "nc_ratio": compute_nc_ratio(src.net_cash, view_basis(src, "market_cap", raw.get("market_cap"))),
     }
     return {k: v for k, v in out.items() if v is not None}
-
-
-def reprice_value_features(samples_by_ym: dict, ids_by_ym: dict, feat_names: list[str], fin_by_co: dict,
-                           prices_by_co: dict, sources: dict) -> tuple[dict, dict[str, dict[str, int]]]:
-    """学習パネルの割安の指標を、その行の月末の終値で作り直した**新しい**パネルを返す（#1420）。
-
-    戻り値は (samples_by_ym, {列: {"repriced": 作り直した行数, "kept": 元の値のままの行数}})。
-
-    - 月末の足と決算の行の選び方は `build_snapshots` と同じ（`month_end_closes`・`_find_applicable_fin` に月末の足の
-      日付を渡す）＝その月末に公表済みとみなせる決算だけを使い、先を読まない。
-    - **行も並びも目的変数も変えない。** 作り直せない値（無配の配当利回り・材料の欠けた行）は元のまま残す。元が
-      空欄（NaN）の値も埋めない——どちらも母集団か空欄の形が動き、測りたい差に混ざる。
-    - 入力は書き換えない（比べる側が同じパネルを読む）。交差項は作り直さないので、交差項を持つ M-1 には使わない。
-    """
-    from sector_gap_asof import month_end_closes
-
-    idx = {f: feat_names.index(f) for f in VALUE_ASOF_FEATURES if f in feat_names}
-    stats = {f: {"repriced": 0, "kept": 0} for f in idx}
-    closes: dict[str, dict] = {}
-    out: dict = {}
-    for ym, pairs in samples_by_ym.items():
-        new_pairs = []
-        for ec, (row, tgt) in zip(ids_by_ym[ym], pairs, strict=True):
-            if ec not in closes:
-                closes[ec] = month_end_closes(prices_by_co[ec])
-            vals: dict[str, float] = {}
-            hit = closes[ec].get(ym)
-            if hit is not None:
-                rec = _find_applicable_fin(fin_by_co.get(ec, []), hit[0])
-                src = sources.get((ec, to_date_str(rec.period_end))) if rec is not None else None
-                if src is not None:
-                    vals = value_features_at(src, hit[1])
-            new_row = list(row)
-            for f, i in idx.items():
-                if f in vals and row[i] == row[i]:
-                    new_row[i] = float(vals[f])
-                    stats[f]["repriced"] += 1
-                else:
-                    stats[f]["kept"] += 1
-            new_pairs.append((new_row, tgt))
-        out[ym] = new_pairs
-    return out, stats
 
 
 def fill_fin_blanks(fin_by_co: dict, sources: dict) -> tuple[dict, dict[str, int]]:
@@ -1535,6 +1522,7 @@ def build_snapshots(
     fin_nan_ok: bool = False,
     return_no_future: bool = False,
     return_no_future_rows: bool = False,
+    value_sources: dict | None = None,
 ) -> tuple:
     """M-1/M-2 共有スナップショット構築。
 
@@ -1577,6 +1565,12 @@ def build_snapshots(
       `(edinet_code, feat_row, industry, size_val)`（答えのある行と同じ特徴量の並び）。消えた行にも OOF の
       予想を出して採点し直すため（`scripts/measure_delisting_redesign.py`）。本番のプラグインは渡さない。
 
+    value_sources=None（既定・M-1）: 財務特徴量は `fin_by_co` の値をそのまま使う。
+    value_sources（M-2 / M-6 の本番・`value_sources_for`・#1420）: 割安の 4 列（`VALUE_ASOF_FEATURES`）を、その行の
+      月末の終値で計算した値に置き換える。学習の行も今日の断面も同じ計算を通る。**行は増減しない**——元が空欄の行の
+      扱い（捨てる・NaN）は変わらず、計算できない値（無配の配当利回り・材料の無い行）は元の値のまま残る。
+      交差項を持つ M-1 には渡さない（交差項まで値が変わり、M-1 では測っていない）。
+
     行の並び: 各月の行（samples_by_ym / sample_meta_by_ym / stock_ids_by_ym）は edinet_code の
       昇順で、`prices_by_co` の挿入順に依らない（Issue #954）。M-2 は行の並びで木が変わるので、
       読み出し順のままだと同じパネルでも run ごとに結果が動いた。
@@ -1595,15 +1589,17 @@ def build_snapshots(
             fin_features, macro_names, use_momentum, mom_window, min_coverage,
             build_interactions, macro_nan_ok, return_stock_ids, price_features,
             fin_nan_ok=fin_nan_ok, return_no_future=return_no_future,
-            return_no_future_rows=return_no_future_rows,
+            return_no_future_rows=return_no_future_rows, value_sources=value_sources,
         )
     # fin_nan_ok もキーに入れる。入れないと、空欄を通した条件と通さない条件が同じ結果を共有する（#938）。
     # return_no_future / return_no_future_rows も戻り値の形を変えるのでキーに入れる（#1154・#1197）
+    # value_sources も同じ（None と材料ありが同じ結果を共有しない・#1420）
     key = (
         id(prices_by_co), id(fin_by_co), id(companies), id(macro_cache),
         tuple(fin_features), tuple(macro_names), use_momentum, mom_window,
         min_coverage, build_interactions, macro_nan_ok, return_stock_ids,
         tuple(price_features), fin_nan_ok, return_no_future, return_no_future_rows,
+        id(value_sources),
     )
     return _cached_or_computed(
         cache["build_snapshots"], key,
@@ -1612,7 +1608,7 @@ def build_snapshots(
             fin_features, macro_names, use_momentum, mom_window, min_coverage,
             build_interactions, macro_nan_ok, return_stock_ids, price_features,
             fin_nan_ok=fin_nan_ok, return_no_future=return_no_future,
-            return_no_future_rows=return_no_future_rows,
+            return_no_future_rows=return_no_future_rows, value_sources=value_sources,
         ),
         "スナップショット",
     )
@@ -1635,6 +1631,7 @@ def _build_snapshots_impl(
     fin_nan_ok: bool = False,
     return_no_future: bool = False,
     return_no_future_rows: bool = False,
+    value_sources: dict | None = None,
 ) -> tuple:
     """build_snapshots の実体（キャッシュなし・毎回フル計算）。"""
     use_macro = bool(macro_names)
@@ -1672,6 +1669,9 @@ def _build_snapshots_impl(
     current_snaps: dict[str, tuple] = {}
     min_rows = HORIZON_WEEKS + 4
     macro_memo: dict[str, dict] = {}
+    # 各月末の株価で計算する列の位置（#1420）。fin_row は fin_features と同じ並び
+    value_cols = ({f: i for i, f in enumerate(fin_features) if f in VALUE_ASOF_FEATURES}
+                  if value_sources is not None else {})
 
     n_companies = len(prices_by_co)
     # 社は edinet_code 順に回す（Issue #954）。各月の行はこのループの順に積まれ、辞書の
@@ -1723,6 +1723,14 @@ def _build_snapshots_impl(
                 fin_row.append(float(v))
             if not ok:
                 continue
+            if value_cols and closes[snap_idx] and closes[snap_idx] > 0:
+                src = value_sources.get((edinet_code, to_date_str(fin_rec.period_end)))
+                if src is not None:
+                    vals = value_features_at(src, float(closes[snap_idx]))
+                    for fn, i in value_cols.items():
+                        # 元が空欄（NaN）の値は埋めない＝空欄の扱いは fin_nan_ok だけが決める
+                        if fn in vals and fin_row[i] == fin_row[i]:
+                            fin_row[i] = float(vals[fn])
 
             macro_row: list[float] = []
             macro_dict: dict[str, float] = {}

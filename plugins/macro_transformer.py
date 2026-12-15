@@ -51,6 +51,7 @@ from .macro_snapshots import (
     to_date_str,
     tradable_results,
     tradable_snapshot_asof,
+    value_sources_for,
 )
 from .macro_risk_return import MacroRiskReturnPlugin as _M1
 from .utils import walk_forward_cv_monthly
@@ -289,6 +290,7 @@ class MacroTransformerPlugin(AnalysisPlugin):
         if not prices_by_co:
             raise ValueError("株価週次履歴がありません。先に収集を実行してください。")
         fin_by_co, fin_filled = apply_fin_fill(db, fin_by_co)
+        value_sources = value_sources_for(db)   # 割安の 4 列の計算も M-6 と同じ（#1420）
         macro_names = panel["macro_names"]
         macro_cache = preload_macro(db, prices_by_co, macro_names) if macro_names else {}
         samples_by_ym, sample_meta_by_ym, current_snaps, all_feat_names, stock_ids_by_ym = build_snapshots(
@@ -299,6 +301,7 @@ class MacroTransformerPlugin(AnalysisPlugin):
             macro_nan_ok=True,
             price_features=panel["price_features"],
             return_stock_ids=True,
+            value_sources=value_sources,
         )
         if list(all_feat_names[:n_fin]) != fin_features:
             raise RuntimeError(f"パネルの先頭の列が財務列と違う: {all_feat_names[:n_fin]} != {fin_features}")

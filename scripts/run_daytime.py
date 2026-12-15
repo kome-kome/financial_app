@@ -433,22 +433,8 @@ JOBS: dict[str, Job] = {
         measured_min=80.4,
         parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
     ),
-    # 割安の指標を各月末の株価で作り直すか（#1420）。採否の規則は事前登録（docs/prereg/value-asof.md）に凍結した。
-    # **積むのは、過去の通期の行の書き戻しが夜間に入り、対象の行が残っていないと確かめてから**（同 §5）。
-    "gate:value-asof": Job(
-        name="gate_value_asof",
-        argv=("{python}", "-m", "scripts.momentum_gate", "--value-asof",
-              "--stride", "1", "--allow-full-pull", "--refresh-cache",
-              "--prereg", "docs/prereg/value-asof.md",
-              "--prereg-sha", "9f8c0ee919398738c783d86932e33b60ad2ca8944062cf21ddd232ba6ff127d1"),
-        why="M-2 / M-6 の学習パネルの割安の 4 列（E/P・PBR・配当利回り・ネットキャッシュ比率）を、決算期末の株価で計算した"
-            "今の値（fixed）から各月末の株価で作り直した値（asof）へ替えると悪くなるかを測る（#1420）。行は2条件で同一。"
-            "判定は事前登録の規則（EWC・どちらかのモデルではっきり悪化しなければ採用）。凍結値が合わなければ exit 2。",
-        # 2026-12-15 の実測（朝に -Now -Force で消化・並走なし・exit=0）。見積り 47.0（`gate:earnings-yield` の実測を
-        # 借りた値）から差し替えた。結果は `adopt`（ADR-0089）。
-        measured_min=52.3,
-        parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
-    ),
+    # 割安の指標を各月末の株価で作り直すかを測った `gate:value-asof`（#1420・2026-12-15・52.3 分）は、採用になって本番を
+    # 切り替えた（ADR-0089）ので退役した。分母の `fixed` はもう本番ではない。
     # M-6 のマクロ 53 列を、学習の答えから月平均を引くだけで置き換えられるか（#1421）。判定の規則は事前登録
     # （docs/prereg/macro-demean.md）に凍結した。**積むのは、過去の行の書き戻し（#1429）と割安の指標の採否（#1420）が
     # 決まり、採用なら本番の切り替えも済んでから**（同 §5）。

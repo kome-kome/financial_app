@@ -102,6 +102,17 @@ def fin_earnings_yield_off(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def value_asof_off(monkeypatch):
+    """M-2 / M-6 の本番の割安の指標の計算（#1420・`VALUE_ASOF`）はテストでは既定 OFF。
+
+    理由は `fin_earnings_yield_off` と同じ: DB を MagicMock で差し替えるテストは材料（`financial_metrics`）を返せず、
+    本番の `value_sources_for` は空の表で止まる。経路そのものは tests/test_value_asof.py が**明示的に ON にして**検証する。
+    """
+    import plugins.macro_snapshots as ms
+    monkeypatch.setattr(ms, "VALUE_ASOF", False)
+
+
+@pytest.fixture(autouse=True)
 def batch_activity_sandbox(tmp_path, monkeypatch):
     """実行中マーカー（`batch_activity`）の置き場所を tmp へ向ける。
 

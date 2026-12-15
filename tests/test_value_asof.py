@@ -1,26 +1,31 @@
-"""割安の指標を各月末の株価で作り直すモード（`--value-asof`・#1420）。
+"""割安の指標を各月末の株価で計算する（#1420・ADR-0089）: 本番の M-2 / M-6 と、採否を測った `--value-asof` モード。
 
-過去の行の E/P・PBR・配当利回り・ネットキャッシュ比率は決算期末の株価で計算した値で、今日の予想だけが最新の株価を
-使う。学習パネルの 4 列を各月末の終値で作り直したら悪くなるかを、事前登録（`docs/prereg/value-asof.md`）の規則で測る。
-危ないのは**もっともらしい別の値で測る**形:
+保存済みの E/P・PBR・配当利回り・ネットキャッシュ比率は、過去の行では決算期末の株価、今日の断面だけ最新の株価で計算した
+値。M-2 / M-6 は `build_snapshots(value_sources=)` で、学習の行も今日の断面もその行の月末の終値から計算し直す。
+危ないのは、**例外が出ずにもっともらしい別の値になる**形:
   - 分割の補正を 2 回掛ける・掛け忘れる（株価の水準は合って見える）
   - まだ公表されていない決算や、その月より後の終値を使う（成績が良く見える）
-  - 行・並び・目的変数まで動き、株価の日付以外の差が混ざる
-  - 作り直しが届かず、両条件が同じパネルになる（「差なし」だけが残る）
+  - 行・並び・目的変数まで動く
+  - 材料が execute から渡らない・空のまま渡る（切り替えたつもりで、決算期末の株価のまま学習が続く）
+  - M-1 にまで掛かる（本番の M-1 は元の値・交差項ごと別物になる）
 """
 import argparse
 import inspect
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
 
+import plugins.macro_snapshots as ms
 from database import FinancialMetric
+from plugins import get_plugin
 from plugins.macro_snapshots import (
     M2_M6_DEFAULT_FIN_FEATURES, VALUE_ASOF_FEATURES, ValueSource, build_snapshots, load_value_sources,
-    reprice_value_features, value_features_at,
+    value_features_at,
 )
+from plugins.utils import coerce_params
 from scripts import momentum_gate as G
 from scripts import prereg
 
@@ -74,129 +79,237 @@ class TestValueFeaturesAt:
         assert set(VALUE_ASOF_FEATURES) <= set(M2_M6_DEFAULT_FIN_FEATURES)
 
 
-# ── パネル ───────────────────────────────────────────────────────────────
-def _px(trade_date, close):
-    return SimpleNamespace(trade_date=trade_date, close_last=close)
-
-
-def _fin(period_end):
-    return SimpleNamespace(period_end=period_end)
-
-
+# ── パネル（build_snapshots）────────────────────────────────────────────────
 FEATS = ["roe", "per", "pbr", "div_yield", "nc_ratio"]
-FY23, FY24 = date(2023, 3, 31), date(2024, 3, 31)
-# 2024-04 の月末（4/26）は FY24 の期末 + 45 日（5/15）より前＝まだ FY23 しか使えない。5 月末からは FY24。
-PRICES = {"E1": [_px("2024-04-19", 900.0), _px("2024-04-26", 1000.0), _px("2024-05-24", 1500.0),
-                 _px("2024-05-31", 2000.0), _px("2024-06-07", 9999.0)],
-          "E2": [_px("2024-04-26", 50.0), _px("2024-05-31", 100.0), _px("2024-06-07", 1.0)]}
-FINS = {"E1": [_fin(FY23), _fin(FY24)], "E2": [_fin(FY23)]}
-PLAIN = ValueSource(pl_eps=100.0, bs_bps=500.0, issued_shares=1000.0, bs_total_equity=5e5, dps=10.0,
-                    net_cash=1e5, split_factor=1.0, split_shares_lag=1.0, split_dps_lag=1.0)
-SOURCES = {("E1", "2023-03-31"): PLAIN, ("E1", "2024-03-31"): PLAIN._replace(pl_eps=200.0),
-           ("E2", "2023-03-31"): PLAIN._replace(dps=None)}
-IDS = {"2024-04": ["E1", "E2"], "2024-05": ["E1", "E2"]}
+DAYS = [(date(2022, 1, 7) + timedelta(weeks=w)).isoformat() for w in range(90)]      # 2022-01-07 〜 2023-09-22
+CLOSE = {"E1": [100.0 + i for i in range(90)], "E2": [500.0 - i for i in range(90)]}
+# FY22 は期末 + 45 日（2022-05-15）から使える＝4 月末（4/29）はまだ FY21、5 月末（5/27）から FY22。
+FY21, FY22 = date(2021, 3, 31), date(2022, 3, 31)
+PLAIN = ValueSource(pl_eps=10.0, bs_bps=50.0, issued_shares=1000.0, bs_total_equity=5e4, dps=1.0,
+                    net_cash=1e4, split_factor=1.0, split_shares_lag=1.0, split_dps_lag=1.0)
+SOURCES = {("E1", "2021-03-31"): PLAIN, ("E1", "2022-03-31"): PLAIN._replace(pl_eps=20.0),
+           ("E2", "2021-03-31"): PLAIN._replace(dps=None), ("E2", "2022-03-31"): PLAIN._replace(dps=None)}
+STORED = {"roe": 0.08, "per": 0.05, "pbr": 1.1, "div_yield": 3.3, "nc_ratio": 0.5}   # 決算期末の株価で計算した値
 
 
-def _panel():
-    return {ym: [([0.08, 0.05, 1.0, 3.0, 0.5], 0.11), ([0.02, 0.04, 2.0, 0.0, 0.4], -0.07)] for ym in IDS}
+def _fin(period_end, **over):
+    return SimpleNamespace(**{"period_end": period_end, "industry": "x", "sec_code": "1", "company_name": "c",
+                              "bs_total_assets": 1.0, **STORED, **over})
 
 
-def _reprice(samples=None, sources=SOURCES, feats=FEATS):
-    return reprice_value_features(samples or _panel(), IDS, feats, FINS, PRICES, sources)
+def _prices():
+    return {ec: [SimpleNamespace(trade_date=d, close_last=c, volume_sum=1.0) for d, c in zip(DAYS, closes)]
+            for ec, closes in CLOSE.items()}
 
 
-class TestRepricePanel:
-    def test_uses_the_month_end_close_and_only_the_published_annual_row(self):
-        out, _ = _reprice()
-        # 4 月末: 終値 1,000 円 × 前の期（EPS 100）。FY24 はまだ公表されていない
-        assert out["2024-04"][0][0] == pytest.approx([0.08, 0.1, 2.0, 1.0, 0.1])
-        # 5 月末: 終値 2,000 円 × FY24（EPS 200）。6 月の 9,999 円は見ない
-        assert out["2024-05"][0][0] == pytest.approx([0.08, 0.1, 4.0, 0.5, 0.05])
+def _fins(**e1):
+    return {"E1": [_fin(FY21, **e1), _fin(FY22, **e1)], "E2": [_fin(FY21, div_yield=0.0), _fin(FY22, div_yield=0.0)]}
 
-    def test_rows_order_and_targets_do_not_move(self):
-        out, _ = _reprice()
-        assert list(out) == list(IDS)
-        assert [[t for _r, t in pairs] for pairs in out.values()] == [[0.11, -0.07]] * 2
-        assert all(r[0] == s[0] for ym in IDS for (r, _), (s, _) in zip(out[ym], _panel()[ym]))   # 他の特徴量
 
-    def test_input_panel_is_not_modified(self):
-        panel = _panel()
-        _reprice(panel)
-        assert panel == _panel()
+def _build(sources=SOURCES, fins=None, feats=FEATS, **kw):
+    return build_snapshots(_prices(), fins or _fins(), {}, {}, list(feats), [], False, 12, 0.0,
+                           build_interactions=False, return_stock_ids=True, value_sources=sources, **kw)
 
-    def test_values_that_cannot_be_rebuilt_stay_and_are_counted(self):
+
+def _row(out, ym, ec):
+    return out[0][ym][out[4][ym].index(ec)][0]
+
+
+def _month_end(ec, ym):
+    return [c for d, c in zip(DAYS, CLOSE[ec]) if d[:7] == ym][-1]
+
+
+class TestBuildSnapshots:
+    def test_training_rows_use_the_month_end_close_and_only_the_published_annual_row(self):
+        out = _build()
+        for ym, key in (("2022-04", "2021-03-31"), ("2022-05", "2022-03-31")):
+            want = value_features_at(SOURCES[("E1", key)], _month_end("E1", ym))
+            assert _row(out, ym, "E1") == pytest.approx([0.08] + [want[f] for f in FEATS[1:]])
+        assert _month_end("E1", "2022-05") == 120.0                       # 5/27 の足。6 月の終値は見ない
+
+    def test_todays_row_goes_through_the_same_calculation(self):
+        """学習と予測で作り方がそろっていることが、この切り替えの目的（ADR-0089）。"""
+        feats, meta = _build()[2]["E1"]
+        want = value_features_at(SOURCES[("E1", "2022-03-31")], CLOSE["E1"][-1])
+        assert meta["snap_date"] == DAYS[-1]
+        assert feats == pytest.approx([0.08] + [want[f] for f in FEATS[1:]])
+
+    def test_rows_order_targets_and_other_features_do_not_move(self):
+        new, old = _build(), _build(None)
+        assert new[4] == old[4] and new[1] == old[1] and new[3] == old[3]
+        assert list(new[0]) == list(old[0]) and list(new[2]) == list(old[2])
+        for ym, pairs in old[0].items():
+            assert [y for _r, y in new[0][ym]] == [y for _r, y in pairs]
+            assert [r[0] for r, _y in new[0][ym]] == [r[0] for r, _y in pairs]
+
+    def test_without_sources_the_stored_values_are_used(self):
+        """M-1・推薦の重み・`VALUE_ASOF` を False に戻した本番。"""
+        out = _build(None)
+        assert all(r == list(STORED.values()) for ym in out[0] for (r, _y), ec in zip(out[0][ym], out[4][ym])
+                   if ec == "E1")
+
+    def test_values_that_cannot_be_rebuilt_stay(self):
         """無配の社の配当利回りは 0（`FIN_FILL`）のまま。"""
-        out, stats = _reprice()
-        assert out["2024-04"][1][0][3] == 0.0
-        assert stats["div_yield"] == {"repriced": 2, "kept": 2}
-        assert stats["per"] == {"repriced": 4, "kept": 0}
+        row = _row(_build(), "2022-04", "E2")
+        assert row[FEATS.index("div_yield")] == 0.0
+        assert row[FEATS.index("pbr")] == pytest.approx(_month_end("E2", "2022-04") / 50.0)
 
     def test_company_without_sources_is_left_alone(self):
-        out, stats = _reprice(sources={k: v for k, v in SOURCES.items() if k[0] == "E1"})
-        assert out["2024-05"][1] == _panel()["2024-05"][1]
-        assert stats["pbr"] == {"repriced": 2, "kept": 2}
+        out = _build({k: v for k, v in SOURCES.items() if k[0] == "E1"})
+        assert _row(out, "2022-04", "E2") == [0.08, 0.05, 1.1, 0.0, 0.5]
+        assert _row(out, "2022-04", "E1") != list(STORED.values())
 
-    def test_blank_values_are_not_filled(self):
-        """空欄（NaN）を埋めると、値の作り方ではなく空欄の形が両条件で違ってしまう。"""
-        panel = _panel()
-        panel["2024-04"][0][0][2] = float("nan")
-        out, _ = _reprice(panel)
-        assert out["2024-04"][0][0][2] != out["2024-04"][0][0][2]
+    def test_blank_values_keep_dropping_the_row(self):
+        """空欄を計算した値で埋めると母集団が動く。空欄の扱いは `fin_nan_ok` だけが決める。"""
+        out = _build(fins=_fins(pbr=None))
+        assert {ec for ids in out[4].values() for ec in ids} == {"E2"}
+        row = _row(_build(fins=_fins(pbr=None), fin_nan_ok=True), "2022-04", "E1")
+        assert row[FEATS.index("pbr")] != row[FEATS.index("pbr")]
+        assert row[FEATS.index("per")] == pytest.approx(10.0 / _month_end("E1", "2022-04"))
 
-    def test_only_listed_features_are_touched(self):
-        out, stats = _reprice({ym: [([0.08], 0.1), ([0.02], 0.2)] for ym in IDS}, feats=["roe"])
-        assert stats == {} and out["2024-04"][0] == ([0.08], 0.1)
+    def test_financials_are_not_modified(self):
+        fins = _fins()
+        _build(fins=fins)
+        assert all(getattr(rec, f) == v for rec in fins["E1"] for f, v in STORED.items())
 
-    def test_period_end_price_reproduces_the_stored_values(self):
-        """#1420 の検証条件: 決算期末の株価で作り直すと、保存済みの値（収集の式 × 分割補正）と一致する。"""
-        from collector_prices import _compute_market_values
-        from corporate_actions import view_basis
+    def test_other_features_only(self):
+        assert _build(feats=["roe"])[0] == _build(None, feats=["roe"])[0]
 
-        close = 640.0
-        raw = _compute_market_values(close, SPLIT.pl_eps, SPLIT.bs_bps, SPLIT.issued_shares,
-                                     SPLIT.bs_total_equity, SPLIT.dps)
-        got = value_features_at(SPLIT, close)
-        assert got["pbr"] == view_basis(SPLIT, "pbr", raw["pbr"])
-        assert got["div_yield"] == view_basis(SPLIT, "div_yield", raw["div_yield"])
-        assert got["per"] == pytest.approx(1 / view_basis(SPLIT, "per", raw["per"]), abs=1e-9)
-        assert got["nc_ratio"] == pytest.approx(
-            SPLIT.net_cash / (view_basis(SPLIT, "market_cap", raw["market_cap"]) * 1e6))
+    def test_the_shared_cache_separates_the_two(self):
+        """鍵に入れ忘れると、元の値の断面が切り替え後の要求へ黙って返る（逆も同じ）。"""
+        prices, fins, comp, mc = _prices(), _fins(), {}, {}
 
-    def test_month_end_matches_the_panel_builder(self):
-        """`build_snapshots` が作った行の月・社をそのまま読める（月末の足と決算の行の選び方が同じ）。"""
-        from datetime import timedelta
+        def run(sources):
+            return build_snapshots(prices, fins, comp, mc, FEATS, [], False, 12, 0.0, build_interactions=False,
+                                   return_stock_ids=True, value_sources=sources)
+        with ms.shared_snapshot_cache():
+            old, new = run(None), run(SOURCES)
+            assert old[0] != new[0]
+            assert run(SOURCES) is new
 
-        start = date(2022, 1, 7)
-        days = [(start + timedelta(weeks=w)).isoformat() for w in range(90)]
-        prices = {"E1": [SimpleNamespace(trade_date=d, close_last=100.0 + i, volume_sum=1.0, turnover_sum=1.0)
-                         for i, d in enumerate(days)]}
-        fin = SimpleNamespace(period_end=date(2021, 3, 31), per=0.5, pbr=9.9, industry="x", sec_code="1",
-                              company_name="c", bs_total_assets=1.0)
-        s, _m, _c, feats, ids = build_snapshots(prices, {"E1": [fin]}, {}, {}, ["per", "pbr"], [], False, 12,
-                                                0.0, build_interactions=False, return_stock_ids=True)
-        out, stats = reprice_value_features(s, ids, feats, {"E1": [fin]}, prices,
-                                            {("E1", "2021-03-31"): PLAIN})
-        assert sum(map(len, s.values())) > 5 and stats["pbr"]["kept"] == 0
-        closes = {d[:7]: 100.0 + i for i, d in enumerate(days)}          # 同じ月は後の足が残る＝月末
-        for ym, pairs in out.items():
-            assert pairs[0][0][feats.index("pbr")] == pytest.approx(closes[ym] / 500.0, abs=0.006)
+
+def test_period_end_price_reproduces_the_stored_values():
+    """#1420 の検証条件: 決算期末の株価で計算すると、保存済みの値（収集の式 × 分割補正）と一致する。"""
+    from collector_prices import _compute_market_values
+    from corporate_actions import view_basis
+
+    close = 640.0
+    raw = _compute_market_values(close, SPLIT.pl_eps, SPLIT.bs_bps, SPLIT.issued_shares,
+                                 SPLIT.bs_total_equity, SPLIT.dps)
+    got = value_features_at(SPLIT, close)
+    assert got["pbr"] == view_basis(SPLIT, "pbr", raw["pbr"])
+    assert got["div_yield"] == view_basis(SPLIT, "div_yield", raw["div_yield"])
+    assert got["per"] == pytest.approx(1 / view_basis(SPLIT, "per", raw["per"]), abs=1e-9)
+    assert got["nc_ratio"] == pytest.approx(
+        SPLIT.net_cash / (view_basis(SPLIT, "market_cap", raw["market_cap"]) * 1e6))
+
+
+# ── 本番の配線 ────────────────────────────────────────────────────────────
+class _Stop(Exception):
+    """`build_snapshots` に届いたところで execute を止める（渡った引数だけを見る）。"""
+
+
+def _build_kwargs(name: str) -> dict:
+    """プラグインの execute を `build_snapshots` の手前まで回し、渡した引数を返す。"""
+    module, seen = f"plugins.{name}", {}
+
+    def fake_build(*a, **kw):
+        seen.update(kw)
+        raise _Stop
+
+    plugin = get_plugin(name)
+    with patch(f"{module}.load_data", return_value=({"E1": [object()]}, {}, {})), \
+         patch(f"{module}.preload_macro", return_value={}), \
+         patch(f"{module}.build_snapshots", side_effect=fake_build), \
+         patch("plugins.macro_snapshots.load_fill_sources", return_value={}), \
+         patch("plugins.macro_snapshots.load_earnings_yields", return_value={("E1", "2021-03-31"): 0.1}), \
+         patch("plugins.macro_snapshots.load_value_sources", return_value=SOURCES):
+        with pytest.raises(_Stop):
+            plugin.execute(coerce_params(plugin.params_schema(), {}), MagicMock())
+    return seen
+
+
+class TestProduction:
+    """conftest は既定で OFF にするので、ここで ON にする。"""
+
+    @pytest.fixture(autouse=True)
+    def _on(self, monkeypatch):
+        monkeypatch.setattr(ms, "FIN_EARNINGS_YIELD", True)
+        monkeypatch.setattr(ms, "VALUE_ASOF", True)
+
+    def test_production_uses_month_end_prices(self):
+        """ADR-0089 の決定（2026-12-15）。conftest が書き換えるので、ソースの値で確かめる。"""
+        import importlib
+        src = importlib.util.find_spec("plugins.macro_snapshots").loader.get_source("plugins.macro_snapshots")
+        assert "\nVALUE_ASOF = True\n" in src
+
+    @pytest.mark.parametrize("name", ["macro_gbdt", "macro_enet", "macro_transformer"])
+    def test_the_models_that_share_the_panel_pass_the_sources(self, name, monkeypatch):
+        if name == "macro_transformer":
+            import plugins.macro_transformer as mt
+            monkeypatch.setattr(mt, "_jax_env", lambda: {})
+        assert _build_kwargs(name)["value_sources"] is SOURCES
+
+    def test_m1_does_not(self):
+        assert _build_kwargs("macro_risk_return").get("value_sources") is None
+
+    def test_m4_passes_them_to_the_m2_leg_only(self):
+        import plugins.macro_ensemble as me
+        calls = []
+
+        def fake(*a, **kw):
+            calls.append(kw.get("value_sources"))
+            return {}, {}, {}, [], {}
+
+        m1p = coerce_params(get_plugin("macro_risk_return").params_schema(), {})
+        m2p = coerce_params(get_plugin("macro_gbdt").params_schema(), {})
+        with patch.object(me, "build_snapshots", fake), patch.object(me, "preload_macro", return_value={}), \
+                patch("plugins.macro_snapshots.load_value_sources", return_value=SOURCES):
+            me.plugin._m1_build(MagicMock(), {}, {}, {}, m1p)
+            me.plugin._m2_build(MagicMock(), {}, {}, {}, m2p)
+        assert calls[0] is None and calls[1] is SOURCES
+
+    def test_empty_sources_stop(self):
+        with patch("plugins.macro_snapshots.load_value_sources", return_value={}):
+            with pytest.raises(ValueError, match="材料"):
+                ms.value_sources_for(MagicMock())
+
+    def test_raw_per_cannot_be_combined(self, monkeypatch):
+        """`per` の列は E/P で計算する。PER のままの行と混ざると、1 つの列に向きの逆な 2 つの量が入る。"""
+        monkeypatch.setattr(ms, "FIN_EARNINGS_YIELD", False)
+        with pytest.raises(ValueError, match="FIN_EARNINGS_YIELD"):
+            ms.value_sources_for(MagicMock())
+
+    def test_switching_off_reads_nothing(self, monkeypatch):
+        monkeypatch.setattr(ms, "VALUE_ASOF", False)
+        with patch("plugins.macro_snapshots.load_value_sources") as lvs:
+            assert ms.value_sources_for(MagicMock()) is None
+        lvs.assert_not_called()
+
+    def test_the_shared_cache_returns_the_same_sources(self):
+        """毎回読むと id が変わり、断面のキャッシュが M-2 と M-6・探索の候補ごとに外れる。"""
+        db = MagicMock()
+        with patch("plugins.macro_snapshots.load_value_sources", side_effect=lambda db: dict(SOURCES)) as lvs, \
+                ms.shared_snapshot_cache():
+            assert ms.value_sources_for(db) is ms.value_sources_for(db)
+        assert lvs.call_count == 1
 
 
 def test_sources_come_from_the_view_rows(db):
-    db.add(FinancialMetric(id=1, edinet_code="E1", year=2023, period_end=FY23, pl_eps=1.0, bs_bps=2.0,
+    db.add(FinancialMetric(id=1, edinet_code="E1", year=2023, period_end=date(2023, 3, 31), pl_eps=1.0, bs_bps=2.0,
                            issued_shares=3.0, bs_total_equity=4.0, dps=5.0, net_cash=6.0, split_factor=7.0,
                            split_shares_lag=8.0, split_dps_lag=9.0))
     db.commit()
     assert load_value_sources(db) == {("E1", "2023-03-31"): ValueSource(*[float(i) for i in range(1, 10)])}
 
 
-# ── 条件・配線 ────────────────────────────────────────────────────────────
+# ── 計測のモード（`--value-asof`）────────────────────────────────────────────
 class TestMode:
     def test_only_the_price_date_differs(self):
         conds = G.build_conditions(value_asof=True)
         assert list(conds) == ["fixed", "asof"]
-        assert conds["fixed"] == G.Cond(False, G.MOM_WINDOW)              # 本番の構成
-        assert conds["asof"] == conds["fixed"]._replace(value_asof=True)
+        assert conds["asof"] == G.Cond(False, G.MOM_WINDOW)               # 今の本番の構成（ADR-0089）
+        assert conds["fixed"] == conds["asof"]._replace(value_asof=False)  # 測った時点の本番
         assert G.base_of(conds) == "fixed"
         assert len({G.panel_cond(c) for c in conds.values()}) == 2        # パネルは別々に作る
 
@@ -206,29 +319,26 @@ class TestMode:
             with pytest.raises(ValueError, match="両方"):
                 G.build_conditions(value_asof=True, models=models)
 
-    def test_other_modes_do_not_rebuild(self):
-        for kw in (dict(), dict(fin_fill=True), dict(earnings_yield=True), dict(inner_cv_purge=True)):
-            assert not any(c.value_asof for c in G.build_conditions(**kw).values())
+    def test_other_modes_measure_the_production_panel(self):
+        """分母が昔の本番のままだと、今の本番と比べているつもりで別物を比べる。"""
+        for kw in (dict(), dict(fin_fill=True), dict(inner_cv_purge=True), dict(macro_demean=True),
+                   dict(fin_rows=True)):
+            assert all(c.value_asof for c in G.build_conditions(**kw).values()), kw
+
+    def test_the_per_mode_keeps_the_stored_values(self):
+        """各月末の株価で計算すると `per` は必ず E/P になり、per と ep の2条件が同じ値になる。"""
+        assert not any(c.value_asof for c in G.build_conditions(earnings_yield=True).values())
 
     def test_build_applies_it_to_gbdt_only(self, monkeypatch):
-        calls = []
-        monkeypatch.setattr(G, "build_snapshots", lambda *a, **kw: (_panel(), {}, {}, FEATS, IDS))
-        monkeypatch.setattr(G, "_thin", lambda s, m, i, stride: (s, m, i))
+        seen = []
+        monkeypatch.setattr(G, "build_snapshots",
+                            lambda *a, **kw: seen.append(kw["value_sources"]) or ({}, {}, {}, FEATS, {}))
         monkeypatch.setattr(G, "_select_bic", lambda s, feats, n: (s, feats))
         monkeypatch.setattr(G, "macro_names_for", lambda kind: [])
-        real = G.reprice_value_features
-        monkeypatch.setattr(G, "reprice_value_features", lambda *a: calls.append(1) or real(*a))
         args = SimpleNamespace(stride=1)
-
-        def build(kind, **kw):
-            return G._build(kind, args, PRICES, FINS, {}, {}, False, G.MOM_WINDOW, **kw)
-
-        fixed, asof = build("gbdt"), build("gbdt", value_sources=SOURCES)
-        assert calls == [1]
-        assert fixed[0] == _panel()
-        assert G.count_changed_rows(fixed, asof) == 4
-        build("m1", value_sources=SOURCES)
-        assert calls == [1]
+        for kind in ("gbdt", "m1"):
+            G._build(kind, args, {}, {}, {}, {}, False, G.MOM_WINDOW, value_sources=SOURCES)
+        assert seen == [SOURCES, None]
 
     def test_main_passes_the_flag_and_checks_the_reach(self):
         """渡し忘れても例外は出ない（両条件が同じパネルになり「差なし」だけが残る）。"""
@@ -236,6 +346,7 @@ class TestMode:
         assert src.count("value_asof=args.value_asof") == 2               # build_conditions / mode_of
         assert "value_sources=value_sources if c.value_asof else None" in src
         assert "割安の指標を作り直しても特徴量が1行も変わっていません" in src
+        assert "割安の指標の材料を1行も読めませんでした" in src
         assert "value_asof_decision(common_results, models)" in src
 
 

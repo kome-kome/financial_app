@@ -91,6 +91,7 @@ from .macro_snapshots import (
     tradable_results,
     tradable_snapshot_asof,
     preload_macro,
+    value_sources_for,
 )
 from .macro_risk_return import MacroRiskReturnPlugin as _M1
 from .utils import fit_feature_columns, normalize, transform_feature_row, walk_forward_cv_monthly, winsorize
@@ -371,6 +372,8 @@ class MacroEnetPlugin(AnalysisPlugin):
             raise ValueError("株価週次履歴がありません。先に収集を実行してください。")
         # 「無い」と確かめた空欄（無配・R&D の無い社）を 0 で埋める（#983・M-2 と同じ値を共有）
         fin_by_co, fin_filled = apply_fin_fill(db, fin_by_co)
+        # 割安の 4 列は各月末の株価で計算する（#1420・M-2 と同じ値を共有）
+        value_sources = value_sources_for(db)
         macro_cache = preload_macro(db, prices_by_co, macro_names) if macro_names else {}
         # 規模の中立化（#995）の時価総額。CPU 計算の前に読む
         market_caps = load_market_caps(db) if _SIZE_NEUTRAL else {}
@@ -382,6 +385,7 @@ class MacroEnetPlugin(AnalysisPlugin):
             macro_nan_ok=True,
             price_features=price_features,
             return_stock_ids=True,
+            value_sources=value_sources,
         )
         total_samples = sum(len(v) for v in samples_by_ym.values())
         if total_samples < 20:
