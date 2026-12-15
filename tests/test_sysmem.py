@@ -147,7 +147,12 @@ class TestCpuTable:
         mine = [v for (pid, _created), v in table.items() if pid == os.getpid()]
         assert len(mine) == 1
         ppid, name, cpu = mine[0]
-        assert "python" in name.lower()
+        if sys.platform == "win32":
+            assert "python" in name.lower()
+        else:
+            # Linux の名前は起動したファイル名（`pytest` で起動すれば pytest）。OS の答えと照らす。
+            with open("/proc/self/comm", encoding="utf-8") as fh:
+                assert name == fh.read().strip()
         assert cpu >= 0.0
         assert ppid == os.getppid()
 
