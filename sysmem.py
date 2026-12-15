@@ -28,12 +28,27 @@
   ハンドルは常に有効で、しかも **pid の再利用による取り違えが原理的に起きない**。
   対話セッションからセッション0（S4U で走るバッチ）のプロセスを pid で測ろうとすると
   実際に拒否される＝「本番でだけ測れない」形になり、今回の一連の失敗と同型になる。
+
+CPU（ほかの処理との重なり）
+---------------------------
+バッチの結果が PC の利用と重なったかを知るため、全プロセスの累計 CPU 時間を表で読む
+（`cpu_table`）。2 枚の差を `split_cpu` が「自分のツリー」「手伝い（DB・WSL の VM）」「ほか」へ分ける。
+
+- **キーボード・マウスの操作は使わない**。バッチは S4U のセッション0で走り、`GetLastInputInfo` は
+  自分のセッションの入力しか返さない。`WTSQuerySessionInformation` の `LastInputTime` は
+  コンソールのセッションで 0 を返す（2026-12-15 実測・GOTCHAS）。それに結果を変えるのは
+  触れたことではなく、計算資源の取り合い。
+- **`OpenProcess` を経ない**（`NtQuerySystemInformation(SystemProcessInformation)`・タスクマネージャーと
+  同じ）。別ユーザーのサービス（postgres）も、セッション0から対話セッションのプロセスも読める。
+  pid で開く読み方は拒否されて「ほか」が黙って欠ける。
+- 区間の途中で終わったプロセスの分は数えられない（表に残らない）。「ほか」は少なめに出る側へ外れる。
 """
 from __future__ import annotations
 
 import sys
 
-__all__ = ["rss_mb", "peak_rss_mb", "available_mb", "total_mb", "snapshot", "process_alive"]
+__all__ = ["rss_mb", "peak_rss_mb", "available_mb", "total_mb", "snapshot", "process_alive",
+           "cpu_table", "split_cpu", "cpu_count"]
 
 _MB = 1024.0 * 1024.0
 
@@ -405,6 +420,157 @@ def format_line(root_pid: int | None = None) -> str:
 
     proc_note = "" if procs <= 1 else f"({procs}proc)"
     return f"mem rss={_fmt(used)}{proc_note} avail={_fmt(avail)}/{_fmt(total)}"
+
+
+# ── CPU（ほかの処理との重なり）────────────────────────────────────────────────
+# 表の形: {(pid, 作成時刻): (親 pid, 実行ファイル名, CPU 秒の累計)}。キーに作成時刻を含めるのは
+# pid が再利用されるから（同じ pid の別プロセスの累計を差し引くと、負や桁違いの値になる）。
+
+# NtQuerySystemInformation の情報クラス（SystemProcessInformation）と、器が小さいときの戻り値。
+_SYSTEM_PROCESS_INFORMATION = 5
+_STATUS_INFO_LENGTH_MISMATCH = 0xC0000004
+# SYSTEM_PROCESS_INFORMATION（x64）の欄の位置[バイト]。winternl.h の公開部分による。
+# Toolhelp の pid・親 pid・実行ファイル名と全件一致することを確かめた（2026-12-15・290 プロセス）。
+# 32bit の Python では位置が違うので読まない（None）。
+_SPI_CREATE, _SPI_USER, _SPI_KERNEL = 32, 40, 48
+_SPI_NAME_LEN, _SPI_NAME_PTR = 56, 64
+_SPI_PID, _SPI_PPID = 80, 88
+
+
+def _win_cpu_table() -> dict[tuple[int, int], tuple[int, str, float]] | None:
+    """全プロセスの CPU 時間の表（Windows）。**`OpenProcess` を経ない**——モジュール docstring。"""
+    import ctypes
+
+    if ctypes.sizeof(ctypes.c_void_p) != 8:
+        return None
+    ntdll = ctypes.WinDLL("ntdll")
+    query = ntdll.NtQuerySystemInformation
+    query.argtypes = [ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong)]
+    query.restype = ctypes.c_ulong      # NTSTATUS を符号なしで受け、定数と比べる
+
+    size = 1 << 20
+    for _ in range(6):                  # 読む間にプロセスが増えると足りなくなる。数回だけ広げ直す
+        buf = ctypes.create_string_buffer(size)
+        need = ctypes.c_ulong(0)
+        status = query(_SYSTEM_PROCESS_INFORMATION, buf, size, ctypes.byref(need))
+        if status == _STATUS_INFO_LENGTH_MISMATCH:
+            size = max(size * 2, need.value + (1 << 16))
+            continue
+        if status != 0:
+            return None
+        break
+    else:
+        return None
+
+    raw, base = buf.raw, ctypes.addressof(buf)
+
+    def _int(at: int, signed: bool = False) -> int:
+        return int.from_bytes(raw[at:at + 8], "little", signed=signed)
+
+    table: dict[tuple[int, int], tuple[int, str, float]] = {}
+    off = 0
+    while off + _SPI_PPID + 8 <= len(raw):
+        nxt = int.from_bytes(raw[off:off + 4], "little")
+        # 名前は同じ器の中を指す。ポインタを直接たどらず、器の中の位置として切り出す
+        # （外を指していたら名前を空にする＝器の外のメモリを読まない）。
+        name_len = int.from_bytes(raw[off + _SPI_NAME_LEN:off + _SPI_NAME_LEN + 2], "little")
+        start = _int(off + _SPI_NAME_PTR) - base
+        name = (raw[start:start + name_len].decode("utf-16-le", "replace")
+                if name_len and 0 <= start <= len(raw) - name_len else "")
+        cpu = (_int(off + _SPI_USER, True) + _int(off + _SPI_KERNEL, True)) / 1e7   # 100ns 単位
+        table[(_int(off + _SPI_PID), _int(off + _SPI_CREATE, True))] = (_int(off + _SPI_PPID), name, cpu)
+        if not nxt:
+            break
+        off += nxt
+    return table or None
+
+
+def _linux_cpu_table() -> dict[tuple[int, int], tuple[int, str, float]] | None:
+    """全プロセスの CPU 時間の表（Linux）。`/proc/<pid>/stat` の utime・stime・starttime。"""
+    import os
+
+    tick = float(os.sysconf("SC_CLK_TCK"))
+    table: dict[tuple[int, int], tuple[int, str, float]] = {}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/stat", encoding="utf-8", errors="replace") as fh:
+                content = fh.read()
+            # comm は空白や括弧を含みうるので、最後の ')' で切る（`_linux_process_tree` と同じ）。
+            name = content[content.index("(") + 1:content.rindex(")")]
+            tail = content[content.rindex(")") + 1:].split()
+            # tail[i] は stat の (i+3) 番目: ppid=4・utime=14・stime=15・starttime=22
+            ppid, utime, stime, started = int(tail[1]), int(tail[11]), int(tail[12]), int(tail[19])
+        except (OSError, ValueError, IndexError):
+            continue
+        table[(int(entry), started)] = (ppid, name, (utime + stime) / tick)
+    return table or None
+
+
+def cpu_table() -> dict[tuple[int, int], tuple[int, str, float]] | None:
+    """全プロセスの `{(pid, 作成時刻): (親 pid, 実行ファイル名, CPU 秒の累計)}`。取れなければ None。"""
+    try:
+        if sys.platform == "win32":
+            return _win_cpu_table()
+        if sys.platform.startswith("linux"):
+            return _linux_cpu_table()
+        return None
+    except Exception:
+        return None
+
+
+def cpu_count() -> int:
+    """論理コア数（取れなければ 1）。「ほか」が何コア分かを全体の割合へ直すのに使う。"""
+    import os
+
+    return os.cpu_count() or 1
+
+
+def split_cpu(prev: dict, cur: dict, root_pid: int, helpers: dict[str, str] | None = None) -> dict:
+    """2 枚の `cpu_table` の間に使われた CPU 秒を分ける（純関数）。
+
+    - `own`: `root_pid` とその子孫（`cur` の親子関係で辿る。子の作成時刻が親より前なら、再利用された
+      pid の親子なので辿らない）
+    - `helpers`: `{実行ファイル名（小文字）: 表示名}` に当たるプロセス（DB のサーバーなど、
+      ステップのために働く別プロセス）。表示名ごとに合計する
+    - `others`: それ以外。pid 0（System Idle Process＝空き時間）は数えない。`others_by_name` に内訳
+
+    `prev` に無いプロセスは区間の中で生まれたので、累計の全量を区間の分とする。`cur` に無い
+    （区間の中で終わった）プロセスは数えられない。差が負（数え直し）は 0 とする。
+    """
+    labels = {name.lower(): label for name, label in (helpers or {}).items()}
+    created = {pid: when for (pid, when) in cur}
+    children: dict[int, list[int]] = {}
+    for (pid, when), (ppid, _name, _cpu) in cur.items():
+        if pid != ppid and when >= created.get(ppid, when):
+            children.setdefault(ppid, []).append(pid)
+    own: set[int] = set()
+    queue = [root_pid]
+    while queue:
+        pid = queue.pop()
+        if pid in own:
+            continue
+        own.add(pid)
+        queue.extend(children.get(pid, ()))
+
+    out: dict = {"own": 0.0, "others": 0.0, "helpers": {}, "others_by_name": {}}
+    for key, (_ppid, name, cpu) in cur.items():
+        if key[0] == 0:
+            continue
+        before = prev.get(key)
+        delta = cpu - before[2] if before is not None else cpu
+        if delta <= 0:
+            continue
+        if key[0] in own:
+            out["own"] += delta
+        elif name.lower() in labels:
+            label = labels[name.lower()]
+            out["helpers"][label] = out["helpers"].get(label, 0.0) + delta
+        else:
+            out["others"] += delta
+            out["others_by_name"][name] = out["others_by_name"].get(name, 0.0) + delta
+    return out
 
 
 if __name__ == "__main__":

@@ -128,3 +128,103 @@ class TestFormatting:
         monkeypatch.setattr(sysmem, "available_mb", lambda: None)
         monkeypatch.setattr(sysmem, "total_mb", lambda: None)
         assert "?" in sysmem.format_line()
+
+
+# ── CPU の表（ほかの処理との重なり）──────────────────────────────────────────
+#
+# バッチは S4U のセッション0で走り、そこからはキーボード・マウスの操作が見えない（GOTCHAS）。
+# 代わりに「機械のほかの処理がどれだけ CPU を使ったか」を全プロセスの累計 CPU 時間の差で測る。
+# **OpenProcess を経ない**読み方（タスクマネージャーと同じ）なので、別ユーザーのサービス（postgres）も読める。
+
+def _row(ppid, name, cpu):
+    return (ppid, name, float(cpu))
+
+
+class TestCpuTable:
+    def test_lists_this_process_with_its_parent(self):
+        table = sysmem.cpu_table()
+        assert table, "全プロセスの CPU 表が読めない"
+        mine = [v for (pid, _created), v in table.items() if pid == os.getpid()]
+        assert len(mine) == 1
+        ppid, name, cpu = mine[0]
+        if sys.platform == "win32":
+            assert "python" in name.lower()
+        else:
+            # Linux の名前は起動したファイル名（`pytest` で起動すれば pytest）。OS の答えと照らす。
+            with open("/proc/self/comm", encoding="utf-8") as fh:
+                assert name == fh.read().strip()
+        assert cpu >= 0.0
+        assert ppid == os.getppid()
+
+    def test_counts_cpu_spent_by_a_child(self):
+        """子が使った CPU は、子が生きている間に取った表の差として自分のツリーへ入る。"""
+        before = sysmem.cpu_table()
+        code = "import time\nt = time.time()\nwhile time.time() - t < 0.8:\n    pass\ntime.sleep(3)"
+        proc = subprocess.Popen([sys.executable, "-c", code])
+        try:
+            import time as _t
+            _t.sleep(1.5)
+            after = sysmem.cpu_table()
+            split = sysmem.split_cpu(before, after, os.getpid())
+            assert split["own"] >= 0.5, split
+        finally:
+            proc.wait(timeout=30)
+
+    def test_cpu_count_is_positive(self):
+        assert sysmem.cpu_count() >= 1
+
+
+class TestSplitCpu:
+    """前後 2 枚の表から、区間に使われた CPU 秒を「自分」「手伝い（DB・WSL）」「ほか」へ分ける（純関数）。"""
+
+    def _tables(self):
+        prev = {(100, 1): _row(1, "python.exe", 10), (101, 2): _row(100, "python.exe", 50),
+                (200, 3): _row(1, "postgres.exe", 30), (300, 4): _row(1, "msedge.exe", 5),
+                (0, 0): _row(0, "", 9000)}
+        cur = {(100, 1): _row(1, "python.exe", 11), (101, 2): _row(100, "python.exe", 350),
+               (102, 9): _row(101, "python.exe", 40),          # 区間内に生まれた孫
+               (200, 3): _row(1, "postgres.exe", 90), (300, 4): _row(1, "msedge.exe", 305),
+               (0, 0): _row(0, "", 9900)}
+        return prev, cur
+
+    def test_splits_own_tree_helpers_and_others(self):
+        prev, cur = self._tables()
+        got = sysmem.split_cpu(prev, cur, 100, helpers={"postgres.exe": "DB"})
+        assert got["own"] == pytest.approx(1 + 300 + 40)
+        assert got["helpers"] == {"DB": pytest.approx(60)}
+        assert got["others"] == pytest.approx(300)
+        assert got["others_by_name"] == {"msedge.exe": pytest.approx(300)}
+
+    def test_idle_process_is_not_work(self):
+        """pid 0（System Idle Process）の時間は空きであって仕事ではない。"""
+        prev, cur = self._tables()
+        got = sysmem.split_cpu(prev, cur, 100, helpers={"postgres.exe": "DB"})
+        assert "" not in got["others_by_name"]
+
+    def test_without_helpers_the_db_counts_as_others(self):
+        prev, cur = self._tables()
+        got = sysmem.split_cpu(prev, cur, 100)
+        assert got["others"] == pytest.approx(360)
+
+    def test_helper_names_match_case_insensitively(self):
+        prev = {(5, 1): _row(1, "VmmemWSL", 0)}
+        cur = {(5, 1): _row(1, "VmmemWSL", 120)}
+        got = sysmem.split_cpu(prev, cur, 100, helpers={"vmmemwsl": "WSL"})
+        assert got["helpers"] == {"WSL": pytest.approx(120)} and got["others"] == 0
+
+    def test_reused_pid_is_a_new_process(self):
+        """pid は再利用される。作成時刻が違えば別のプロセスで、差ではなく全量が区間の分。"""
+        prev = {(300, 4): _row(1, "old.exe", 500)}
+        cur = {(300, 8): _row(1, "new.exe", 7)}
+        got = sysmem.split_cpu(prev, cur, 100)
+        assert got["others"] == pytest.approx(7)
+
+    def test_exited_process_is_dropped_not_negative(self):
+        prev = {(300, 4): _row(1, "gone.exe", 500)}
+        got = sysmem.split_cpu(prev, {}, 100)
+        assert got["others"] == 0 and got["own"] == 0
+
+    def test_counter_going_backwards_is_not_negative(self):
+        prev = {(300, 4): _row(1, "x.exe", 500)}
+        cur = {(300, 4): _row(1, "x.exe", 499)}
+        assert sysmem.split_cpu(prev, cur, 100)["others"] == 0

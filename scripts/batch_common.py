@@ -55,6 +55,20 @@ HEARTBEAT_MARK = "[heartbeat]"
 # 全量を読むと、直結にした意味（数時間ぶんをディスクへ流す）が END 行の瞬間に消える。
 TAIL_BYTES = 8192
 
+# ── ほかの処理との重なり（PC の利用など）──────────────────────────────────────
+# 区間（heartbeat の間隔）のどこかで、ほかの処理がこのコア数を超えて使っていたら「重なった」とする。
+# 1 コアの取り合いは、全コアを使う計算（MCMC・探索）の所要を延ばしうる（#1388）。画面で作業して
+# いる間の機械全体は 6 コアの 44% だった（2026-12-15 実測・このセッションの作業を含む）。
+OVERLAP_CORES = 1.0
+# これより短い区間は「最大」の判定に使わない（数秒の揺れを 5 分ぶんの重さに読まない）。段全体の平均には入れる。
+OVERLAP_MIN_INTERVAL_SEC = 60.0
+# ステップのために働く別プロセス。「ほか」から外し、名前を付けて別に出す（小文字で照らす）。
+DB_PROCESS_NAMES = ("postgres.exe", "postgres")
+# WSL の VM。**WSL で走るステップのときだけ**自分の分とみなす（Windows のステップにとってはほかの処理）。
+WSL_VM_PROCESS_NAMES = ("vmmemwsl", "vmmem", "vmmem.exe")
+# 重なった段に付ける印（終わりの一覧と WARN 行）。
+OVERLAP_MARK = "PC の利用やほかの処理と重なった"
+
 # ステップの時間予算を超えたときの exit code（Issue #530）。GNU `timeout` の慣例に合わせる。
 # 既存の 126（ログハンドルが無い）/ 127（起動できない）と衝突しない値を選んでいる。
 TIMEOUT_EXIT = 124
@@ -185,6 +199,187 @@ def _mem_line(root_pid: Optional[int] = None) -> str:
         return f"mem 測定不可（{type(e).__name__}）"
 
 
+class OverlapMeter:
+    """1 ステップのあいだ、**ほかの処理が使った CPU** を区間ごとに積む（`sysmem.split_cpu`）。
+
+    なぜ CPU か: バッチは S4U のセッション0で走り、キーボード・マウスの操作はそこから見えない
+    （sysmem の docstring・GOTCHAS）。それに結果や所要を変えるのは触れたことではなく、計算資源の
+    取り合い。区間ごとに見るのは、8 時間の段の平均に 10 分の重い作業が埋もれるから。
+
+    「自分」は `root_pid`（バッチの親）とその子孫。DB のサーバーと、WSL で走る段の VM は
+    「ほか」から外して別に出す。**例外を投げない**——計測の失敗でステップの成否を変えない。
+    """
+
+    def __init__(self, root_pid: int, *, wsl: bool = False, table=None, clock=None,
+                 ncpu: Optional[int] = None, avail=None):
+        import time
+
+        self.root_pid = root_pid
+        self.wsl = wsl
+        self.error: Optional[str] = None
+        self.intervals: list[dict] = []
+        self.min_avail: Optional[float] = None
+        self.vm_seen = False
+        self._clock = clock or time.monotonic
+        self._helpers = {name: "DB" for name in DB_PROCESS_NAMES}
+        if wsl:
+            self._helpers.update({name: "WSL" for name in WSL_VM_PROCESS_NAMES})
+        try:
+            import sysmem
+            self._table = table or sysmem.cpu_table
+            self._split = sysmem.split_cpu
+            self.ncpu = ncpu or sysmem.cpu_count()
+            self._avail = avail or sysmem.available_mb
+        except Exception as e:      # noqa: BLE001 — 計測は本業ではない
+            self._table = self._split = self._avail = None
+            self.ncpu = ncpu or 1
+            self.error = type(e).__name__
+        self._prev = self._read()
+        self._t = self._clock()
+        self._note_avail()
+
+    def _read(self):
+        if self._table is None:
+            return None
+        try:
+            got = self._table()
+        except Exception as e:      # noqa: BLE001
+            self.error = type(e).__name__
+            return None
+        if got is None and self.error is None:
+            self.error = "CPU の表が読めない"
+        return got
+
+    def _note_avail(self) -> None:
+        try:
+            value = self._avail() if self._avail else None
+        except Exception:           # noqa: BLE001
+            value = None
+        if value is not None and (self.min_avail is None or value < self.min_avail):
+            self.min_avail = value
+
+    def sample(self) -> Optional[dict]:
+        """前回からの区間を 1 つ積んで返す。測れなければ None。"""
+        cur = self._read()
+        now = self._clock()
+        self._note_avail()
+        prev, self._prev = self._prev, cur
+        start, self._t = self._t, now
+        if cur is None or prev is None:
+            return None
+        try:
+            split = self._split(prev, cur, self.root_pid, self._helpers)
+        except Exception as e:      # noqa: BLE001
+            self.error = type(e).__name__
+            return None
+        if self.wsl and any(name.lower() in WSL_VM_PROCESS_NAMES for _pp, name, _c in cur.values()):
+            self.vm_seen = True
+        interval = {"wall": now - start, **split}
+        self.intervals.append(interval)
+        return interval
+
+    def last_cores(self) -> Optional[float]:
+        """直近の区間で、ほかの処理が使ったコア数（heartbeat 行へ載せる）。"""
+        if not self.intervals or self.intervals[-1]["wall"] <= 0:
+            return None
+        return self.intervals[-1]["others"] / self.intervals[-1]["wall"]
+
+    def result(self) -> dict:
+        """段全体のまとめ。`overlapped` は、判定に使える区間のどれかか段全体の平均が線を超えたか。"""
+        ivs = [iv for iv in self.intervals if iv["wall"] > 0]
+        if not ivs:
+            return {"measured": False, "overlapped": False}
+        wall = sum(iv["wall"] for iv in ivs)
+        mean = sum(iv["others"] for iv in ivs) / wall
+        judged = [iv for iv in ivs if iv["wall"] >= OVERLAP_MIN_INTERVAL_SEC]
+        cores = [iv["others"] / iv["wall"] for iv in judged]
+        hot = sum(1 for c in cores if c >= OVERLAP_CORES)
+        worst = max(judged, key=lambda iv: iv["others"] / iv["wall"]) if judged else None
+        if worst is None:
+            max_cores = mean
+            by_name: dict[str, float] = {}
+            for iv in ivs:
+                for name, sec in iv["others_by_name"].items():
+                    by_name[name] = by_name.get(name, 0.0) + sec
+            top_wall = wall
+        else:
+            max_cores, by_name, top_wall = max(cores), worst["others_by_name"], worst["wall"]
+        helpers: dict[str, float] = {}
+        for iv in ivs:
+            for label, sec in iv["helpers"].items():
+                helpers[label] = helpers.get(label, 0.0) + sec
+        top = sorted(((name, sec / top_wall) for name, sec in by_name.items()), key=lambda x: -x[1])[:3]
+        return {"measured": True, "overlapped": hot > 0 or mean >= OVERLAP_CORES,
+                "mean_cores": mean, "max_cores": max_cores, "own_cores": sum(iv["own"] for iv in ivs) / wall,
+                "helpers": {label: sec / wall for label, sec in helpers.items()},
+                "hot": hot, "n_judged": len(judged), "n": len(ivs), "top": top}
+
+    def lines(self, step_name: str) -> list[str]:
+        """END 行の直後に書く行。重なったら WARN 行を足す。"""
+        ts = utc_now_iso()
+        res = self.result()
+        if not res["measured"]:
+            return [f"[{ts}] PC    {step_name}: 測れない（{self.error or '区間が無い'}）"]
+
+        def pct(c: float) -> str:
+            return f"{c / self.ncpu * 100:.0f}%"
+
+        helpers = "".join(f"・{label} {c:.2f}コア" for label, c in sorted(res["helpers"].items()))
+        vm = "・WSL の VM が見えない（ほかの処理に混ざっているかもしれない）" if self.wsl and not self.vm_seen else ""
+        mem = "?" if self.min_avail is None else f"{self.min_avail / 1024:.1f}GB"
+        out = [f"[{ts}] PC    {step_name}: ほかの処理 平均 {res['mean_cores']:.2f}コア（{pct(res['mean_cores'])}）"
+               f"・最大 {res['max_cores']:.2f}コア（{pct(res['max_cores'])}）"
+               f" | 自分 {res['own_cores']:.2f}コア{helpers}{vm}"
+               f" | 空きメモリ最小 {mem}（{self.ncpu}コア中・{res['n']}区間）"]
+        if res["overlapped"]:
+            top = "・".join(f"{name} {c:.2f}" for name, c in res["top"]) or "内訳なし"
+            where = f"{res['hot']}/{res['n_judged']} 区間" if res["n_judged"] else "段全体の平均"
+            out.append(f"[{ts}] WARN  {step_name}: ほかの処理が {OVERLAP_CORES:g} コア分を超えた"
+                       f"（{where}・最大 {res['max_cores']:.2f}コア・その区間の上位 {top}）。"
+                       f"{OVERLAP_MARK}ので、所要や結果が変わったかもしれない")
+        return out
+
+
+class _UnmeasuredMeter:
+    """`OverlapMeter` を作れなかったときの代わり。「測れない」と 1 行だけ残す。"""
+
+    def __init__(self, why: str):
+        self.why = why
+
+    def sample(self):
+        return None
+
+    def last_cores(self):
+        return None
+
+    def result(self) -> dict:
+        return {"measured": False, "overlapped": False}
+
+    def lines(self, step_name: str) -> list[str]:
+        return [f"[{utc_now_iso()}] PC    {step_name}: 測れない（{self.why}）"]
+
+
+def _start_meter(wsl: bool):
+    try:
+        return OverlapMeter(os.getpid(), wsl=wsl)
+    except Exception as e:          # noqa: BLE001 — 計測は本業ではない
+        return _UnmeasuredMeter(type(e).__name__)
+
+
+def _quiet(fn, default=None):
+    """計測の呼び出しを包む。**例外でステップを落とさない**。"""
+    try:
+        return fn()
+    except Exception:               # noqa: BLE001
+        return default
+
+
+def summary_line(name: str, code: int, overlap: Optional[str]) -> str:
+    """終わりの一覧の 1 行。重なった段には印を付ける（`OVERLAP_MARK`）。"""
+    mark = f"  [{overlap}]" if overlap else ""
+    return f"  {'OK    ' if code == 0 else 'FAILED'} {name} (exit={code}){mark}"
+
+
 @dataclass(frozen=True)
 class Step:
     """1ステップぶんの実行単位。`why` は失敗時のログに出す＝何が止まったかを言葉で残す。
@@ -303,6 +498,8 @@ class Runner:
         # 例外は握る——マーカーは画面の安全柵で、ステップの成否を左右させない。
         self.on_beat = on_beat
         self._fh = None
+        # ほかの処理と重なった段の名前 → 印（`OverlapMeter`）。終わりの一覧に載せる。
+        self.overlaps: dict[str, str] = {}
 
     def _beat(self, step_name: str) -> None:
         if self.on_beat is None:
@@ -423,6 +620,8 @@ class Runner:
         if wsl:
             # 締切を決めた**後**に組む。`WSLENV` に載らない変数は Linux 側へ届かない。
             env = wsl_env(env)
+        # 子を起こす**前**に 1 枚目の表を取る＝子の CPU を最初から自分の分に数える。
+        meter = _start_meter(wsl)
         try:
             proc = subprocess.Popen(step.argv, cwd=str(ROOT), env=env,
                                     stdout=self._fh, stderr=subprocess.STDOUT)
@@ -462,8 +661,11 @@ class Runner:
                 # WSL の子は Linux の VM の中にいて、Windows 側のプロセスツリーには中継しか見えない。
                 # その小さい値を出すと黙って誤る（sysmem「測るのはプロセスツリーの合計」と同じ理由）。
                 mem = "mem WSL 内（Windows 側からは測れない）" if wsl else _mem_line(proc.pid)
+                _quiet(meter.sample)
+                others = _quiet(meter.last_cores)
+                pc = "" if others is None else f" | ほか {others:.1f}コア"
                 self.write(f"{HEARTBEAT_MARK} {step.name} 継続中: 経過 {waited / 60.0:.0f}分"
-                           f" | {mem}")
+                           f" | {mem}{pc}")
                 self._beat(step.name)
         tail = self._tail_since(pos) or _proc_tail(proc)
         if killed:
@@ -475,6 +677,13 @@ class Runner:
         mins = (datetime.now(timezone.utc) - started).total_seconds() / 60.0
         self.write(f"[{utc_now_iso()}] END   {step.name}: exit={returncode} "
                    f"({mins:.1f}分) | {tail[:160]}")
+        # END 行の**後**に書く（前に書くと `_tail_since` が END 行の要約に拾う）。
+        _quiet(meter.sample)
+        fallback = [f"[{utc_now_iso()}] PC    {step.name}: 測れない（行を作れなかった）"]
+        for line in _quiet(lambda: meter.lines(step.name), fallback) or fallback:
+            self.write(line)
+        if _quiet(lambda: meter.result().get("overlapped"), False):
+            self.overlaps[step.name] = OVERLAP_MARK
         return returncode
 
     def _tail_since(self, pos: Optional[int]) -> str:
@@ -732,7 +941,7 @@ def run_batch(spec: BatchSpec, steps: Sequence[Step], hooks: Hooks,
                     hooks.on_step_done(step, results[step.name])
             runner.write("-" * 70)
             for name, code in results.items():
-                runner.write(f"  {'OK    ' if code == 0 else 'FAILED'} {name} (exit={code})")
+                runner.write(summary_line(name, code, runner.overlaps.get(name)))
 
             note = hooks.record_footprint(results)
             if note:
