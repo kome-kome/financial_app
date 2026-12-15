@@ -14,6 +14,8 @@ import inspect
 import math
 import os
 import sys
+from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,7 +25,7 @@ from plugins.macro_snapshots import FIN_ROW_SOURCES  # noqa: E402
 from scripts import momentum_gate  # noqa: E402
 from scripts.momentum_gate import (  # noqa: E402
     FIN_ROWS_BASE_COND, FIN_ROWS_MODELS, MODE_SUFFIX, MODEL_SPECS, MOM_WINDOW, N_TESTS,
-    base_of, bonferroni_alpha, build_conditions, count_changed_rows, mode_of, ttm_row_count,
+    base_of, bonferroni_alpha, build_conditions, complete_ttm_rows, count_changed_rows, mode_of, ttm_row_count,
     verdict_text,
 )
 
@@ -99,6 +101,41 @@ class TestTtmRowCount:
 
     def test_none_when_only_one_side_was_loaded(self):
         assert ttm_row_count({"annual": {"E1": [1]}}) is None
+
+
+class TestCompleteTtmRows:
+    """財務特徴量がそろった TTM 行が 0 行なら、比べる前に止める（#1444）。"""
+    ANNUAL = {"E1": [SimpleNamespace(period_end="2025-03-31", per=0.05, pbr=1.0)]}
+
+    def _with(self, *ttm):
+        return {"E1": [*self.ANNUAL["E1"], *ttm]}
+
+    def test_counts_only_the_rows_the_annual_side_does_not_have(self):
+        both = self._with(SimpleNamespace(period_end="2025-09-30", per=0.07, pbr=1.1),
+                          SimpleNamespace(period_end="2024-09-30", per=None, pbr=1.2))
+        assert complete_ttm_rows(self.ANNUAL, both, ["per", "pbr"]) == (2, 1)
+
+    def test_zero_when_the_earnings_yield_never_reached_the_ttm_rows(self):
+        both = self._with(SimpleNamespace(period_end="2025-09-30", per=None, pbr=1.1))
+        assert complete_ttm_rows(self.ANNUAL, both, ["per", "pbr"]) == (1, 0)
+
+    def test_date_and_text_period_ends_are_the_same_row(self):
+        annual = {"E1": [SimpleNamespace(period_end=date(2025, 3, 31), per=0.05, pbr=1.0)]}
+        assert complete_ttm_rows(annual, self.ANNUAL, ["per", "pbr"]) == (0, 0)
+
+    def test_main_stops_before_building_the_panels(self):
+        src = inspect.getsource(momentum_gate.main)
+        assert "complete_ttm_rows(" in src and "if not n_complete:" in src
+        assert src.index("complete_ttm_rows(") < src.index("fin_src = fin_srcs[fin_source_key(c, kind)]")
+
+    def test_the_sources_are_read_under_the_ttm_basis(self):
+        """材料を通期からだけ読むと、TTM 行が1行も断面へ入らない（例外は出ない）。"""
+        src = inspect.getsource(momentum_gate.main)
+        block = src[src.index('with use_fin_rows("with_ttm" if "with_ttm" in fins else "annual"):'):]
+        head = block[:block.index("if value_sources is not None")]
+        for loader in ("load_market_caps(db)", "load_fill_sources(db)", "load_earnings_yields(db)",
+                       "load_value_sources(db)"):
+            assert loader in head and src.count(loader) == 1
 
 
 def _panel(rows: dict, feats=("a", "b")):
