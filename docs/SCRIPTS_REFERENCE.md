@@ -608,6 +608,12 @@ watchdog をタスクスケジューラへ登録する（毎日 JST 20:00・上�
   - `database` の import で落ちても行を「解決できない」に替えるだけでバッチは始める（診断行のために本業を壊さない）
 - **窓はステップ予算へ分割する**（#530・[ADR-0040](adr/0040-batch-window-is-split-into-step-budgets.md)）: `Step.budget_min` を超えたら `kill_tree()` がツリーごと落として `TIMEOUT_EXIT`(124) を返す（Windows は `taskkill /F /T` が必須）。窓の終わりの打ち切りは failure として現れないので、見える失敗に変えるため。`window_problem()` が Σ予算+マージン ≤ 窓 と予算漏れを検証し、CI が呼ぶ（`install_*_task.ps1` が登録する窓とも突き合わせる）。
 - **heartbeat と `env_lines()` は `sysmem.format_line()` で子ツリーの常駐メモリと空き物理メモリを刻む**。メモリによる自動打ち切りは入れない（`macro_beta` の NUTS はサンプリング中に進捗行を出さず、正常な長さを誤殺する）。
+- **PC の利用との重なりを各段に残す**（`OverlapMeter`・2026-12-15）: 段の開始・heartbeat・終了で `sysmem.cpu_table()` を読み、**ほかの処理が使った CPU** を区間ごとに積む。END 行の**直後**に `PC` 行（ほかの処理の平均・最大のコア数・自分・DB・WSL・空きメモリの最小）を書き、`OVERLAP_MIN_INTERVAL_SEC`(60秒) 以上の区間のどれかか段全体の平均で `OVERLAP_CORES`(1 コア) を超えたら `WARN` 行（その区間の上位の処理名）と終わりの一覧の印 `OVERLAP_MARK` を付ける。heartbeat 行にも直近の区間の「ほか」を載せる。
+  - **キーボード・マウスの操作では判定しない**: バッチは S4U のセッション0で走り、操作が見えない（[GOTCHAS.md](GOTCHAS.md)）。結果と所要を変えるのは資源の取り合いなので、それを直接測る
+  - 区間で見るのは、8 時間の段の平均に 10 分の重い作業が埋もれるから。60 秒未満の区間は最大の判定に使わない（数秒の揺れを拡大しない）
+  - 「自分」はバッチの親とその子孫。`DB_PROCESS_NAMES`（postgres）は「ほか」から外して `DB` と出す。`WSL_VM_PROCESS_NAMES`（`vmmemWSL`）は **WSL で走る段だけ** `WSL` として外す（Windows の段にとっては、人が開いた WSL の計算もほかの処理）。WSL の段で VM が見えなければそう書く
+  - **測れなくても例外を投げず、段の成否を変えない**（`_UnmeasuredMeter` が「測れない」と 1 行残す）。END 行の前に書かない（`_tail_since` が要約に拾う）
+  - 印は失敗ではなく注記。**印の付いた回の所要を `measured_min` に使わない**。夜間は PC を使う時間帯なので印が付きやすい（並走に敏感な仕事ではない）
 - **予算の締切は環境変数 `FINAPP_STEP_DEADLINE_UTC` で子へ渡す**（#638・[ADR-0054](adr/0054-searches-fold-before-the-budget-instead-of-losing-everything.md)）。打ち切りは猶予ゼロなので、途中経過を残せるのは子が自分で畳んだときだけ。
   - 渡すのは**時刻であって分数ではない**（子が自分の起動時刻から数え直すと、起動の遅れぶん判定が甘くなる）
   - **予算の無いステップでは明示的に消す**（継承した古い値が残ると、無期限のはずのステップが勝手に畳み、失敗として現れない）

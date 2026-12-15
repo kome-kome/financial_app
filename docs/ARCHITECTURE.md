@@ -1324,7 +1324,7 @@ graph TB
 | `virtual_portfolio.py` | バックエンド | 仮想運用: 写した予測（`prediction_snapshots`）どおりに今の買い方で売買したと仮定した成績を TOPIX と比べる（#1424・ADR-0085）。運用の成功指標を測る層。DB へは書かない。[詳細](MODULE_REFERENCE.md#virtual_portfoliopy) | portfolio_ledger.py、prediction_snapshots.py・database.py（遅延 import） |
 | `index_events.py` | バックエンド | 指数イベント台帳（ADR-0068）。TOPIX の移行措置・新規採用を公表日 as-of で時点再現する。[詳細](MODULE_REFERENCE.md#index_eventspy) | 標準ライブラリのみ（I/O は database・panel は pandas を遅延 import） |
 | `ttm_composite.py` | バックエンド | TTM 行（直近12か月）の合成（ADR-0051）。夜間に `ttm_financial_records` を全置換する。[詳細](MODULE_REFERENCE.md#ttm_compositepy) | corporate_actions.py, database.py, collector_prices.py |
-| `sysmem.py` | バックエンド | プロセスツリーの常駐メモリと物理メモリの実測の唯一の源（Windows は ctypes・Linux は `/proc`）。[詳細](MODULE_REFERENCE.md#sysmempy) | （標準ライブラリのみ） |
+| `sysmem.py` | バックエンド | プロセスツリーの常駐メモリと物理メモリ、全プロセスの CPU 時間の実測の唯一の源（Windows は ctypes・Linux は `/proc`）。[詳細](MODULE_REFERENCE.md#sysmempy) | （標準ライブラリのみ） |
 | `jax_import_guard.py` | バックエンド | Smart App Control が GPU 専用の jaxlib 拡張を遮断しても、CPU の jax を立ち上げる import ガード。[詳細](MODULE_REFERENCE.md#jax_import_guardpy) | （標準ライブラリのみ） |
 | `collector.py` | バックエンド | **オーケストレータ＋後方互換の再エクスポート層**。CLI エントリ（`python collector.py ...`）を保持し、責務別5モジュールの全シンボルと `collector_interim.run_interim_collection` を再エクスポートする（`from collector import X` / `collector.X` は従来どおり）。実体は下記6ファイル | collector_utils/master/financials/prices/disclosures/interim |
 | `collector_utils.py` | バックエンド | 収集系共通の設定定数・ロガー・丸め許容 `rounding_tolerance`・例外文字列から API キーを消す `redact_secrets`。[詳細](MODULE_REFERENCE.md#collector_utilspy) | dotenv |
