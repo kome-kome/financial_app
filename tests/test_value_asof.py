@@ -11,6 +11,7 @@
 """
 import argparse
 import inspect
+import logging
 from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -186,6 +187,73 @@ class TestBuildSnapshots:
             old, new = run(None), run(SOURCES)
             assert old[0] != new[0]
             assert run(SOURCES) is new
+
+
+class TestKeptRowCounts:
+    """置き換えられずに保存値のまま残った行数（#1459）。残った行は 2 つの基準の値が 1 つの列に黙って混ざる。"""
+
+    @staticmethod
+    def _log(caplog, **kw):
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger=ms.__name__):
+            out = _build(**kw)
+        lines = [r.getMessage() for r in caplog.records if "#1459" in r.getMessage()]
+        return out, lines
+
+    @staticmethod
+    def _rows(out, ec):
+        """パネルに入った ec の行数（答えの付いた学習の行＋今日の断面）。"""
+        return sum(ids.count(ec) for ids in out[4].values()) + (ec in out[2])
+
+    @staticmethod
+    def _col(line, fn):
+        return next(p for p in line.split(": ", 1)[1].split(" / ") if p.startswith(fn + " "))
+
+    def test_uncomputable_values_are_counted(self, caplog):
+        """E2 は無配（dps なし）なので div_yield だけが計算不能で残り、ほかの列は置き換わる。"""
+        out, [line] = self._log(caplog)
+        n1, n2 = self._rows(out, "E1"), self._rows(out, "E2")
+        assert self._col(line, "div_yield") == f"div_yield 置換={n1} 残り[終値なし=0 材料なし=0 計算不能={n2} 空欄=0]"
+        assert self._col(line, "pbr") == f"pbr 置換={n1 + n2} 残り[終値なし=0 材料なし=0 計算不能=0 空欄=0]"
+
+    def test_missing_sources_are_counted(self, caplog):
+        out, [line] = self._log(caplog, sources={k: v for k, v in SOURCES.items() if k[0] == "E1"})
+        n1, n2 = self._rows(out, "E1"), self._rows(out, "E2")
+        for fn in VALUE_ASOF_FEATURES:
+            assert self._col(line, fn) == f"{fn} 置換={n1} 残り[終値なし=0 材料なし={n2} 計算不能=0 空欄=0]"
+
+    def test_rows_without_a_close_are_counted(self, caplog):
+        """今日の断面の終値が 0 の社（答えの付く学習の行は終値が要るので、残るのは今日の行だけ）。"""
+        prices = _prices()
+        prices["E1"][-1].close_last = 0.0
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger=ms.__name__):
+            out = build_snapshots(prices, _fins(), {}, {}, FEATS, [], False, 12, 0.0, build_interactions=False,
+                                  return_stock_ids=True, value_sources=SOURCES)
+        [line] = [r.getMessage() for r in caplog.records if "#1459" in r.getMessage()]
+        assert "E1" in out[2]
+        n = self._rows(out, "E1") + self._rows(out, "E2")
+        assert self._col(line, "pbr") == f"pbr 置換={n - 1} 残り[終値なし=1 材料なし=0 計算不能=0 空欄=0]"
+
+    def test_blank_values_are_counted_apart(self, caplog):
+        """`fin_nan_ok`（計測専用）の空欄は置き換えも保存値も使わない。合計が入った行数と合うように分ける。"""
+        out, [line] = self._log(caplog, fins=_fins(pbr=None), fin_nan_ok=True)
+        n1, n2 = self._rows(out, "E1"), self._rows(out, "E2")
+        assert self._col(line, "pbr") == f"pbr 置換={n2} 残り[終値なし=0 材料なし=0 計算不能=0 空欄={n1}]"
+
+    def test_rows_dropped_later_are_not_counted(self, caplog):
+        """置き換えの後で捨てた行（答えも今日の断面も無い行）は数えない＝合計がパネルの行数と一致する。"""
+        out, [line] = self._log(caplog)
+        total = self._rows(out, "E1") + self._rows(out, "E2")
+        for fn in VALUE_ASOF_FEATURES:
+            nums = [int(x.split("=")[1].rstrip("]")) for x in self._col(line, fn).split() if "=" in x]
+            assert sum(nums) == total
+
+    def test_m1_logs_nothing(self, caplog):
+        assert self._log(caplog, sources=None)[1] == []
+
+    def test_other_features_only_log_nothing(self, caplog):
+        assert self._log(caplog, feats=["roe"])[1] == []
 
 
 def test_period_end_price_reproduces_the_stored_values():
