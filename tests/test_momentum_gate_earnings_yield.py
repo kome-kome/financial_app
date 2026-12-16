@@ -78,3 +78,33 @@ class TestWiring:
         job = rd.JOBS["gate:earnings-yield"]
         assert "--earnings-yield" in job.argv and job.parallel_sensitive is True
         assert "--smoke" not in job.argv and job.argv[job.argv.index("--stride") + 1] == "1"
+
+
+class TestValueAsofNeedsEarningsYield:
+    """月末の株価で計算する per は E/P。差し替えない条件と組むと PER と E/P が 1 つの列に混ざる（#1460）。
+
+    本番は `value_sources_for` が止めるが、momentum_gate は材料を直接読むのでその守りを通らない。
+    """
+
+    def test_mixed_condition_stops(self):
+        conds = {"off": G.Cond(False, G.MOM_WINDOW, earnings_yield=False, value_asof=True)}
+        with pytest.raises(SystemExit, match="earnings_yield=False"):
+            G.require_earnings_yield_for_value_asof(conds, ["xgb_m2"])
+
+    @pytest.mark.parametrize("ey, asof", [(True, True), (False, False), (True, False)])
+    def test_other_combinations_pass(self, ey, asof):
+        G.require_earnings_yield_for_value_asof(
+            {"c": G.Cond(False, G.MOM_WINDOW, earnings_yield=ey, value_asof=asof)}, ["xgb_m2", "elasticnet"])
+
+    def test_m1_only_is_not_affected(self):
+        G.require_earnings_yield_for_value_asof(
+            {"c": G.Cond(False, G.MOM_WINDOW, earnings_yield=False, value_asof=True)}, ["risk_return"])
+
+    @pytest.mark.parametrize("mode", ["earnings_yield", "value_asof"])
+    def test_the_axis_modes_pass(self, mode):
+        conds = G.build_conditions(None, **{mode: True})
+        G.require_earnings_yield_for_value_asof(conds, ["xgb_m2", "elasticnet"])
+
+    def test_main_checks_before_loading(self):
+        src = inspect.getsource(G.main)
+        assert src.index("require_earnings_yield_for_value_asof(conds, models)") < src.index("load_value_sources(db)")

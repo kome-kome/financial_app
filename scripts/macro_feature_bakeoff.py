@@ -74,6 +74,7 @@ from scripts.candidate_bakeoff import (  # noqa: E402
     _load_financials,
     _load_prices,
     _thin,
+    production_fin_inputs,
     run_one,
 )
 
@@ -105,8 +106,11 @@ def _macro_cache(db, prices_by_co, macro_names: list) -> dict:
 
 
 def _build(db, args, prices_by_co, fin_by_co, companies, macro_names: list,
-           macro_nan_ok: bool) -> tuple:
-    """M-2 既定 config のまま macro_names だけ差し替えてスナップショットを構築する。"""
+           macro_nan_ok: bool, value_sources: dict | None = None) -> tuple:
+    """M-2 既定 config のまま macro_names だけ差し替えてスナップショットを構築する。
+
+    `fin_by_co` と `value_sources` は本番の前処理を通したもの（`production_fin_inputs`・#1460）を渡す。
+    """
     params = coerce_params(get_plugin("macro_gbdt").params_schema(), {})
     macro_cache = _macro_cache(db, prices_by_co, macro_names)
     samples_by_ym, meta_by_ym, _current, feat_names, ids_by_ym = build_snapshots(
@@ -115,7 +119,7 @@ def _build(db, args, prices_by_co, fin_by_co, companies, macro_names: list,
         params["use_momentum"], params["momentum_window"], params["min_coverage"],
         build_interactions=False, macro_nan_ok=macro_nan_ok,
         price_features=list(params.get("price_features") or []),
-        return_stock_ids=True,
+        return_stock_ids=True, value_sources=value_sources,
     )
     return _thin(samples_by_ym, meta_by_ym, ids_by_ym, args.stride) + (feat_names,)
 
@@ -201,14 +205,15 @@ def main() -> None:
     try:
         prices_by_co = _load_prices(args.allow_full_pull)
         fin_by_co, companies = _load_financials(db)
+        fin_by_co, value_sources = production_fin_inputs(db, fin_by_co)   # 本番の M-2 / M-6 と同じ（#1460）
         print(f"panel src: price_cos={len(prices_by_co)} fin_cos={len(fin_by_co)} "
-              f"companies={len(companies)}", flush=True)
+              f"companies={len(companies)} value_asof={'on' if value_sources is not None else 'off'}", flush=True)
 
         # ── 1. strict 母集団への影響（#381 の律速チェック）───────────────────────
         strict = {}
         for cond, names in conds.items():
             s, _m, _i, feats = _build(db, args, prices_by_co, fin_by_co, companies,
-                                      names, macro_nan_ok=False)
+                                      names, macro_nan_ok=False, value_sources=value_sources)
             strict[cond] = {"months": len(s), "samples": sum(len(v) for v in s.values()),
                             "n_features": len(feats)}
             print(f"[strict/{cond}] months={strict[cond]['months']} "
@@ -219,7 +224,7 @@ def main() -> None:
         results: dict[str, dict] = {}
         for cond, names in conds.items():
             s, m, i, feats = _build(db, args, prices_by_co, fin_by_co, companies,
-                                    names, macro_nan_ok=True)
+                                    names, macro_nan_ok=True, value_sources=value_sources)
             print(f"[{cond}] months={len(s)} samples={sum(len(v) for v in s.values())} "
                   f"features={len(feats)}", flush=True)
             for model in MODELS:
