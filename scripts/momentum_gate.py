@@ -2467,6 +2467,22 @@ def inner_cv_score_decision(sigs: dict, alpha: float, model: str = "elasticnet",
             "rank_ic_better": ic_better, "short_side_spread_worse": short_worse, "alpha": alpha}
 
 
+def require_earnings_yield_for_value_asof(conds: dict, models: list[str]) -> None:
+    """M-2 / M-6 に、割安の 4 列を月末の株価で計算する（`value_asof`）のに per を E/P へ差し替えない
+    （`earnings_yield=False`）条件があれば止める（#1460）。
+
+    月末の株価で計算する per の列は E/P。差し替えない条件では、計算できた行は E/P・できなかった行は PER のまま
+    1 つの列に混ざる。本番は `value_sources_for` が同じ組み合わせで ValueError を出すが、ここは材料を
+    `load_value_sources` で直接読むのでその守りを通らない。M-1 はどちらの軸も使わないので対象外。
+    """
+    if not any(MODEL_SPECS[m][2] != "m1" for m in models):
+        return
+    bad = sorted(name for name, c in conds.items() if c.value_asof and not c.earnings_yield)
+    if bad:
+        raise SystemExit(f"中止: 条件 {', '.join(bad)} は value_asof=True で earnings_yield=False。月末の株価で計算する "
+                         "per は E/P なので、PER と E/P が 1 つの列に混ざります（本番の value_sources_for と同じ守り・#1460）")
+
+
 def value_asof_decision(common_results: dict, models: list[str] = VALUE_ASOF_MODELS,
                         cond: str = "asof", base: str = VALUE_ASOF_BASE_COND) -> dict:
     """事前登録（`docs/prereg/value-asof.md` §4）の判定を、共通域の期別系列から機械的に出す（#1420）。
@@ -3164,6 +3180,7 @@ def main() -> None:
                                  macro_demean=args.macro_demean)
     except ValueError as e:
         raise SystemExit(str(e))
+    require_earnings_yield_for_value_asof(conds, models)
     # 列数モードの分母は本番値（プラグイン既定）。**ここで数値を書き写さない**。
     prod_max_features = coerce_params(
         get_plugin(MODEL_SPECS[models[0]][0]).params_schema(), {}).get("max_features")
