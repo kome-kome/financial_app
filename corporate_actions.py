@@ -244,7 +244,56 @@ REGISTERED_SPLITS: dict = {
     # 1 株利益から逆算した株数も 2026-03 期の約 509 万株から 2026-09 中間期の約 1,964 万株へ動いている。
     "E04232": (("2026-09-29", 1.0 / 4.0,
                 "ロジネットジャパン(9027) 1:4 株式分割・効力 2026-10-01・適時開示 2026-09-15・#1254"),),
+    # フロンティア（4250・福証単独）: 1 株を 2 株へ分割。基準日 2025-11-30（日曜）・効力 2025-12-01（2025-10-15
+    # 発表）。権利落ち 2025-11-27 は Yahoo の split イベント（2:1）の日とも合う。株数も 2025-11 期の通期 694,600 株 →
+    # 2026-05 の半期 1,389,200 株。株価の段差は権利落ち日より早い（下の REGISTERED_SPLIT_PRICE_STEPS・#1451）。
+    "E34221": (("2025-11-27", 1.0 / 2.0,
+                "フロンティア(4250) 1:2 株式分割・基準日 2025-11-30・効力 2025-12-01・2025-10-15 発表・#1451"),),
 }
+
+# 登録した分割のうち、**DB の株価の単位が権利落ち日と違う日に変わっている**もの（#1451）。
+# {(edinet_code, 権利落ち日): (単位が変わる日＝その日から分割後の単位, 根拠)}
+#
+# Yahoo は分割の権利落ち日より前の数日だけを調整して返すことがある（実例 4250: split イベントは 2025-11-27 なのに、
+# 終値は 11-19 の 1,310 円 → 11-20 の 655 円で半分になり、adjclose も同じ値）。権利落ち日の前後だけを見ると
+# 「もう直っている」と誤り、株価が分割前のままの過去の行に F だけが入る。ここに登録した日を、株価が直っているかの
+# 判定（`registered_split_price_state`）と修復の境目（`scripts/repair_registered_splits.py`）に使う。
+# **F・TTM の窓は権利落ち日のまま**（会社の分割の日は動かない）。登録は株価の履歴で段差の日を確かめてから。
+REGISTERED_SPLIT_PRICE_STEPS: dict = {
+    ("E34221", "2025-11-27"): ("2025-11-20", "Yahoo の終値が 2025-11-19 の 1,310 円 → 11-20 の 655 円（#1451）"),
+}
+
+# 登録した分割の修復で、「単位が混ざっている」判定（分割と同じ大きさの週の動き）から外す、**本物の値動きと
+# 確かめた行**（#1451）。{(edinet_code, 権利落ち日): {週次の trade_date: 根拠}}。その行を除いて前後をつなぐので、
+# 急騰して戻った 1 週（入りと戻りの 2 つの動き）を 1 件で外せる。1:2 の分割は境目が 1.41 倍と低く、小型株の 1 週の
+# 急騰に掛かる。**単位が変わったなら水準が続く**——その週だけ跳ねて戻り、出来高もその週だけ多いことを確かめてから足す。
+REGISTERED_SPLIT_ACCEPTED_MOVES: dict = {
+    ("E34221", "2025-11-27"): {
+        "2024-02-02": "1,182 → 1,700 → 1,239 円の 1 週だけの急騰・出来高 12,500 株（前後は 1,900・6,700）・#1451",
+    },
+}
+
+
+def registered_accepted_moves(edinet_code: str, ex_date: str) -> frozenset:
+    """`REGISTERED_SPLIT_ACCEPTED_MOVES` に登録した、その分割の判定から外す行の日付。"""
+    return frozenset(REGISTERED_SPLIT_ACCEPTED_MOVES.get((edinet_code, ex_date), ()))
+
+
+# 登録した分割の株価の単位を確かめるとき、境目より前を何週さかのぼって同じ大きさの段差を探すか（#1451）。
+# 9027・4250 とも段差は境目の 1 週以内。長くすると、ふつうの値動きの大きい週を拾って正しい登録まで止める。
+PRICE_STEP_LOOKBACK_WEEKS = 8
+
+
+def registered_price_step(edinet_code: str, ex_date: str) -> str:
+    """登録した分割で、DB の株価が分割後の単位になる日。`REGISTERED_SPLIT_PRICE_STEPS` に無ければ権利落ち日。"""
+    step = REGISTERED_SPLIT_PRICE_STEPS.get((edinet_code, ex_date))
+    return step[0] if step else ex_date
+
+
+def has_same_size_step(closes: list, factor: float) -> bool:
+    """並んだ終値の隣どうしに、分割と同じ大きさの段差（下向き・上向き）があるか。純関数（#1254・#1451）。"""
+    return any(not _nearer_one(b / a, f) for a, b in zip(closes, closes[1:]) if a and b
+               for f in (factor, 1.0 / factor))
 
 
 def withheld_official_events(edinet_code: str, events: list) -> list:
@@ -2376,18 +2425,30 @@ def load_price_series(db, *, min_hole_days: int) -> dict:
 def registered_split_price_state(db, edinet_code: str, ex_date: str, factor: float) -> tuple:
     """登録した分割の前の株価が、分割後の単位へ直っているか。戻り値は `(理由, 直前, 直後)`（週次の終値）。
 
-    理由は、直っていれば None、前後どちらかの株価が無ければ `no_price`、前後の比が 1 より分割の比に近ければ
-    `price_not_adjusted`。週は最終営業日（`trade_date`）で前後に分ける。台帳（入れてよいか）と修復
-    （`scripts/repair_registered_splits.py`・直すべきか）が同じ判定を使う。
+    境目は `registered_price_step`（段差の日の登録が無ければ権利落ち日）。理由は、直っていれば None、前後どちらかの
+    株価が無ければ `no_price`、前後の比が 1 より分割の比に近ければ `price_not_adjusted`、境目の前後は釣り合って
+    いるのに、その前 `PRICE_STEP_LOOKBACK_WEEKS` 週の中に同じ大きさの段差があれば `step_off_ex_date`（段差が境目と
+    ずれている＝段差の日を登録していない・#1451）。週は最終営業日（`trade_date`）で前後に分ける。台帳（入れて
+    よいか）と修復（`scripts/repair_registered_splits.py`・直すべきか）が同じ判定を使う。
     """
+    from datetime import date, timedelta
+
     from database import StockPriceWeekly as W
 
+    boundary = registered_price_step(edinet_code, ex_date)
     q = db.query(W.close_last).filter(W.edinet_code == edinet_code, W.trade_date.isnot(None))
-    before = q.filter(W.trade_date < ex_date).order_by(W.trade_date.desc()).limit(1).scalar()
-    after = q.filter(W.trade_date >= ex_date).order_by(W.trade_date).limit(1).scalar()
+    before = q.filter(W.trade_date < boundary).order_by(W.trade_date.desc()).limit(1).scalar()
+    after = q.filter(W.trade_date >= boundary).order_by(W.trade_date).limit(1).scalar()
     if not before or not after:
         return "no_price", before, after
-    return (None if _nearer_one(after / before, factor) else "price_not_adjusted"), before, after
+    if not _nearer_one(after / before, factor):
+        return "price_not_adjusted", before, after
+    since = (date.fromisoformat(boundary) - timedelta(weeks=PRICE_STEP_LOOKBACK_WEEKS)).isoformat()
+    accepted = registered_accepted_moves(edinet_code, ex_date)
+    window = [c for c, d in db.query(W.close_last, W.trade_date).filter(
+        W.edinet_code == edinet_code, W.trade_date >= since, W.trade_date < boundary).order_by(W.trade_date)
+        if str(d)[:10] not in accepted]
+    return ("step_off_ex_date" if has_same_size_step(window + [after], factor) else None), before, after
 
 
 def _with_registered_splits(db, rows: Sequence[AnnualRow], official: Mapping[str, Sequence[tuple[str, float]]],
@@ -2399,6 +2460,8 @@ def _with_registered_splits(db, rows: Sequence[AnnualRow], official: Mapping[str
     - `official_available`: J-Quants がその社の行を返している。公式の値と登録で同じ分割を 2 回掛けうる
     - `no_price` / `price_not_adjusted`（`registered_split_price_state`）: 株価の単位を確かめられない（分割の前に
       登録した間もここ）か、まだ分割前の単位（`scripts/repair_registered_splits.py` で直す）
+    - `step_off_ex_date`（同上）: 株価の段差が権利落ち日より前にずれている。段差の日を
+      `REGISTERED_SPLIT_PRICE_STEPS` へ登録してから修復する（#1451）
 
     通期行の無い社は、F を掛ける行が無いので何もしない。
     """

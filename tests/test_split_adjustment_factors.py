@@ -1033,6 +1033,35 @@ class TestRegisteredSplitReachesTheTable:
         assert self._factors(db) == {}
         assert "を入れなかった（official_available）" in caplog.text
 
+    def _seed_weeks(self, db, make_fin, closes):
+        _seed_split_company(db, make_fin)
+        for year, bps in ((2025, 2000.0), (2026, 2200.0)):
+            db.add(make_fin(edinet_code=self.EC, year=year, period_end=date(year, 3, 31), issued_shares=1000.0,
+                            bs_bps=bps, bs_total_equity=bps * 1000.0, pl_eps=100.0, dps=20.0, stock_price=200.0,
+                            per=2.0, pbr=0.1, div_yield=10.0, market_cap=0.2))
+        for (ws, td), close in zip((("2026-09-07", "2026-09-11"), ("2026-09-14", "2026-09-18"),
+                                    ("2026-09-21", "2026-09-25"), ("2026-09-28", "2026-10-02")), closes):
+            db.add(StockPriceWeekly(edinet_code=self.EC, week_start=ws, trade_date=td, close_last=close))
+        db.commit()
+
+    def test_step_before_the_ex_date_does_not_enter(self, db, make_fin, registered, caplog):
+        """段差が権利落ち日の 1 週前（Yahoo が直前の数日だけ調整した・#1451）。前後 1 週だけ見ると直って見える。"""
+        self._seed_weeks(db, make_fin, (4990.0, 4990.0, 1247.5, 1270.0))
+        with caplog.at_level("WARNING", logger="collector"):
+            rebuild_split_adjustment_factors(db)
+        assert self._factors(db) == {}
+        assert "登録表の分割 %s %s を入れなかった（step_off_ex_date）" % (self.EC, self.EX) in caplog.text
+
+    @pytest.mark.parametrize("closes, want", [((1247.5, 1247.5, 1250.0, 1270.0), 4.0),     # 直した後
+                                              ((4990.0, 4990.0, 1250.0, 1270.0), None)])  # 直す前
+    def test_registered_step_date_is_where_the_price_is_judged(self, db, make_fin, registered, monkeypatch,
+                                                                closes, want):
+        """段差の日を登録すると、その日の前後で判定する。F の日付（権利落ち日）は動かない。"""
+        monkeypatch.setattr(C, "REGISTERED_SPLIT_PRICE_STEPS", {(self.EC, self.EX): ("2026-09-22", "テスト")})
+        self._seed_weeks(db, make_fin, closes)
+        rebuild_split_adjustment_factors(db)
+        assert self._factors(db) == ({2025: pytest.approx(want), 2026: pytest.approx(want)} if want else {})
+
     def test_company_without_annual_rows_is_silent(self, db, make_fin, registered, caplog):
         """F を掛ける行が無い社（通期行が無い）は、入れもせず警告も出さない。"""
         _seed_split_company(db, make_fin)
@@ -1050,6 +1079,23 @@ class TestRegisteredSplitReachesTheTable:
                 # 1.5 倍より小さい分割は、週をまたぐ値動きと見分けられない（株価が直っているかを比で判定する）
                 assert factor > 0 and max(factor, 1 / factor) >= 1.5 and reason
         assert [(d, f) for d, f, _ in C.REGISTERED_SPLITS["E04232"]] == [("2026-09-29", 0.25)]
+        assert [(d, f) for d, f, _ in C.REGISTERED_SPLITS["E34221"]] == [("2025-11-27", 0.5)]
+
+    def test_real_price_steps_are_well_formed(self):
+        """段差の日は登録した分割にだけ付け、権利落ち日より前の 30 日以内（Yahoo が直前の数日だけ調整した範囲）。"""
+        for (ec, ex_date), (step, reason) in C.REGISTERED_SPLIT_PRICE_STEPS.items():
+            assert ex_date in {d for d, _, _ in C.REGISTERED_SPLITS.get(ec, ())} and reason
+            gap = (date.fromisoformat(ex_date) - date.fromisoformat(step)).days
+            assert 0 < gap <= 30
+        assert C.registered_price_step("E34221", "2025-11-27") == "2025-11-20"
+        assert C.registered_price_step("E04232", "2026-09-29") == "2026-09-29"
+
+    def test_real_accepted_moves_are_well_formed(self):
+        """判定から外す行は登録した分割にだけ付け、境目より前の読める日付・根拠は空でない（#1451）。"""
+        for (ec, ex_date), moves in C.REGISTERED_SPLIT_ACCEPTED_MOVES.items():
+            assert ex_date in {d for d, _, _ in C.REGISTERED_SPLITS.get(ec, ())} and moves
+            for d, reason in moves.items():
+                assert date.fromisoformat(d).isoformat() == d and d < C.registered_price_step(ec, ex_date) and reason
 
 
 class TestPostPeriodReachesTheTable:

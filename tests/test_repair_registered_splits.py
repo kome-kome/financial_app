@@ -139,6 +139,69 @@ class TestNothingIsWritten:
             R.run(world)
 
 
+class TestPriceStepBeforeTheExDate:
+    """DB の株価の段差が権利落ち日より前にずれている社（Yahoo が直前の数日だけ調整した・実例 4250・#1451）。
+
+    権利落ち日の前後だけを見ると「もう直っている」と誤り、修復は何もせず台帳が F だけを入れる。
+    """
+    LATE_EX = DAY[8]                                       # 翌週の火曜が権利落ち。段差は DAY[1] にある
+
+    @pytest.fixture
+    def late(self, world, monkeypatch):
+        monkeypatch.setattr(C, "REGISTERED_SPLITS", {EC: ((self.LATE_EX, 0.25, "テスト用の登録"),)})
+        for ec, close in ((EC, 1000.0), (OTHER, 4000.0)):
+            world.add(StockPriceWeekly(edinet_code=ec, week_start=DAY[7], trade_date=DAY[9], close_last=close,
+                                       volume_sum=5.0, turnover_sum=5 * close, n_days=3))
+        world.commit()
+        return world
+
+    def test_unregistered_step_is_refused(self, late, tmp_path):
+        before = snapshot(late, EC)
+        rep = R.run(late, apply=True, backup_dir=tmp_path)
+        late.expire_all()
+        assert rep["items"][0]["status"] == R.REFUSED and not rep["applied"]
+        assert "REGISTERED_SPLIT_PRICE_STEPS" in rep["items"][0]["detail"]
+        assert snapshot(late, EC) == before
+        assert C.registered_split_price_state(late, EC, self.LATE_EX, 0.25)[0] == "step_off_ex_date"
+
+    def test_registered_step_is_the_boundary(self, late, tmp_path, monkeypatch):
+        monkeypatch.setattr(C, "REGISTERED_SPLIT_PRICE_STEPS", {(EC, self.LATE_EX): (EX, "テスト用の段差の日")})
+        other = snapshot(late, OTHER)
+        rep = R.run(late, apply=True, backup_dir=tmp_path)
+        late.expire_all()
+        daily, weekly = snapshot(late, EC)
+        assert rep["applied"] and rep["items"][0]["status"] == R.PENDING
+        assert daily == [(DAY[-7], 1000.0, 40.0), (DAY[-6], 1000.0, 40.0), (DAY[0], 1000.0, 40.0),
+                         (DAY[1], 1000.0, None), (DAY[2], 1000.0, 8.0)]
+        assert weekly[-1] == (DAY[9], 1000.0, 5.0, 5000.0, 3)            # 段差の日より後は触らない
+        assert snapshot(late, OTHER) == other
+        assert C.registered_split_price_state(late, EC, self.LATE_EX, 0.25)[0] is None
+        assert R.run(late, apply=True, backup_dir=tmp_path)["items"][0]["status"] == R.DONE
+
+
+class TestAcceptedMove:
+    """1 週だけ跳ねて戻った本物の値動きは、確かめて登録すれば「単位が混ざっている」から外れる（#1451）。"""
+
+    @pytest.fixture
+    def spike(self, world):
+        world.add(StockPriceWeekly(edinet_code=EC, week_start="2023-01-09", trade_date="2023-01-13", close_last=7000.0,
+                                   volume_sum=50.0, turnover_sum=350000.0, n_days=5))
+        world.commit()
+        return world
+
+    def test_unregistered_spike_is_refused(self, spike, tmp_path):
+        rep = R.run(spike, apply=True, backup_dir=tmp_path)
+        assert rep["items"][0]["status"] == R.REFUSED and "混ざっている" in rep["items"][0]["detail"]
+
+    def test_registered_spike_is_skipped_only_for_that_split(self, spike, tmp_path, monkeypatch):
+        monkeypatch.setattr(C, "REGISTERED_SPLIT_ACCEPTED_MOVES", {(EC, EX): {"2023-01-13": "テスト用の急騰"}})
+        rep = R.run(spike, apply=True, backup_dir=tmp_path)
+        spike.expire_all()
+        assert rep["applied"] and rep["items"][0]["status"] == R.PENDING
+        assert snapshot(spike, EC)[1][1] == ("2023-01-13", 1750.0, 200.0, 350000.0, 5)   # 急騰の週も同じく換算
+        assert C.registered_accepted_moves(EC, "2099-01-01") == frozenset()
+
+
 def test_two_splits_are_converted_oldest_first(world, tmp_path, monkeypatch):
     """同じ社の 2 回の分割は古い方から直す（新しい方の判定が、直した後の行を見る）。"""
     monkeypatch.setattr(C, "REGISTERED_SPLITS",
