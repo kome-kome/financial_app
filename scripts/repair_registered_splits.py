@@ -11,6 +11,9 @@ Yahoo も分割を持っていなければ過去の株価を直さない（実�
 
 ここは、会社の発表で確かめて登録した比（`corporate_actions.REGISTERED_SPLITS`）だけを根拠に、権利落ち日より
 前の行を換算する。**登録に無い社は直さない**（株価の段差だけでは本物の暴落と見分けられない）。
+DB の株価の段差が権利落ち日より前にずれている社（Yahoo が権利落ち日の直前の数日だけを調整して返した・実例 4250）は、
+段差の日を `corporate_actions.REGISTERED_SPLIT_PRICE_STEPS` へ登録し、その日を境目にする（#1451）。登録が無いまま
+ずれた段差が見つかれば拒否する。
 
 ## 直すもの
 
@@ -73,30 +76,35 @@ def _rows(db, sql: str, **params) -> list:
     return [dict(r._mapping) for r in db.execute(sqla_text(sql), params)]
 
 
-def has_same_size_step(closes: list, factor: float) -> bool:
-    """並んだ終値の隣どうしに、分割と同じ大きさの段差（下向き・上向き）があるか。純関数。"""
-    return any(not C._nearer_one(b / a, f) for a, b in zip(closes, closes[1:]) if a and b
-               for f in (factor, 1.0 / factor))
+has_same_size_step = C.has_same_size_step   # 唯一の定義は台帳（株価の単位の判定と共有・#1451）
 
 
 def judge(db, ec: str, ex_date: str, factor: float) -> tuple:
     """`(状態, 説明)`。直すのは PENDING だけ。"""
     why, before, after = C.registered_split_price_state(db, ec, ex_date, factor)
-    at = f"権利落ち日の前後の週次終値 {before} → {after}"
+    boundary = C.registered_price_step(ec, ex_date)
+    at = (f"権利落ち日の前後の週次終値 {before} → {after}" if boundary == ex_date
+          else f"株価の段差の日 {boundary}（権利落ち日 {ex_date} とは別に登録）の前後の週次終値 {before} → {after}")
     if why == "no_price":
         return REFUSED, f"{at}（前後どちらかの株価が無い）"
+    if why == "step_off_ex_date":
+        return REFUSED, (f"{at}（その前の {C.PRICE_STEP_LOOKBACK_WEEKS} 週に同じ大きさの段差がある＝段差が権利落ち日と"
+                         "ずれている。株価の履歴で段差の日を確かめ、corporate_actions.REGISTERED_SPLIT_PRICE_STEPS へ"
+                         "登録してから回す・#1451）")
     if why is None:
         return DONE, at
     for table, rows, col in (
-            ("日次", _rows(db, _DAILY + " AND trade_date < :ex ORDER BY trade_date", ec=ec, ex=ex_date), "close"),
-            ("週次", _rows(db, _WEEKLY + " AND trade_date < :ex ORDER BY week_start", ec=ec, ex=ex_date), "close_last")):
-        if has_same_size_step([r[col] for r in rows], factor):
-            return REFUSED, f"{at}（{table}の権利落ち日より前にも同じ大きさの段差がある＝単位が混ざっている）"
+            ("日次", _rows(db, _DAILY + " AND trade_date < :ex ORDER BY trade_date", ec=ec, ex=boundary), "close"),
+            ("週次", _rows(db, _WEEKLY + " AND trade_date < :ex ORDER BY week_start", ec=ec, ex=boundary), "close_last")):
+        accepted = C.registered_accepted_moves(ec, ex_date)   # 本物の値動きと確かめた行は除く（#1451）
+        if has_same_size_step([r[col] for r in rows if str(r["trade_date"])[:10] not in accepted], factor):
+            return REFUSED, f"{at}（{table}の境目より前にも同じ大きさの段差がある＝単位が混ざっている）"
     return PENDING, at
 
 
 def execute(db, ec: str, ex_date: str, factor: float) -> dict:
-    """権利落ち日より前の行を換算する（**確定しない**）。"""
+    """境目（`C.registered_price_step`・ふつうは権利落ち日）より前の行を換算する（**確定しない**）。"""
+    ex_date = C.registered_price_step(ec, ex_date)
     params = {"ec": ec, "ex": ex_date, "f": factor}
     n_daily = db.execute(sqla_text(
         "UPDATE stock_price_daily SET close = close * :f, volume = volume / :f "
