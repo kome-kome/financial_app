@@ -18,7 +18,7 @@ import logging
 import math
 import statistics
 import sys
-from collections import OrderedDict, defaultdict, namedtuple
+from collections import Counter, OrderedDict, defaultdict, namedtuple
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import Any
@@ -1237,6 +1237,26 @@ def value_features_at(src: ValueSource, close: float) -> dict[str, float]:
     return {k: v for k, v in out.items() if v is not None}
 
 
+VALUE_ASOF_KEPT_REASONS = (("no_close", "終値なし"), ("no_source", "材料なし"),
+                           ("uncomputable", "計算不能"), ("blank", "空欄"))
+
+
+def format_value_asof_counts(counts: dict) -> str:
+    """割安の列ごとに、月末の株価へ置き換えた行数と保存値のまま残った行数（理由別）を 1 行にする（#1459）。
+
+    数えるのはパネルに入った行（答えの付いた学習の行と今日の断面）だけ。残った行は決算期末の株価の値が
+    月末の株価の値と 1 つの列に混ざる。夜間ログで前の晩と比べられるよう、列と理由の並びは固定する。
+    """
+    parts = []
+    for fn in VALUE_ASOF_FEATURES:
+        c = counts.get(fn)
+        if c is None:
+            continue
+        kept = " ".join(f"{label}={c.get(key, 0)}" for key, label in VALUE_ASOF_KEPT_REASONS)
+        parts.append(f"{fn} 置換={c.get('replaced', 0)} 残り[{kept}]")
+    return "割安の指標を月末の株価へ置き換えた行数（#1459）: " + " / ".join(parts)
+
+
 def fill_fin_blanks(fin_by_co: dict, sources: dict) -> tuple[dict, dict[str, int]]:
     """「無い」と確かめた空欄を 0 で埋めた財務の写しと、列ごとに埋めた行数を返す（#950）。
 
@@ -1668,6 +1688,8 @@ def _build_snapshots_impl(
     # 各月末の株価で計算する列の位置（#1420）。fin_row は fin_features と同じ並び
     value_cols = ({f: i for i, f in enumerate(fin_features) if f in VALUE_ASOF_FEATURES}
                   if value_sources is not None else {})
+    # 置き換えた行と、保存値（決算期末の株価）のまま残った行の数を列・理由ごとに（#1459）
+    value_counts: dict[str, Counter] = {fn: Counter() for fn in value_cols}
 
     n_companies = len(prices_by_co)
     # 社は edinet_code 順に回す（Issue #954）。各月の行はこのループの順に積まれ、辞書の
@@ -1719,14 +1741,26 @@ def _build_snapshots_impl(
                 fin_row.append(float(v))
             if not ok:
                 continue
-            if value_cols and closes[snap_idx] and closes[snap_idx] > 0:
-                src = value_sources.get((edinet_code, to_date_str(fin_rec.period_end)))
-                if src is not None:
-                    vals = value_features_at(src, float(closes[snap_idx]))
-                    for fn, i in value_cols.items():
-                        # 元が空欄（NaN）の値は埋めない＝空欄の扱いは fin_nan_ok だけが決める
-                        if fn in vals and fin_row[i] == fin_row[i]:
-                            fin_row[i] = float(vals[fn])
+            # 列ごとの行き先（#1459）。パネルに入った行だけを最後に value_counts へ足す
+            value_status: dict[str, str] = {}
+            if value_cols:
+                has_close = bool(closes[snap_idx] and closes[snap_idx] > 0)
+                src = (value_sources.get((edinet_code, to_date_str(fin_rec.period_end)))
+                       if has_close else None)
+                vals = {} if src is None else value_features_at(src, float(closes[snap_idx]))
+                for fn, i in value_cols.items():
+                    # 元が空欄（NaN）の値は埋めない＝空欄の扱いは fin_nan_ok だけが決める
+                    if fin_row[i] != fin_row[i]:
+                        value_status[fn] = "blank"
+                    elif not has_close:
+                        value_status[fn] = "no_close"
+                    elif src is None:
+                        value_status[fn] = "no_source"
+                    elif fn not in vals:
+                        value_status[fn] = "uncomputable"
+                    else:
+                        fin_row[i] = float(vals[fn])
+                        value_status[fn] = "replaced"
 
             macro_row: list[float] = []
             macro_dict: dict[str, float] = {}
@@ -1793,6 +1827,9 @@ def _build_snapshots_impl(
                 if return_no_future_rows:
                     # 計測専用（#1197）: その行の特徴量も（消えた行にも予想を出すため）
                     no_future_rows_by_ym[snap_ym].append((edinet_code, feat_row, industry, size_val))
+            if labelled or is_current:
+                for fn, status in value_status.items():
+                    value_counts[fn][status] += 1
 
             if is_current:
                 comp = companies.get(edinet_code)
@@ -1806,6 +1843,8 @@ def _build_snapshots_impl(
                 })
 
     progress.emit("スナップショットを構築", n_companies, n_companies)
+    if value_counts:
+        logger.info("%s", format_value_asof_counts(value_counts))
     out: tuple = (dict(samples_by_ym), dict(sample_meta_by_ym), current_snaps, all_feat_names)
     if return_stock_ids:
         out += (dict(stock_ids_by_ym),)
