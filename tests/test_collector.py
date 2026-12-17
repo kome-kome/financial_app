@@ -1825,6 +1825,31 @@ _JAPANPOST_S100YE7T = [
 ]
 
 
+# 1950 日本電設工業（S100YGLL）: 建設業の様式で、経営指標等も完成工事高だけ
+_NIHON_DENSETSU_S100YGLL = [
+    _DEI_TRUE,
+    ("jpcrp_cor:NetSalesOfCompletedConstructionContractsSummaryOfBusinessResults", "CurrentYearDuration", "229207000000"),
+    ("jpcrp_cor:NetSalesOfCompletedConstructionContractsSummaryOfBusinessResults",
+     "CurrentYearDuration_NonConsolidatedMember", "183669000000"),
+    ("jppfs_cor:NetSalesOfCompletedConstructionContractsCNS", "CurrentYearDuration", "229207000000"),
+]
+# 9946 ミニストップ（S100Y4UH）: 営業総収入。単体の営業収入・売上高は内訳（連結を作る書類なので採らない）
+_MINISTOP_S100Y4UH = [
+    _DEI_TRUE,
+    ("jpcrp_cor:GrossOperatingRevenueSummaryOfBusinessResults", "CurrentYearDuration", "91788000000"),
+    ("jppfs_cor:GrossOperatingRevenue", "CurrentYearDuration", "91788000000"),
+    ("jppfs_cor:OperatingRevenue2", "CurrentYearDuration_NonConsolidatedMember", "27542000000"),
+    ("jppfs_cor:NetSales", "CurrentYearDuration_NonConsolidatedMember", "43082000000"),
+]
+# 8508 Jトラスト（S100XSDT）: IFRS の営業収益（単数形のタグ）
+_JTRUST_S100XSDT = [
+    _DEI_TRUE,
+    ("jpcrp_cor:OperatingRevenueIFRSSummaryOfBusinessResults", "CurrentYearDuration", "124265000000"),
+    ("jpigp_cor:OperatingRevenueIFRS", "CurrentYearDuration", "124265000000"),
+    ("jpigp_cor:OtherOperatingRevenueIFRS", "CurrentYearDuration", "37401000000"),
+]
+
+
 class TestIndustrySpecificRevenue:
     """損益計算書に NetSales 等を持たない業種の売上の合計を採る（#1468）。行の並びに依存しない。"""
 
@@ -1838,8 +1863,12 @@ class TestIndustrySpecificRevenue:
         (_HAKUHODO_S100YHXU, 861003000000.0),     # 持株会社の単体の営業収益ではない
         (_SKYMARK_S100YJR8, 110441000000.0),
         (_MATSUI_S100YFPS, 52660000000.0),
+        (_NIHON_DENSETSU_S100YGLL, 229207000000.0),
+        (_MINISTOP_S100Y4UH, 91788000000.0),
+        (_JTRUST_S100XSDT, 124265000000.0),
     ], ids=["construction", "construction-both", "electric", "operating-revenue2", "operating-revenue2-pl",
-            "revenue-summary", "single-entity-summary", "single-entity-securities"])
+            "revenue-summary", "single-entity-summary", "single-entity-securities",
+            "completed-construction-only", "gross-operating-revenue", "ifrs-operating-revenue"])
     def test_total_revenue_is_taken(self, rows, revenue, order):
         assert _parse(rows, order)["pl"]["revenue"] == revenue
 
@@ -1861,6 +1890,15 @@ class TestIndustrySpecificRevenue:
                 ("jppfs_cor:NetSales", "CurrentYearDuration", "100"),
                 (f"jpcrp_cor:{fallback}", "CurrentYearDuration", "200")]
         assert _parse(rows, order)["pl"]["revenue"] == 100.0
+
+    @_ORDERS
+    @pytest.mark.parametrize("partial", sorted(collector_financials._REVENUE_PARTIAL_TAGS))
+    def test_partial_tag_loses_to_another_total(self, partial, order):
+        """売上の一部のことがあるタグ（営業収入・完成工事高）は、ほかの合計のタグに負ける（コンビニの営業総収入）。"""
+        rows = [_DEI_TRUE,
+                ("jpcrp_cor:NetSalesSummaryOfBusinessResults", "CurrentYearDuration", "300"),
+                (f"jpcrp_cor:{partial}", "CurrentYearDuration", "100")]
+        assert _parse(rows, order)["pl"]["revenue"] == 300.0
 
     def test_fallback_tags_are_revenue_tags(self):
         for tag in collector_financials._REVENUE_FALLBACK_TAGS:

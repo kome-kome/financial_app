@@ -489,6 +489,12 @@ class FinancialRecord(Base):
         "NetSalesSummaryOfBusinessResults",
         "OperatingRevenue2", "OperatingRevenue2SummaryOfBusinessResults",
         "OperatingRevenuesSummaryOfBusinessResults", "RevenueSummaryOfBusinessResults",
+        # 同上の2回目（#1468）。完成工事高だけの建設業（日本電設 S100YGLL・東洋エンジ S100YI4K・新日本空調
+        # S100YDMT・レイズネクスト S100YDME）、営業総収入のコンビニ（ミニストップ S100Y4UH）、IFRS の営業収益
+        # （Jトラスト S100XSDT）
+        "NetSalesOfCompletedConstructionContractsSummaryOfBusinessResults",
+        "GrossOperatingRevenue", "GrossOperatingRevenueSummaryOfBusinessResults",
+        "OperatingRevenueIFRS", "OperatingRevenueIFRSSummaryOfBusinessResults",
     ]})  # 売上高
     pl_cost_of_sales        = Column(Float, info={"xbrl": ["CostOfSales", "CostOfSalesIFRS"]})  # 売上原価
     pl_gross_profit         = Column(Float, info={"xbrl": ["GrossProfit", "GrossProfitIFRS"]})  # 売上総利益

@@ -399,15 +399,24 @@ def _context_priority(ctx: str) -> int:
 # 売上の列に #1468 で足した業種独特・経営指標等のタグ（`database.FinancialRecord.pl_revenue`）は、損益計算書の
 # 売上のタグ（`NetSales` 等）を持たない社のためのもの。両方ある書類では損益計算書の値を採る（今ある社の売上を
 # 置き換えない）。
-_REVENUE_FALLBACK_TAGS = frozenset({
-    "NetSalesSummaryOfBusinessResults", "OperatingRevenue2", "OperatingRevenue2SummaryOfBusinessResults",
-    "OperatingRevenuesSummaryOfBusinessResults", "RevenueSummaryOfBusinessResults",
+# うち `_REVENUE_PARTIAL_TAGS` は売上の一部のことがあるので、同じ書類にほかの合計のタグがあれば、さらに負ける:
+# 営業収入はコンビニでは営業総収入の内訳（ミニストップ S100Y4UH）、完成工事高は兼業事業の売上を含まない。
+_REVENUE_PARTIAL_TAGS = frozenset({
+    "OperatingRevenue2", "OperatingRevenue2SummaryOfBusinessResults",
+    "NetSalesOfCompletedConstructionContractsSummaryOfBusinessResults",
 })
+_REVENUE_FALLBACK_TAGS = frozenset({
+    "NetSalesSummaryOfBusinessResults", "OperatingRevenuesSummaryOfBusinessResults",
+    "RevenueSummaryOfBusinessResults", "GrossOperatingRevenue", "GrossOperatingRevenueSummaryOfBusinessResults",
+    "OperatingRevenueIFRS", "OperatingRevenueIFRSSummaryOfBusinessResults",
+}) | _REVENUE_PARTIAL_TAGS
 _TAGS_LOSING_TIES = frozenset({"AccountsReceivableTrade", "DepreciationExpenseOpeCFIFRS"}) | _REVENUE_FALLBACK_TAGS
 
 
 def _tag_rank(elem: str) -> int:
     """文脈の優先度が同じ値どうしの順位（大きいほど優先・#904）。_apply_row が使う。"""
+    if elem in _REVENUE_PARTIAL_TAGS:
+        return -1
     return 0 if elem in _TAGS_LOSING_TIES else 1
 
 
