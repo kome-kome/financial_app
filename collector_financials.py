@@ -396,7 +396,14 @@ def _context_priority(ctx: str) -> int:
 # BS に「売掛金」だけを載せる会社（受取手形・契約資産と別建て）は他のタグが無いので従来どおり採る。
 # `DepreciationExpenseOpeCFIFRS`（減価償却費だけ）は、無形資産の償却を別の行に分ける会社がある（日立建機
 # S100YIBR: 682億＋償却 96億）。償却を含む合計のタグが同じ書類にあればそちらを採る（#1145）。
-_TAGS_LOSING_TIES = frozenset({"AccountsReceivableTrade", "DepreciationExpenseOpeCFIFRS"})
+# 売上の列に #1468 で足した業種独特・経営指標等のタグ（`database.FinancialRecord.pl_revenue`）は、損益計算書の
+# 売上のタグ（`NetSales` 等）を持たない社のためのもの。両方ある書類では損益計算書の値を採る（今ある社の売上を
+# 置き換えない）。
+_REVENUE_FALLBACK_TAGS = frozenset({
+    "NetSalesSummaryOfBusinessResults", "OperatingRevenue2", "OperatingRevenue2SummaryOfBusinessResults",
+    "OperatingRevenuesSummaryOfBusinessResults", "RevenueSummaryOfBusinessResults",
+})
+_TAGS_LOSING_TIES = frozenset({"AccountsReceivableTrade", "DepreciationExpenseOpeCFIFRS"}) | _REVENUE_FALLBACK_TAGS
 
 
 def _tag_rank(elem: str) -> int:
@@ -454,7 +461,7 @@ def _skips_jgaap_debt_tag(raw_elem: str, cat: str, field: str, ifrs_doc: bool) -
 def _apply_row(
     elem: str, ctx: str, val_raw, cat: str, field: str,
     result: dict, _priority: dict, apply_capex_sign: bool = False,
-    consolidated_doc: bool = False,
+    consolidated_doc: bool = False, single_entity_doc: bool = False,
 ) -> None:
     """共通フィルタ・優先度計算・結果反映。parse_raw_rows / parse_xbrl_csv の中核共通ロジック。
 
@@ -470,8 +477,10 @@ def _apply_row(
         return
     # OperatingRevenue1 系（営業収益）は連結のみ採用。金融持株会社は連結営業収益を持たず
     # 提出会社単体（NonConsolidatedMember）の営業収益しか無いため、非連結値を売上に誤採用しない。
+    # ただし DEI が「連結なし」と明示した書類（`single_entity_doc`）は単体の値がその社の売上の全て
+    # なので採る（#1468・実物: 松井証券 S100YFPS）。DEI が読めない書類は従来どおり採らない。
     if field == "revenue" and elem.startswith("OperatingRevenue1") and \
-            ("NonConsolidated" in ctx or "_Member" in ctx):
+            (("NonConsolidated" in ctx and not single_entity_doc) or "_Member" in ctx):
         return
     priority = _context_priority(ctx)
     try:
@@ -537,8 +546,10 @@ def parse_raw_rows(rows: list) -> dict:
     _priority: dict = {}
     _inv_parts: dict = {}
     _inv_prio: dict = {}
-    consolidated_doc = prepares_consolidated(
-        _scan_dei((row.get("element", ""), row.get("value", "")) for row in rows)) is True
+    consolidated = prepares_consolidated(
+        _scan_dei((row.get("element", ""), row.get("value", "")) for row in rows))
+    consolidated_doc = consolidated is True
+    single_entity_doc = consolidated is False
     for row in rows:
         elem = row.get("element", "")
         category_field = XBRL_MAP.get(elem)
@@ -552,7 +563,7 @@ def parse_raw_rows(rows: list) -> dict:
         cat, field = category_field
         ctx = row.get("context", "")
         _apply_row(elem, ctx, row.get("value", ""), cat, field, result, _priority,
-                   consolidated_doc=consolidated_doc)
+                   consolidated_doc=consolidated_doc, single_entity_doc=single_entity_doc)
     _inventory_fallback(_inv_parts, result)
     return result
 
@@ -577,6 +588,9 @@ def parse_xbrl_csv(df, edinet_code: str, period_end: str, *,
     dei = _extract_dei(df)
     consolidated_doc = (not nonconsolidated_fallback
                         and prepares_consolidated(dei) is True)
+    # 連結を作らないと DEI が明示した書類（#1468）。旧来の読み方には効かせない（差分を取る基準を動かさない）
+    single_entity_doc = (not nonconsolidated_fallback
+                         and prepares_consolidated(dei) is False)
     # 旧来の読み方には効かせない: 効かせると二重に入った値が「消す列」（cleared_columns）として
     # 検出されず、`--clear-nonconsolidated` の取り直しで残る（#944）
     ifrs_doc = (not nonconsolidated_fallback
@@ -615,7 +629,7 @@ def parse_xbrl_csv(df, edinet_code: str, period_end: str, *,
         if _skips_jgaap_debt_tag(raw_elem, cat, field, ifrs_doc):
             continue
         _apply_row(elem, ctx, val, cat, field, result, _priority, apply_capex_sign=True,
-                   consolidated_doc=consolidated_doc)
+                   consolidated_doc=consolidated_doc, single_entity_doc=single_entity_doc)
 
     _inventory_fallback(_inv_parts, result)
     return result
