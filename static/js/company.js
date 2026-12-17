@@ -18,6 +18,18 @@ function indexEventDetail(ev, meta){
     + (steps ? `<div class="co-meta" style="margin-top:6px">${steps}</div>` : '');
 }
 
+// 売買の成立状況の警告（#1471）。値付きなし・売買が少ない社だけ API が返す（他は null）
+function liquidityNote(liq){
+  if (!liq) return '';
+  const last = liq.last_traded_date
+    ? `最後に売買が成立した日: ${esc(liq.last_traded_date)}。`
+    : '取得済みの株価には、売買が成立した日がありません。';
+  const head = liq.status === 'none'
+    ? 'この株価は長期間売買がなく、割安指標は参考になりません。'
+    : `直近${Number(liq.window_bdays)}営業日のうち売買が成立したのは ${Number(liq.n_traded)} 日だけです。株価と割安指標は実際に取引できる値と離れている可能性があります。`;
+  return `<div class="chart-note warn">${head}${last}</div>`;
+}
+
 // ── Chart.js ダークテーマ既定 ────────────────────────────────
 if (window.Chart){
   Chart.defaults.color = cssVar('--text-secondary');
@@ -246,6 +258,7 @@ async function loadCompany(code){
     indexEventBadge(d.index_event).trim(),
   ].join('');
   document.getElementById('co-index-event').innerHTML = indexEventDetail(d.index_event, d.index_events);
+  document.getElementById('co-liquidity').innerHTML = liquidityNote(d.liquidity);
 
   // サマリーカード（最新年度）
   const _emp = latest.nonfin?.employees;

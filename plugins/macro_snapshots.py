@@ -544,7 +544,7 @@ def tradable_results(db, items) -> tuple[list, dict]:
 
     **永続化の後に掛ける**: 保存する μ̂（`*_scores`）は全社のまま（読み手が各自の母集団で絞る・#780）。
 
-    `excluded = {"delisted": 件数, "stale": 件数, "fallback": bool}`（応答の `untradable_excluded`）。
+    `excluded = {"delisted": 件数, "stale": 件数, "illiquid": 件数, "fallback": bool}`（応答の `untradable_excluded`）。
     画面はこれを1行で出す（黙って消さない）。判定は `database.non_tradable_breakdown`
     （＝ `non_tradable_codes` の内訳）で、書き写さない。並び順は保つ。
 
@@ -555,14 +555,11 @@ def tradable_results(db, items) -> tuple[list, dict]:
 
     items = list(items)
     why = non_tradable_breakdown(db)
-    delisted, stale = why["delisted"], why["stale"]
-    kept = [it for it in items
-            if it.get("edinet_code") not in delisted and it.get("edinet_code") not in stale]
-    excluded = {
-        "delisted": sum(1 for it in items if it.get("edinet_code") in delisted),
-        "stale":    sum(1 for it in items if it.get("edinet_code") in stale),
-        "fallback": False,
-    }
+    gone = set().union(*why.values())
+    kept = [it for it in items if it.get("edinet_code") not in gone]
+    excluded = {reason: sum(1 for it in items if it.get("edinet_code") in codes)
+                for reason, codes in why.items()}
+    excluded["fallback"] = False
     if items and not kept:
         logger.warning("分析結果: 買える社が1社も残らない（%d社すべて廃止・価格停止）。"
                        "全社を返す（価格収集の停止を疑う）", len(items))

@@ -1662,8 +1662,110 @@ def stale_price_codes(db, bdays: int = PRICE_STALE_ALERT_BDAYS) -> set:
     return {ec for (ec,) in db.query(sub.c.ec).filter(sub.c.d < cutoff).all() if ec}
 
 
+# ── 5f-5. 売買の成立（値付き）で外す（Issue #1471）──────────────────────────────
+# `stale_price_codes` は「最終株価日」しか見ないので、**行は毎日あるが売買が成立していない**社を
+# 通す。Yahoo は無約定日に「出来高0・前日終値」の行を返し（GOTCHAS「幽霊バー」）、それが書かれると
+# 最終株価日は新しいまま、古い約定値が時価総額・PBR・乖離率へ入る（6695 は約5年 150 円のまま
+# 乖離率 731.81%）。そこで直近の営業日のうち出来高>0 の日を数える。
+#
+# **基準は「今日」ではなく DB にある最新の取引日**——今日を基準にすると、Render の写しの同期が
+# 止まったとき全社が外れる（#801 でスクリーニングが空になったのと同じ壊れ方）。営業日も DB に
+# ある取引日そのもので数える（祝日表を持たない）。数値は初期値の提案（引き継ぎ資料）。
+LIQUIDITY_WINDOW_BDAYS = 60    # 直近この営業日数を見る
+LIQUIDITY_LOW_MIN_DAYS = 20    # 成立日数がこれ未満（1日以上）なら「売買が少ない」（警告のみ・外さない）
+
+LIQUIDITY_NONE   = "none"      # 値付きなし（成立0日）→ 割安判定から外す
+LIQUIDITY_LOW    = "low"       # 売買が少ない → 外さず警告
+LIQUIDITY_NORMAL = "normal"
+LIQUIDITY_YOUNG  = "young"     # 最初の取引日が窓より後＝上場から日が浅いので判定しない
+
+
+def _liquidity_window(db) -> list:
+    """DB にある取引日の直近 `LIQUIDITY_WINDOW_BDAYS` 日（新しい順）。足りなければ判定しない＝[]。"""
+    dates = [d for (d,) in db.query(StockPriceDaily.trade_date).distinct()
+             .order_by(StockPriceDaily.trade_date.desc()).limit(LIQUIDITY_WINDOW_BDAYS).all()]
+    return dates if len(dates) >= LIQUIDITY_WINDOW_BDAYS else []
+
+
+def classify_liquidity(*, n_traded: int, n_rows: int, n_volume: int, n_closes: int,
+                       first_date: str, window_start: str) -> str:
+    """1社の窓内の集計から状態を返す純関数（`price_liquidity` の判定の中身）。
+
+    - 行が無い日・出来高 NULL・出来高 0 は、どれも「成立なし」
+    - 最初の取引日が窓の始まりより後の社は判定しない（上場から日が浅い社を値付きなしにしない）
+    - **窓内の出来高がすべて NULL**（出来高を取得できない経路）の社だけは、出来高では判定できないので
+      「窓の全営業日に行があり終値が1種類」のときに値付きなしとする。終値が動いていれば通常とみなす
+    """
+    if first_date > window_start:
+        return LIQUIDITY_YOUNG
+    if n_rows and n_volume == 0:
+        return (LIQUIDITY_NONE if n_rows >= LIQUIDITY_WINDOW_BDAYS and n_closes == 1
+                else LIQUIDITY_NORMAL)
+    if n_traded == 0:
+        return LIQUIDITY_NONE
+    return LIQUIDITY_LOW if n_traded < LIQUIDITY_LOW_MIN_DAYS else LIQUIDITY_NORMAL
+
+
+def price_liquidity(db, edinet_codes=None) -> dict:
+    """社ごとの売買の成立状況 `{edinet_code: {"status", "n_traded", "window_start", "asof"}}`。
+
+    対象は `stock_price_daily` に行を1本でも持つ社（`edinet_codes` で絞れる）。行を持たない社は
+    返さない＝判定しない（価格の無い社を落とさないのは `stale_price_codes` と同じ保守側）。
+    DB の取引日が窓に満たなければ空を返す（判定材料が無い＝外さない）。
+    例外は握らない（空集合へ倒すと除外が黙って無効になる・`stale_price_codes` と同じ理由）。
+    """
+    from sqlalchemy import case
+    window = _liquidity_window(db)
+    if not window:
+        return {}
+    asof, start = window[0], window[-1]
+    S = StockPriceDaily
+
+    first_q = db.query(S.edinet_code, func.min(S.trade_date)).group_by(S.edinet_code)
+    win_q = (db.query(S.edinet_code,
+                      func.sum(case((S.volume > 0, 1), else_=0)),
+                      func.count(),
+                      func.count(S.volume),
+                      func.count(func.distinct(S.close)))
+             .filter(S.trade_date >= start).group_by(S.edinet_code))
+    if edinet_codes is not None:
+        codes = list(edinet_codes)
+        first_q = first_q.filter(S.edinet_code.in_(codes))
+        win_q = win_q.filter(S.edinet_code.in_(codes))
+    first = dict(first_q.all())
+    in_win = {ec: (int(t or 0), n, nv, nc) for ec, t, n, nv, nc in win_q.all()}
+
+    out = {}
+    for ec, first_date in first.items():
+        if not ec:
+            continue
+        n_traded, n_rows, n_volume, n_closes = in_win.get(ec, (0, 0, 0, 0))
+        out[ec] = {
+            "status": classify_liquidity(n_traded=n_traded, n_rows=n_rows, n_volume=n_volume,
+                                         n_closes=n_closes, first_date=first_date, window_start=start),
+            "n_traded": n_traded, "window_start": start, "asof": asof,
+        }
+    return out
+
+
+def illiquid_price_codes(db) -> set:
+    """値付きなし（直近 `LIQUIDITY_WINDOW_BDAYS` 営業日に売買が1日も成立していない）社の集合。"""
+    return {ec for ec, v in price_liquidity(db).items() if v["status"] == LIQUIDITY_NONE}
+
+
+def last_traded_date(db, edinet_code: str):
+    """最後に売買が成立した（出来高>0 の）日。日次の窓 → 週次（その週の初日）の順に探す。無ければ None。"""
+    d = (db.query(func.max(StockPriceDaily.trade_date))
+         .filter(StockPriceDaily.edinet_code == edinet_code, StockPriceDaily.volume > 0).scalar())
+    if d:
+        return d
+    w = (db.query(func.max(StockPriceWeekly.week_start))
+         .filter(StockPriceWeekly.edinet_code == edinet_code, StockPriceWeekly.volume_sum > 0).scalar())
+    return str(w) if w else None
+
+
 def tradable_filters(db, *, is_active=None, edinet_code=None) -> list:
-    """「買える銘柄」の WHERE 条件（#315 の上場廃止除外 ＋ #605 の価格停止除外）。
+    """「買える銘柄」の WHERE 条件（#315 の上場廃止除外 ＋ #605 の価格停止除外 ＋ #1471 の値付きなし除外）。
 
     **推奨・ギャップ・ネットキャッシュ・売却ランキングの4経路が必ずこれを共有する。**
     1箇所だけ直すと「推奨には出ないが売却候補には出る」状態になる。
@@ -1675,11 +1777,14 @@ def tradable_filters(db, *, is_active=None, edinet_code=None) -> list:
 
     `is_active` 未設定（旧データ・外部結合で companies に行が無い社）は対象に含める
     （`isnot(False)` で NULL を許容）。
+
+    値付きなし（#1471）は `illiquid_price_codes`。基準が DB の最新取引日なので、価格停止と違って
+    写しが古くなっても全社が外れることはない。
     """
     is_active = FinancialMetric.is_active if is_active is None else is_active
     edinet_code = FinancialMetric.edinet_code if edinet_code is None else edinet_code
     conds = [is_active.isnot(False)]
-    codes = stale_price_codes(db)
+    codes = stale_price_codes(db) | illiquid_price_codes(db)
     if codes:
         conds.append(edinet_code.notin_(codes))
     return conds
@@ -1701,22 +1806,24 @@ def non_tradable_codes(db) -> set:
 
 
 def non_tradable_breakdown(db) -> dict:
-    """`non_tradable_codes` を理由別に分ける（#806）。`{"delisted": set, "stale": set}`。
+    """`non_tradable_codes` を理由別に分ける（#806・#1471）。`{"delisted", "stale", "illiquid"}` の各 set。
 
-    分析タブが「何社をなぜ外したか」を1行で出すために使う。**どちらに入るかを決めるのは
+    分析タブが「何社をなぜ外したか」を1行で出すために使う。**どれに入るかを決めるのは
     `non_tradable_codes` だけ**で、ここは理由の札を付けるだけ（判定を書き写さない）。
-    和は常に `non_tradable_codes` と一致する。
+    和は常に `non_tradable_codes` と一致する（重ならない）。
 
-    廃止社のほとんどは価格も止まっているので、上場廃止（`is_active=False`）を優先し、残り
-    （`is_active` が立ったまま価格が止まった＝廃止の追随待ち・#605）を価格停止とする。
-    両方に数えると内訳の和が除外数と合わない。除外対象が無ければ追加の問い合わせをしない。
+    廃止社のほとんどは価格も止まっているので、上場廃止（`is_active=False`）を優先し、次に価格停止
+    （`is_active` が立ったまま最終株価日が古い＝廃止の追随待ち・#605）、残りを値付きなし（行はあるが
+    売買が成立していない・#1471）とする。二重に数えると内訳の和が除外数と合わない。
+    除外対象が無ければ追加の問い合わせをしない。
     """
     codes = non_tradable_codes(db)
     if not codes:
-        return {"delisted": set(), "stale": set()}
+        return {"delisted": set(), "stale": set(), "illiquid": set()}
     delisted = {ec for (ec,) in db.query(Company.edinet_code)
                                   .filter(Company.is_active.is_(False)).all() if ec} & codes
-    return {"delisted": delisted, "stale": codes - delisted}
+    stale = (stale_price_codes(db) & codes) - delisted
+    return {"delisted": delisted, "stale": stale, "illiquid": codes - delisted - stale}
 
 
 # ── 5g. ハイパーパラメータ自動探索の結果永続化（Issue #264）─────────────────────
