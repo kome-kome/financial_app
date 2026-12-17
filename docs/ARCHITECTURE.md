@@ -731,7 +731,7 @@ sequenceDiagram
     end
     PLG  ->> DB  : 今回読んだ行のうち回帰に入らなかった行を regression_results から削除（_prune_unwritten・ADR-0066）<br/>採用列の空欄で外した社は補完しない。過去の年度・読まなかった廃止社の行は残す
 
-    PLG -->> API : { sector_stats, results, dropped_features, n_excluded_missing, excluded_by_feature, n_removed_stale }
+    PLG -->> API : { sector_stats, results, dropped_features, n_excluded_missing, excluded_by_feature, n_removed_stale, n_excluded_short_period }
     API -->> UI  : 業種別 R²・予測値一覧
 
     Note over User,DB: ※ 重い回帰は Render 軽量モードでは 403（ローカルで実行→結果は正本のローカル DB に保存。Render が読む断面には反映されない）
@@ -1148,7 +1148,7 @@ graph LR
         S2["GET /api/companies\n企業一覧（検索・業種・市場フィルタ・active_only）。limit は 1〜500（#254）"]
         S7["GET /api/industries\n業種一覧（companies.industry の重複なし・空欄除外・廃止社も含む）。\n業種プルダウン用（#803。全社を取って集めると limit 上限で 400 になっていた）"]
         S6["GET /api/peers?industry&code&top\n同業比較（#801）。業種内の上場中で通期の財務を持つ社を\n時価総額順に全件で並べ、上位 top 社＋code の社と total・rank を返す\n（廃止社の code は rank=null）"]
-        S3["GET /api/financials/{edinet_code}\n指定企業の全年度財務データ\n+ TOPIX 移行措置・新規採用の事実と日程（index_event / index_events）#1013\n+ 値付きなし・売買が少ない社の警告（liquidity）#1471\n+ 市場区分（market）#1472"]
+        S3["GET /api/financials/{edinet_code}\n指定企業の全年度財務データ\n+ TOPIX 移行措置・新規採用の事実と日程（index_event / index_events）#1013\n+ 値付きなし・売買が少ない社の警告（liquidity）#1471\n+ 市場区分（market）#1472\n+ 通期行ごとの決算の月数（period_months）#1473"]
         S4["GET /api/stock/history/{edinet_code}?resolution=daily|weekly\n終値時系列（close-only・daily=直近6か月/weekly=全履歴）"]
         S5["GET /api/export/csv\n財務データをCSVでダウンロード"]
     end

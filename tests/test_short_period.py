@@ -1,0 +1,162 @@
+"""tests/test_short_period.py — 12か月でない決算（決算期変更）の扱い（Issue #1473）。
+
+キャストリコ（6695）の 2026年3月期は 2025-11-01〜2026-03-31 の5か月分で、前期の12か月分と並べると
+売上が6割減ったように見え、業種別OLSでは1年分の株価に5か月分の EPS を当てていた。ここが縛るのは:
+
+1. 月数は 1 つ前の通期の期末日との日数から出す（12か月の幅・不明の扱い・途中の年の欠け）
+2. sector_ols の当日回帰は 12 か月でない最新決算を学習から外し、前回までの乖離率を消す（「—」）
+3. 企業詳細 API は通期行ごとに月数を返す
+"""
+import asyncio
+import os
+import sys
+from datetime import date
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+os.environ.setdefault("APP_SECRET_KEY", "test-secret-key")
+
+from database import (  # noqa: E402
+    RegressionResult, annual_period_months, is_short_period, period_months_from_days,
+    upsert_regression_results_batch,
+)
+
+
+class TestPeriodMonthsFromDays:
+    @pytest.mark.parametrize("days, months", [
+        (365, 12), (366, 12), (350, 12), (380, 12),   # 12 か月の幅（期末が月末でない社・閏年）
+        (151, 5),                                      # 6695: 2025-10-31 → 2026-03-31
+        (275, 9), (334, 11), (349, 11), (381, 13), (426, 14), (518, 17), (549, 18),
+    ])
+    def test_months(self, days, months):
+        assert period_months_from_days(days) == months
+
+    @pytest.mark.parametrize("days", [None, 0, 8, 27, 550, 1096, 2191])
+    def test_unknown(self, days):
+        # 前の通期が無い・1か月未満（データの異常）・18か月超（途中の年が抜けているだけ）は判定しない
+        assert period_months_from_days(days) is None
+
+    def test_unknown_is_treated_as_full_year(self):
+        assert not is_short_period(None)
+        assert not is_short_period(12)
+        assert is_short_period(5) and is_short_period(14)
+
+
+class TestAnnualPeriodMonths:
+    def test_uses_previous_period_end_not_year(self, db, make_fin):
+        # 決算期変更の年は同じ year に通期が2行ある（2901 ウェルディッシュ: 2025-03-31 と 2025-08-31）
+        db.add_all([
+            make_fin(edinet_code="E00471", year=2024, period_end="2024-03-31"),
+            make_fin(edinet_code="E00471", year=2025, period_end="2025-03-31"),
+            make_fin(edinet_code="E00471", year=2025, period_end="2025-08-31"),
+            make_fin(edinet_code="E00471", year=2026, period_end="2025-09-30", period_type="H1"),
+        ])
+        db.commit()
+        m = annual_period_months(db)
+        assert m[("E00471", date(2024, 3, 31))] is None        # 前が無い
+        assert m[("E00471", date(2025, 3, 31))] == 12
+        assert m[("E00471", date(2025, 8, 31))] == 5
+        # 半期の行は数えない
+        assert ("E00471", date(2025, 9, 30)) not in m
+
+    def test_filter_by_company(self, db, make_fin):
+        db.add_all([
+            make_fin(edinet_code="E33345", year=2025, period_end="2025-10-31"),
+            make_fin(edinet_code="E33345", year=2026, period_end="2026-03-31"),
+            make_fin(edinet_code="E00001", year=2026, period_end="2026-03-31"),
+        ])
+        db.commit()
+        assert annual_period_months(db, "E33345") == {
+            ("E33345", date(2025, 10, 31)): None, ("E33345", date(2026, 3, 31)): 5}
+
+
+def _seed_sector(db, make_fin, n=12):
+    """test_sector_ols.py と同じ形の 1 業種 n 社（2023-03-31 期）。"""
+    for i in range(1, n + 1):
+        bps = 800.0 + 50.0 * i + (i % 4) * 10.0
+        db.add(make_fin(
+            edinet_code=f"E{i:05d}", industry="情報・通信業",
+            pl_revenue=1.0e9 + 1.0e8 * i, pl_gross_profit=4.0e8 + 5.0e7 * i + (i % 3) * 1.0e7,
+            pl_operating_profit=1.0e8 + 2.0e7 * i + (i % 3) * 5.0e6,
+            pl_net_income=5.0e7 + 1.0e7 * i - (i % 2) * 3.0e6,
+            bs_total_assets=2.0e9 + 1.0e8 * i + (i % 4) * 5.0e7,
+            bs_total_liabilities=1.0e9 + 5.0e7 * i + (i % 3) * 2.0e7,
+            bs_total_equity=bps * (1.0e6 + 5.0e4 * i), bs_bps=bps,
+            pl_eps=80.0 + 5.0 * i + (i % 3) * 3.0, dps=20.0 + 2.0 * i,
+            cf_operating_cf=1.2e8 + 1.5e7 * i + (i % 5) * 2.0e6,
+            cf_free_cf=8.0e7 + 1.0e7 * i + (i % 4) * 1.5e6,
+            stock_price=1500.0 + 100.0 * i + (i % 3) * 50.0,
+            market_cap=1000.0 + 200.0 * i + (i % 3) * 50.0,
+        ))
+    db.commit()
+
+
+class TestSectorOlsExcludesShortPeriods:
+    def test_short_latest_period_is_not_fitted_and_its_gap_is_removed(self, db, make_fin):
+        from plugins import execute_plugin
+        from plugins.sector_ols import plugin
+        _seed_sector(db, make_fin, n=13)
+        # E00001 は前の通期が 2022-10-31 → 最新の 2023-03-31 期は5か月。E00002 は前期が12か月前
+        db.add_all([make_fin(edinet_code="E00001", year=2022, period_end="2022-10-31"),
+                    make_fin(edinet_code="E00002", year=2022, period_end="2022-03-31")])
+        # 前回までの実行が残した乖離率（消えて「—」になるべき）
+        upsert_regression_results_batch(db, [{
+            "edinet_code": "E00001", "year": 2023, "period_end": date(2023, 3, 31),
+            "predicted_market_cap": 1.0, "gap_ratio": 731.81, "model": "ridge", "sector": "情報・通信業"}])
+        db.commit()
+
+        res = asyncio.run(execute_plugin(plugin, {}, db))
+
+        assert res["n_excluded_short_period"] == 1
+        assert res["excluded_short_period"] == [{"edinet_code": "E00001", "year": 2023, "months": 5}]
+        fitted = {r.edinet_code for r in db.query(RegressionResult).all()}
+        assert "E00001" not in fitted                 # 古い乖離率も残らない
+        assert "E00002" in fitted and len(fitted) == 12
+        assert all(p["sec_code"] != "E00001" for p in res["results"])
+
+    def test_twelve_month_companies_are_unchanged(self, db, make_fin):
+        # 12 か月の社だけなら、除外の有無で結果は変わらない（前期の行を足しても同じ）
+        from plugins import execute_plugin
+        from plugins.sector_ols import plugin
+        _seed_sector(db, make_fin, n=12)
+        before = asyncio.run(execute_plugin(plugin, {}, db))
+        for i in range(1, 13):
+            db.add(make_fin(edinet_code=f"E{i:05d}", year=2022, period_end="2022-03-31"))
+        db.commit()
+        after = asyncio.run(execute_plugin(plugin, {}, db))
+        assert after["n_excluded_short_period"] == 0
+        key = lambda rs: sorted((r["sec_code"], r["gap_ratio"]) for r in rs)  # noqa: E731
+        assert key(before["results"]) == key(after["results"])
+
+
+class TestFinancialsEndpoint:
+    def test_records_carry_period_months(self, db, make_fin, make_metric):
+        import api
+        from fastapi.testclient import TestClient
+        for y, pe in ((2025, "2025-10-31"), (2026, "2026-03-31")):
+            db.add(make_fin(edinet_code="E33345", year=y, period_end=pe))
+            db.add(make_metric(edinet_code="E33345", year=y, period_end=pe))
+        db.commit()
+        api.app.dependency_overrides[api.get_db] = lambda: db
+        try:
+            body = TestClient(api.app).get("/api/financials/E33345").json()
+        finally:
+            api.app.dependency_overrides.clear()
+        assert [(r["year"], r["period_months"]) for r in body["records"]] == [(2025, None), (2026, 5)]
+
+    def test_same_year_rows_are_ordered_by_period_end(self, db, make_fin, make_metric):
+        # 2901 ウェルディッシュ: 2025 年に 3 月期（12か月）と 8 月期（5か月）。画面は最後の行を「最新」に使う
+        import api
+        from fastapi.testclient import TestClient
+        for y, pe in ((2024, "2024-03-31"), (2025, "2025-08-31"), (2025, "2025-03-31")):
+            db.add(make_fin(edinet_code="E00471", year=y, period_end=pe))
+            db.add(make_metric(edinet_code="E00471", year=y, period_end=pe))
+        db.commit()
+        api.app.dependency_overrides[api.get_db] = lambda: db
+        try:
+            body = TestClient(api.app).get("/api/financials/E00471").json()
+        finally:
+            api.app.dependency_overrides.clear()
+        assert [(r["period_end"], r["period_months"]) for r in body["records"]] == [
+            ("2024-03-31", None), ("2025-03-31", 12), ("2025-08-31", 5)]

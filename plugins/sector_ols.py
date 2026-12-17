@@ -539,6 +539,26 @@ class SectorOLSPlugin(AnalysisPlugin):
             raise ValueError("データがありません。先にデータ収集を実行してください。")
         return records
 
+    @staticmethod
+    def _drop_short_periods(db, records: list) -> tuple[list, list]:
+        """12 か月でない通期行を外す（#1473）。戻りは (残す行, 外した社の [{edinet_code, year, months}])。
+
+        月数は `database.annual_period_months`（1 つ前の通期の期末日との日数）。判定できない行
+        （前の通期が無い等）は 12 か月扱いで残す。
+        """
+        if not records:   # 読んだ行が無ければ DB を引かない（取消のテストは db なしで execute を通す）
+            return records, []
+        from database import annual_period_months, is_short_period
+        months = annual_period_months(db)
+        keep, dropped = [], []
+        for r in records:
+            m = months.get((r.edinet_code, r.period_end))
+            if is_short_period(m):
+                dropped.append({"edinet_code": r.edinet_code, "year": r.year, "months": m})
+            else:
+                keep.append(r)
+        return keep, dropped
+
     def _eligible_base(self, records: list, target: str) -> list:
         """回帰の母集団を作る。(record, shares, y) のタプル列を返す。
 
@@ -982,7 +1002,10 @@ class SectorOLSPlugin(AnalysisPlugin):
 
         progress.emit("財務データをロード")
         records = self._load_records(db, year, features)
-        prep = self._prepare_fit(records, params)
+        # 12 か月でない決算（決算期変更の短い・長い期・#1473）は学習から外す。records には残すので、
+        # 前回までの乖離率は下の `_prune_unwritten` が消す（画面では「—」・ランキングに乗らない）。
+        fit_records, short_period = self._drop_short_periods(db, records)
+        prep = self._prepare_fit(fit_records, params)
         features, dropped_features = prep.features, prep.dropped_features
         dropped_by_sector = prep.dropped_by_sector
 
@@ -1067,6 +1090,9 @@ class SectorOLSPlugin(AnalysisPlugin):
             "excluded_by_feature": prep.excluded_by_feature,
             # 回帰に入らなかったので regression_results から消した前回までの行の数
             "n_removed_stale":     n_removed_stale,
+            # 12 か月でない決算で学習から外した社（#1473）。乖離率は出さない
+            "n_excluded_short_period": len(short_period),
+            "excluded_short_period":   short_period,
         }
 
 

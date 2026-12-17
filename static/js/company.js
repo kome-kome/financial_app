@@ -30,6 +30,20 @@ function liquidityNote(liq){
   return `<div class="chart-note warn">${head}${last}</div>`;
 }
 
+// 12か月でない決算（決算期変更・#1473）。月数は API が前の通期の期末日との差から出す（不明は null＝12か月扱い）
+function isShortPeriod(r){ return r.period_months != null && r.period_months !== 12; }
+function yearLabel(r){ return isShortPeriod(r) ? `${r.year}（${r.period_months}か月）` : String(r.year); }
+function shortPeriodNote(r){
+  if (!isShortPeriod(r)) return '';
+  const m = Number(r.period_months);
+  const ann = v => (v == null || isNaN(v)) ? null : fmtNum(toOku(v * 12 / m), 2);
+  const rev = ann(r.pl.revenue), op = ann(r.pl.operating_profit);
+  const parts = [rev && `売上高 約${rev}億円`, op && `営業利益 約${op}億円`].filter(Boolean);
+  return `<div class="chart-note warn">${esc(String(r.year))}年の決算は${m}か月分です（決算期の変更）。`
+    + (parts.length ? `12か月に換算すると${parts.join('・')}です。` : '')
+    + '前年との比較や業種内の比較は参考になりません。純利益・1株利益は換算していません。理論値と乖離率は出していません。</div>';
+}
+
 // ── Chart.js ダークテーマ既定 ────────────────────────────────
 if (window.Chart){
   Chart.defaults.color = cssVar('--text-secondary');
@@ -243,7 +257,7 @@ async function loadCompany(code){
 
   const recs = d.records;                 // year 昇順（API 側でソート済み）
   const latest = recs[recs.length - 1];
-  const labels = recs.map(r => r.year);
+  const labels = recs.map(yearLabel);
   curCompany = { code: code, industry: latest.industry, sec_code: latest.sec_code, name: latest.company_name, latest: latest };
   // URL から「同業比較」で開いたときは、企業が分かったここで初めて引く（selectTab の注記）
   if (document.querySelector('.tab.active')?.dataset.tab === 'peer' && !peersLoaded) loadPeers();
@@ -262,13 +276,14 @@ async function loadCompany(code){
   document.getElementById('co-liquidity').innerHTML = liquidityNote(d.liquidity)
     + (d.market === 'PRO Market'
        ? '<div class="chart-note warn">TOKYO PRO Market の銘柄です。一般の個人投資家は買い注文を出せません。</div>'
-       : '');
+       : '')
+    + shortPeriodNote(latest);
 
   // サマリーカード（最新年度）
   const _emp = latest.nonfin?.employees;
   const _sh  = latest.nonfin?.issued_shares;
   const cards = [
-    {label:`売上高 (${latest.year})`, value: fmtNum(toOku(latest.pl.revenue)), sub:'億円'},
+    {label:`売上高 (${latest.year}${isShortPeriod(latest) ? `・${latest.period_months}か月` : ''})`, value: fmtNum(toOku(latest.pl.revenue)), sub:'億円'},
     {label:'営業利益', value: fmtNum(toOku(latest.pl.operating_profit)), sub:'億円'},
     {label:'営業利益率', value: fmtPct(latest.pl.op_margin), sub:''},
     {label:'純利益', value: fmtNum(toOku(latest.pl.net_income)), sub:'億円'},

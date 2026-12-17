@@ -31,6 +31,7 @@ from database import (
     NightlyModelDiagnostic, PluginTunedParams, Base, ViewBase,
     latest_year_subq, illiquid_price_codes, last_traded_date, price_liquidity,
     LIQUIDITY_LOW, LIQUIDITY_NONE, LIQUIDITY_WINDOW_BDAYS, PRO_MARKET, pro_market_codes,
+    annual_period_months,
 )
 from collector_prices import all_macro_series
 
@@ -605,15 +606,24 @@ async def list_peers(
 async def get_financials(edinet_code: str, db: Session = Depends(api.get_db)):
     if not api._EDINET_CODE_RE.match(edinet_code):
         raise HTTPException(400, "edinet_code の形式が不正です（例: E02167）")
+    # 決算期変更の年は同じ year に通期が2行ある（#1473）。期末日でも並べ、画面の「最新」を後の期にする
     records = (db.query(FinancialMetric)
                .filter_by(edinet_code=edinet_code)
-               .order_by(FinancialMetric.year)
+               .order_by(FinancialMetric.year, FinancialMetric.period_end)
                .all())
     if not records:
         raise HTTPException(404, "データが見つかりません")
     # TOPIX 移行措置・新規採用の事実と日程（#1013）。台帳が無ければ None とバナー
     note, index_events = index_event_notes.company_note(db, edinet_code)
-    return {"edinet_code": edinet_code, "records": [serializers.record_to_dict(r) for r in records],
+    # 決算の月数（#1473）。12 か月でない決算は年の横に月数を出し、売上高・営業利益の年換算を添える。
+    # 不明（前の通期が無い等）は null で、画面は 12 か月と同じに扱う
+    months = annual_period_months(db, edinet_code)
+    out = []
+    for r in records:
+        row = serializers.record_to_dict(r)
+        row["period_months"] = months.get((r.edinet_code, r.period_end))
+        out.append(row)
+    return {"edinet_code": edinet_code, "records": out,
             "index_event": note, "index_events": index_events,
             "liquidity": _company_liquidity(db, edinet_code),
             # 市場区分は companies.market（最新の表示用・#1015）。VIEW の market は年度の行で常に空（#1472）

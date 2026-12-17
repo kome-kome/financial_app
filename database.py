@@ -1849,6 +1849,55 @@ def non_tradable_breakdown(db) -> dict:
             "pro_market": codes - delisted - stale - illiquid}
 
 
+# ── 5f-7. 12か月でない決算（決算期変更・Issue #1473）──────────────────────────────
+# 期首日の列は無いので、月数は**同じ社の1つ前の通期の期末日との日数**から出す（EDINET を取り直さない）。
+# 元の値（financial_records）は変えない。使うのは計算と表示の側だけ：
+#   - sector_ols の当日回帰は 12 か月でない最新決算を学習から外す（説明変数に EPS があり、1 年分の株価と
+#     次元が揃わない）。読んだが回帰に入らない行は `_prune_unwritten` が乖離率を消す＝画面では「—」
+#   - 企業詳細は年の横に月数を出し、売上高・営業利益の年換算（× 12 ÷ 月数）を添える
+# 前の通期が無い社・日数が異常な社（1 か月未満、18 か月超＝途中の年が抜けているだけ）は「不明」として
+# 12 か月と同じに扱う（外さない）。VIEW の成長率・Zスコアは変えていない（#1473 で小さい案を選んだ）。
+PERIOD_FULL_YEAR_DAYS = (350, 380)   # この日数の範囲は 12 か月（期末日が月末でない社・閏年を吸収）
+PERIOD_MIN_DAYS = 28                 # これ未満は月数を出さない（データの異常。実測 8 日の社がある）
+PERIOD_MAX_DAYS = 549                # これを超えると途中の年の欠け（会社法の変更年度は最長 18 か月）
+DAYS_PER_MONTH = 30.44
+
+
+def period_months_from_days(days: int | None) -> int | None:
+    """前の通期の期末日からの日数を月数にする。12 か月は 12、判定できなければ None（＝12 か月扱い）。"""
+    if days is None or days < PERIOD_MIN_DAYS or days > PERIOD_MAX_DAYS:
+        return None
+    lo, hi = PERIOD_FULL_YEAR_DAYS
+    if lo <= days <= hi:
+        return 12
+    return max(1, round(days / DAYS_PER_MONTH))
+
+
+def annual_period_months(db, edinet_code: str | None = None) -> dict:
+    """通期行ごとの月数 `{(edinet_code, period_end): months | None}`。
+
+    1 つ前の通期は**期末日の順**で取る（年の順ではない。決算期変更の年は同じ年に通期が 2 行ある）。
+    `edinet_code` を渡すとその社だけ読む（企業詳細。Render の転送量を増やさない）。
+    """
+    q = (db.query(FinancialRecord.edinet_code, FinancialRecord.period_end)
+           .filter(FinancialRecord.period_type == "annual",
+                   FinancialRecord.period_end.isnot(None)))
+    if edinet_code is not None:
+        q = q.filter(FinancialRecord.edinet_code == edinet_code)
+    out: dict = {}
+    prev: dict = {}
+    for ec, pe in sorted(q.all()):
+        before = prev.get(ec)
+        out[(ec, pe)] = period_months_from_days((pe - before).days if before else None)
+        prev[ec] = pe
+    return out
+
+
+def is_short_period(months: int | None) -> bool:
+    """12 か月でない（と判定できた）決算か。不明（None）は 12 か月扱いで False。"""
+    return months is not None and months != 12
+
+
 # ── 5g. ハイパーパラメータ自動探索の結果永続化（Issue #264）─────────────────────
 # hyperparameter_search.py（ローカル専用CLI）が walk-forward OOF rank-IC 等を目的関数として
 # 探索した best params を保存する。plugin_name 単位で最新1件のみ保持（履歴不要）。
