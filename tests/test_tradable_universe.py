@@ -281,7 +281,7 @@ class TestNonTradableBreakdown:
 
     def test_splits_delisted_and_stale(self, db, make_company, make_price):
         _seed_companies(db, make_company, make_price)
-        assert non_tradable_breakdown(db) == {"delisted": {"E_DELIST"}, "stale": {"E_ZOMBIE"}}
+        assert non_tradable_breakdown(db) == {"delisted": {"E_DELIST"}, "stale": {"E_ZOMBIE"}, "illiquid": set()}
 
     def test_delisted_with_stopped_price_counts_once_as_delisted(self, db, make_company,
                                                                   make_price):
@@ -291,7 +291,7 @@ class TestNonTradableBreakdown:
         db.add(make_price(edinet_code="E_DEAD", trade_date=(_cutoff() - timedelta(days=30)).isoformat()))
         db.commit()
         why = non_tradable_breakdown(db)
-        assert why == {"delisted": {"E_DELIST", "E_DEAD"}, "stale": {"E_ZOMBIE"}}
+        assert why == {"delisted": {"E_DELIST", "E_DEAD"}, "stale": {"E_ZOMBIE"}, "illiquid": set()}
         assert why["delisted"] | why["stale"] == non_tradable_codes(db)
         assert not (why["delisted"] & why["stale"])
 
@@ -299,7 +299,7 @@ class TestNonTradableBreakdown:
         db.add(make_company(edinet_code="E_OK", sec_code="1001", is_active=True))
         db.add(make_price(edinet_code="E_OK", trade_date=date.today().isoformat()))
         db.commit()
-        assert non_tradable_breakdown(db) == {"delisted": set(), "stale": set()}
+        assert non_tradable_breakdown(db) == {"delisted": set(), "stale": set(), "illiquid": set()}
 
 
 class TestTradableResults:
@@ -316,7 +316,7 @@ class TestTradableResults:
         )]
         kept, excluded = tradable_results(db, items)
         assert [it["edinet_code"] for it in kept] == ["E_OK", "E_NOPRICE", "E_NOCOMPANY"]
-        assert excluded == {"delisted": 1, "stale": 1, "fallback": False}
+        assert excluded == {"delisted": 1, "stale": 1, "illiquid": 0, "fallback": False}
 
     def test_does_not_mutate_the_input(self, db, make_company, make_price):
         """保存する μ̂ は全社のまま（呼び手は同じリストを永続化にも使う）。"""
@@ -333,7 +333,7 @@ class TestTradableResults:
         with caplog.at_level(logging.WARNING, logger="plugins.macro_snapshots"):
             kept, excluded = tradable_results(db, items)
         assert kept == items
-        assert excluded == {"delisted": 1, "stale": 1, "fallback": True}
+        assert excluded == {"delisted": 1, "stale": 1, "illiquid": 0, "fallback": True}
         assert "全社を返す" in caplog.text
 
     def test_empty_input_stays_empty_without_warning(self, db, make_company, make_price, caplog):
@@ -341,7 +341,7 @@ class TestTradableResults:
         with caplog.at_level(logging.WARNING, logger="plugins.macro_snapshots"):
             kept, excluded = tradable_results(db, [])
         assert kept == []
-        assert excluded == {"delisted": 0, "stale": 0, "fallback": False}
+        assert excluded == {"delisted": 0, "stale": 0, "illiquid": 0, "fallback": False}
         assert caplog.text == ""
 
 

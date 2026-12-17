@@ -29,7 +29,8 @@ from database import (
     MacroDlmScore, MacroEnsembleScore, MacroEnetScore, MacroTransformerScore,
     SellQuantileScore, RecommendFactorPremium, PredictionSnapshot,
     NightlyModelDiagnostic, PluginTunedParams, Base, ViewBase,
-    latest_year_subq,
+    latest_year_subq, illiquid_price_codes, last_traded_date, price_liquidity,
+    LIQUIDITY_LOW, LIQUIDITY_NONE, LIQUIDITY_WINDOW_BDAYS,
 )
 from collector_prices import all_macro_series
 
@@ -613,7 +614,21 @@ async def get_financials(edinet_code: str, db: Session = Depends(api.get_db)):
     # TOPIX 移行措置・新規採用の事実と日程（#1013）。台帳が無ければ None とバナー
     note, index_events = index_event_notes.company_note(db, edinet_code)
     return {"edinet_code": edinet_code, "records": [serializers.record_to_dict(r) for r in records],
-            "index_event": note, "index_events": index_events}
+            "index_event": note, "index_events": index_events,
+            "liquidity": _company_liquidity(db, edinet_code)}
+
+
+def _company_liquidity(db, edinet_code: str) -> dict | None:
+    """企業詳細の上部に出す売買の状況（#1471）。値付きなし・売買が少ない社だけ返し、他は None。
+
+    ページは開けたまま警告を出す（割安指標は古い約定値から計算されているため参考にならない）。
+    判定は `database.price_liquidity`（ランキングの除外と同じもの）で、ここでは書き写さない。
+    """
+    liq = price_liquidity(db, [edinet_code]).get(edinet_code)
+    if not liq or liq["status"] not in (LIQUIDITY_NONE, LIQUIDITY_LOW):
+        return None
+    return {**liq, "window_bdays": LIQUIDITY_WINDOW_BDAYS,
+            "last_traded_date": last_traded_date(db, edinet_code)}
 
 
 # ── スクリーニング ─────────────────────────────────────────────────────────
@@ -654,6 +669,11 @@ async def screening(request: Request, req: ScreenRequest, db: Session = Depends(
         # 株価を持つ全社が「停止」になり、結果がほぼ空になる（2026-08-07 の凍結断面で実際にそうなった）。
         # NULL（旧データ）は残す。
         query = query.filter(FinancialMetric.is_active.isnot(False))
+        # 値付きなし（売買が成立していない・#1471）も外す。こちらは DB の最新取引日が基準なので、
+        # 写しが古くなっても上の #801 の壊れ方はしない。
+        illiquid = illiquid_price_codes(db)
+        if illiquid:
+            query = query.filter(FinancialMetric.edinet_code.notin_(illiquid))
     if req.year:
         query = query.filter(FinancialMetric.year == req.year)
     if req.industry:
