@@ -1317,6 +1317,7 @@ graph TB
 | `db_egress.py` | バックエンド | Egress 台帳とサーキットブレーカ（ADR-0034/0037）。全プロセスの読み出し量を記録し、プロセス予算と請求サイクル累計の2軸で止める。[詳細](MODULE_REFERENCE.md#db_egresspy) | sqlalchemy.event |
 | `weekly_price_cache.py` | バックエンド | 週次株価の run 間差分ロードキャッシュ（ADR-0036）。速さだけを担い、指紋・世代印・行数のどれかが外れたらフルロードへ倒す。[詳細](MODULE_REFERENCE.md#weekly_price_cachepy) | database（遅延 import のみ） |
 | `corporate_actions.py` | バックエンド | 企業イベント台帳（ADR-0062）。分割・併合・スピンオフの登録表と分割補正係数 F の検出器の唯一の源で、F の表と TTM へ同じものを渡す。[詳細](MODULE_REFERENCE.md#corporate_actionspy) | database.py |
+| `succession_ledger.py` | バックエンド | 株式移転の台帳（#1465）。新会社と前身の組・準備会社の通期・入れない社の理由を持ち、M-2 / M-6 の入力で新会社の最初の通期の前年比を前身から埋めるのに使う（本番は未採用）。[詳細](MODULE_REFERENCE.md#succession_ledgerpy) | なし |
 | `index_event_study.py` | バックエンド | 指数イベントのイベントスタディの部品。事前登録 `docs/prereg/index-event-2026.md` の測り方を純関数にしたもの。[詳細](MODULE_REFERENCE.md#index_event_studypy) | numpy, pandas（database・scripts は import しない・テストで固定） |
 | `index_event_notes.py` | バックエンド | 推奨・売り・企業詳細の応答へ、TOPIX の移行措置・新規採用の印と注記を付ける。[詳細](MODULE_REFERENCE.md#index_event_notespy) | index_events.py |
 | `sbi_holdings.py` | バックエンド | SBI 証券の保有証券一覧 CSV と優待一覧を読む純関数（合計照合つき）。`scripts/holdings_report.py` と売り候補ランキングの入力欄が共有する。[詳細](MODULE_REFERENCE.md#sbi_holdingspy) | portfolio_ledger.py |

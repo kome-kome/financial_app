@@ -248,9 +248,10 @@ class TestFinSourceKey:
 
     def test_the_key_keeps_the_other_axes(self):
         c = Cond(False, MOM_WINDOW, fin_rows="with_ttm", de_null_industries=("銀行業",), fin_fill=True)
-        # 4 つ目は E/P の差し替え（#950 で本番＝既定 True・M-1 には掛けない）
-        assert fin_source_key(c, "gbdt") == ("with_ttm", ("銀行業",), True, True)
-        assert fin_source_key(c, "m1") == ("with_ttm", ("銀行業",), False, False)
+        # 4 つ目は E/P の差し替え（#950 で本番＝既定 True・M-1 には掛けない）。5 つ目は株式移転の前身から前年比を
+        # 埋めるか（#1465・本番の既定は False）
+        assert fin_source_key(c, "gbdt") == ("with_ttm", ("銀行業",), True, True, False)
+        assert fin_source_key(c, "m1") == ("with_ttm", ("銀行業",), False, False, False)
 
 
 def _no_ep(conds: dict) -> dict:

@@ -699,7 +699,7 @@ class TestOutputNamesTheModeThatWasMeasured:
                                     "de_exclude", "fin_fill", "size_neutral",
                                     "valid_split", "inner_cv_purge", "subsample", "train_exclude_index",
                                     "earnings_yield", "inner_cv_score", "fin_drop", "value_asof",
-                                    "macro_demean"}
+                                    "macro_demean", "fin_succession"}
 
     def test_demean_mode_writes_its_own_file(self):
         """既定の `momentum_gate.json` を上書きしない（どの軸の結果かがファイル名で分かる）。"""

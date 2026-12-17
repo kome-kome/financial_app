@@ -1194,6 +1194,15 @@ M-1 から**交差項（`fin×macro`）を除いた**同一セット。BIC/LASSO
 - M-1・推薦の重み・業種別の回帰・画面の値には掛けない。`financial_metrics` VIEW は変えない（`PREPROCESS_VERSION` は上げない）。
 - **根拠**（2026-12-15・事前登録 `docs/prereg/value-asof.md`・20 期・EWC 両側 5%）: 買いの rank-IC の差は M-2 +0.0059・M-6 +0.0058、売り側spread の差は +0.0079・+0.0041 で、どれも有意ではない。悪化が見られなかったので採った。**予測が良くなったとは言えない**（[ADR-0089](adr/0089-valuation-features-use-each-month-end-price.md)）。
 
+#### 11.3.6 株式移転の新会社の最初の通期の前年比を前身から埋める（M-2/M-6 共有・#1465・**本番は未採用**）
+
+単独の株式移転（前身 1 社が新しく作った持株会社の完全子会社になる）で新しい EDINET コードになった会社は、新会社の最初の通期で VIEW の前年比（`rev_growth`・`eps_growth`・`delta_roe`）が空欄になる。上の厳格除外で、通期が 2 期そろうまでの 1〜2 年、学習と予測（と売り専用の予測 S2）から外れる。株価は新会社のコードに前身の履歴ごと入っているので、途切れているのは財務だけ。
+
+- 台帳（`succession_ledger.SUCCESSIONS`）に載せた新会社だけ、最初の通期の空欄の前年比を、期末が 300〜430 日前の前身の通期と比べた値で埋める（VIEW と同じ式・同じ丸め。EPS は前身の値 ÷ 株式移転の比率）。VIEW が値を出している列と、2 期目以降の行は変えない（`macro_snapshots.link_successions`）。
+- 台帳に載せるのは前身 1 社の単独の株式移転で、新会社の最初の通期が前身の通期と同じ規模で続く会社だけ。共同株式移転・経営統合・変則決算で EPS が半期分の会社は理由を付けて外す（`succession_ledger.EXCLUDED`）。
+- 経営統合の前の準備会社の通期（株式 1 株・資産 0 など）は入力から外し、その次の通期の前年比も空欄にする（`SHELL_ROWS`）。
+- M-1 には掛けない。`financial_metrics` VIEW は変えない＝画面の成長率は空欄のまま（`PREPROCESS_VERSION` は上げない）。本番の切り替えは定数 `macro_snapshots.FIN_SUCCESSION` で、`momentum_gate --fin-succession`（共通域）で悪化しないことを測ってから決める。
+
 ### 11.4 walk-forward CV と early_stopping
 
 各フォールド（train 月 < test 月・`min_train_months=6`・`step_months=3`）で:

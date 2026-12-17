@@ -1290,6 +1290,116 @@ def fill_fin_blanks(fin_by_co: dict, sources: dict) -> tuple[dict, dict[str, int
     return out, n
 
 
+# ── 株式移転の前身から最初の通期の前年比を埋める（#1465）──────────────────────────
+# 単独の株式移転で新しい EDINET コードになった社は、新会社の最初の通期で VIEW の前年比（`rev_growth`・
+# `eps_growth`・`delta_roe`）が空欄になり、財務特徴量が 1 つでも空欄の行を捨てる規則で M-2 / M-6 から 1〜2 年外れる。
+# 台帳（`succession_ledger.SUCCESSIONS`）に載せた社だけ、その空欄を前身の最後の通期と比べた値で埋める。準備会社の
+# 通期（`SHELL_ROWS`）は入力から外す。**VIEW は変えない**（他の読み手には効かない・`PREPROCESS_VERSION` は上げない）。
+# `FIN_FILL` と同じく M-2 / M-6 で 1 つの値を共有し、M-1 には掛けない。`scripts/momentum_gate` の分母と
+# `Cond.fin_succession` の既定はこの値から取る。本番で使うかは `momentum_gate --fin-succession` で測ってから決める。
+FIN_SUCCESSION = False
+# 前年比の計算に使う生の値（通期の VIEW から引く・`_FinRow` には入れない）。
+SUCCESSION_SOURCE_FIELDS = ("pl_revenue", "pl_eps", "roe")
+# 埋める列（`link_successions` が数える列）。VIEW の前年比（`LAG ... OVER cw`）と同じ式・同じ丸めで計算する。
+SUCCESSION_COLUMNS = ("rev_growth", "eps_growth", "delta_roe")
+# 前身の前年の通期として採る期末の間隔（日）。通期どうしの 1 年（変則決算の幅を見込む）。
+_SUCCESSION_GAP_DAYS = (300, 430)
+
+
+def load_succession_sources(db) -> dict[tuple[str, str], tuple]:
+    """台帳の社の通期の生の値を {(edinet_code, period_end の ISO): SUCCESSION_SOURCE_FIELDS の順} で返す（読み取りのみ）。
+
+    **行の基準に依らず通期の VIEW（`financial_metrics`）から読む**——前年比は通期どうしで比べる（TTM 行の前年比は
+    埋めない）。台帳の社だけを読む。
+    """
+    from database import FinancialMetric
+    from succession_ledger import ledger_codes
+    codes = sorted(ledger_codes())
+    if not codes:
+        return {}
+    m = FinancialMetric
+    rows = (db.query(m.edinet_code, m.period_end, *[getattr(m, f) for f in SUCCESSION_SOURCE_FIELDS])
+              .filter(m.edinet_code.in_(codes)).all())
+    return {(r[0], to_date_str(r[1])): tuple(r[2:]) for r in rows if r[1]}
+
+
+def _growth_pct(cur, prev) -> float | None:
+    """VIEW の `rev_growth` / `eps_growth` と同じ式（両方が非空・非0のときだけ・小数2桁）。"""
+    if cur is None or prev is None or cur == 0 or prev == 0:
+        return None
+    return round((cur / prev - 1) * 100, 2)
+
+
+def link_successions(fin_by_co: dict, sources: dict, successions=None,
+                     shell_rows=None) -> tuple[dict, dict[str, int]]:
+    """新会社の最初の通期の前年比を前身の最後の通期から埋め、準備会社の通期を外す（#1465）。
+
+    戻り値は (写し, {列: 埋めた行数, "shell_dropped": 外した行数})。元の dict と行は書き換えない。
+    - 新会社の最初の通期＝`sources`（通期）にある新会社の期末のうち、準備会社の行を除いた最も古いもの
+    - 前身の前年の通期＝その期末の 300〜430 日前に期末がある前身の通期のうち最も新しいもの。無ければ埋めない
+    - 埋めるのは空欄の列だけ（VIEW が値を出していれば変えない）。EPS は前身の値 ÷ `ratio` で新会社の 1 株へ直す
+    - 準備会社の行は写しから外し、同じ社の次の行の前年比（準備会社の行と比べた値）を空欄にする
+    """
+    from succession_ledger import SHELL_ROWS, SUCCESSIONS
+    successions = SUCCESSIONS if successions is None else successions
+    shell_rows = SHELL_ROWS if shell_rows is None else shell_rows
+    counts = {c: 0 for c in SUCCESSION_COLUMNS}
+    counts["shell_dropped"] = 0
+    out = dict(fin_by_co)
+
+    shell_ecs = {ec for ec, _pe in shell_rows}
+    for ec in shell_ecs:
+        recs = out.get(ec)
+        if not recs:
+            continue
+        new_recs, after_shell = [], False
+        for rec in recs:
+            if (ec, to_date_str(rec.period_end)) in shell_rows:
+                counts["shell_dropped"] += 1
+                after_shell = True
+                continue
+            if after_shell:
+                rec = rec._replace(**{c: None for c in SUCCESSION_COLUMNS})
+                after_shell = False
+            new_recs.append(rec)
+        out[ec] = new_recs
+
+    def _d(iso: str):
+        return datetime.strptime(iso, "%Y-%m-%d").date()
+
+    for s in successions:
+        recs = out.get(s.successor)
+        if not recs:
+            continue
+        succ_pes = sorted(pe for (ec, pe) in sources if ec == s.successor and (ec, pe) not in shell_rows)
+        if not succ_pes:
+            continue
+        first_pe = succ_pes[0]
+        lo, hi = _SUCCESSION_GAP_DAYS
+        pred_pes = [pe for (ec, pe) in sources if ec == s.predecessor
+                    and lo <= (_d(first_pe) - _d(pe)).days <= hi]
+        if not pred_pes:
+            continue
+        rev_s, eps_s, roe_s = sources[(s.successor, first_pe)]
+        rev_p, eps_p, roe_p = sources[(s.predecessor, max(pred_pes))]
+        calc = {
+            "rev_growth": _growth_pct(rev_s, rev_p),
+            "eps_growth": _growth_pct(eps_s, eps_p / s.ratio if eps_p is not None else None),
+            "delta_roe": (round(roe_s - roe_p, 2) if roe_s is not None and roe_p is not None else None),
+        }
+        new_recs = []
+        for rec in recs:
+            if to_date_str(rec.period_end) == first_pe:
+                upd = {c: v for c, v in calc.items() if v is not None and getattr(rec, c) is None}
+                if upd:
+                    rec = rec._replace(**upd)
+                    for c in upd:
+                        counts[c] += 1
+            new_recs.append(rec)
+        out[s.successor] = new_recs
+    return out, counts
+
+
 def apply_fin_fill(db, fin_by_co: dict) -> tuple[dict, dict[str, int]]:
     """M-2 / M-6 の execute が `build_snapshots` へ渡す前の財務に掛ける入口（#983・#950）。
 
@@ -1302,12 +1412,19 @@ def apply_fin_fill(db, fin_by_co: dict) -> tuple[dict, dict[str, int]]:
     鍵を作る `build_snapshots` のキャッシュが M-2 と M-6・探索の候補ごとに外れ**、夜間と探索で断面を作り直す。
     値には元の `fin_by_co` も入れて生かしておく（解放されると id が別の dict に再利用され、別の財務の写しが
     返りうる）。
+
+    `FIN_SUCCESSION` が True なら、最初に株式移転の新会社の最初の通期の前年比を前身から埋め、準備会社の通期を外す
+    （#1465・`link_successions`）。前年比の列は 0 埋め・E/P と別の列なので順で結果は変わらない。戻り値の数は従来どおり
+    0 で埋めた行数だけ（埋めた前年比の数は進捗に出す）。
     """
-    if not FIN_FILL and not FIN_EARNINGS_YIELD:
+    if not FIN_FILL and not FIN_EARNINGS_YIELD and not FIN_SUCCESSION:
         return fin_by_co, {c: 0 for c in FIN_FILL_COLUMNS}
 
     def _compute():
         filled, n = fin_by_co, {c: 0 for c in FIN_FILL_COLUMNS}
+        if FIN_SUCCESSION:
+            filled, n_succ = link_successions(filled, load_succession_sources(db))
+            progress.emit(f"株式移転の前身から前年比を埋める（{n_succ}）")
         if FIN_FILL:
             progress.emit("財務の空欄（無配・R&D なし）を 0 で埋める")
             filled, n = fill_fin_blanks(filled, load_fill_sources(db))

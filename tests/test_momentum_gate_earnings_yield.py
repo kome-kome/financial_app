@@ -72,7 +72,7 @@ class TestWiring:
         src = inspect.getsource(G.main)
         assert "load_earnings_yields(db)" in src
         assert "fin_source_key(c, MODEL_SPECS[m][2])[3]" in src
-        assert "ey_sources)" in src
+        assert "ey_sources, succession_sources)" in src
 
     def test_daytime_job_runs_the_mode_alone(self):
         job = rd.JOBS["gate:earnings-yield"]

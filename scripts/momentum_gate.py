@@ -353,6 +353,17 @@ blank_groups`（`OOF_CSV_COLUMNS`）で、`standard` は会計基準、`blank_gr
 赤字の社は raw で読む。M-1 には渡さない（`fin_source_key`）。差し替えても per の空欄が1行も埋まらなければ CV の前に
 止まる。日中キューの名前は `gate:earnings-yield`。
 
+## 株式移転の前身モード（`--fin-succession`・#1465）
+
+単独の株式移転で新しい EDINET コードになった社は、新会社の最初の通期で VIEW の前年比（`rev_growth`・`eps_growth`・
+`delta_roe`）が空欄になり、M-2 / M-6 から 1〜2 年外れる。台帳（`succession_ledger.SUCCESSIONS`）の新会社だけ、その
+空欄を前身の最後の通期と比べた値で埋め、準備会社の通期（`SHELL_ROWS`）を外す `linked` と、今の本番の `split`（分母・
+`plugins.macro_snapshots.FIN_SUCCESSION` から取る）を比べる。埋める純関数（`link_successions`）と材料の読み込み
+（`load_succession_sources`）は本番から import する。`split` 側のパネルは `linked` 側にほぼ含まれるので、共通域で
+測れるのは「埋めた行を学習に足すと、ほかの社の予測がどう変わるか」で、戻った新会社の効果は raw で読む。台帳は数社
+なので差は小さいはずで、主に見るのは「悪化しないか」。前年比を1つも埋められなければ CV の前に止まる。M-1 には
+渡さない（`fin_source_key`）。日中キューの名前は `gate:fin-succession`。
+
 ## 財務特徴量の列を外すモード（`--fin-drop`・#1145）
 
 本番の M-2 / M-6 は財務特徴量 25 列（`FIN_BASE_OPTIONS`）が1つでも空欄の行を外す。営業利益を開示しない IFRS の社
@@ -596,6 +607,8 @@ from plugins.macro_snapshots import FIN_FILL as _M2M6_FIN_FILL  # noqa: E402
 from plugins.macro_snapshots import OPERATIONAL_TOP_K  # noqa: E402
 from plugins.macro_snapshots import FIN_EARNINGS_YIELD as _M2M6_EARNINGS_YIELD  # noqa: E402
 from plugins.macro_snapshots import VALUE_ASOF as _M2M6_VALUE_ASOF  # noqa: E402
+from plugins.macro_snapshots import FIN_SUCCESSION as _M2M6_FIN_SUCCESSION  # noqa: E402
+from plugins.macro_snapshots import SUCCESSION_COLUMNS, link_successions, load_succession_sources  # noqa: E402
 from plugins.macro_snapshots import load_earnings_yields, swap_per_for_earnings_yield, to_date_str  # noqa: E402,F401
 from plugins.macro_enet import _INNER_CV as _M6_INNER_CV  # noqa: E402
 from plugins.macro_enet import _INNER_SCORE as _M6_INNER_SCORE  # noqa: E402
@@ -710,6 +723,9 @@ class Cond(NamedTuple):
     # 割安の 4 列を各月末の株価で計算するか（#1420）。既定は本番の構成（`plugins.macro_snapshots.VALUE_ASOF`・ADR-0089 で
     # True）＝どのモードでも M-2 / M-6 は本番の財務で回る。M-2 / M-6 のパネルにだけ効く（`_build`）
     value_asof: bool = _M2M6_VALUE_ASOF
+    # 株式移転の新会社の最初の通期の前年比を前身から埋めるか（#1465）。既定は本番の構成
+    # （`plugins.macro_snapshots.FIN_SUCCESSION`）。M-2 / M-6 のパネルにだけ効く（`fin_source_key`）
+    fin_succession: bool = _M2M6_FIN_SUCCESSION
 
 
 CONDS: dict[str, bool] = {"off": False, "on": True}
@@ -805,6 +821,15 @@ EARNINGS_YIELD_CONDS: dict[str, bool] = {"per": False, "ep": True}
 # 分母は本番の構成（#950 で `ep`）。`FIN_FILL_BASE_COND` と同じく本番の値から引く（書き写さない）。
 EARNINGS_YIELD_BASE_COND = next(name for name, flag in EARNINGS_YIELD_CONDS.items() if flag == _M2M6_EARNINGS_YIELD)
 EARNINGS_YIELD_MODELS = ["xgb_m2", "elasticnet"]
+
+# 株式移転の前身から前年比を埋めるモード（`--fin-succession`・#1465）。**基準は本番の構成**
+# （`plugins.macro_snapshots.FIN_SUCCESSION` から取る＝書き写さない）。`linked` は台帳（`succession_ledger`）の新会社の
+# 最初の通期の空欄の前年比を前身の最後の通期から埋め、準備会社の通期を外す。`split` 側のパネルは `linked` 側にほぼ含まれる
+# （準備会社の行の分だけ逆）ので、共通域で測れるのは「埋めた行を学習に足すと、ほかの社の予測がどう変わるか」で、
+# 戻った新会社の効果は raw で読む（`--fin-fill` と同じ形）。
+FIN_SUCCESSION_CONDS: dict[str, bool] = {"split": False, "linked": True}
+FIN_SUCCESSION_BASE_COND = next(name for name, flag in FIN_SUCCESSION_CONDS.items() if flag == _M2M6_FIN_SUCCESSION)
+FIN_SUCCESSION_MODELS = ["xgb_m2", "elasticnet"]
 
 # 財務特徴量の列を外すモード（`--fin-drop`・#1145）。条件名は {名前: 外す列}。**基準は本番の構成**（`keep`・25 列）。
 # 外す側は空欄の判定に使う列も減るので母集団が広がる＝共通域で読み、広がった社は raw の水準と社数で読む。
@@ -1016,10 +1041,11 @@ def build_conditions(windows: list[int] | None = None,
                     inner_cv_score: bool = False,
                     fin_drop: bool = False,
                     value_asof: bool = False,
-                    macro_demean: bool = False) -> dict[str, Cond]:
+                    macro_demean: bool = False,
+                    fin_succession: bool = False) -> dict[str, Cond]:
     """条件集合 {名前: Cond} を作る。
 
-    21のモードがある。**同時に使えるのは1つだけ**（下記）:
+    22のモードがある。**同時に使えるのは1つだけ**（下記）:
 
       既定           … ADR-0045 の昇格ゲートと完全に同じ2条件（`off` / `on`・マクロは ON のまま）
       `windows`      … モメンタム無し ＋ 各窓（#592・ADR-0050）
@@ -1042,6 +1068,7 @@ def build_conditions(windows: list[int] | None = None,
       `fin_drop`     … 財務特徴量 25 列 ＋ 減価償却を外す ＋ 営業利益系と減価償却を外す（#1145）。他の軸は本番構成に固定
       `value_asof`   … 割安の 4 列を決算期末の株価で計算した値 ＋ 各月末の株価で作り直した値（#1420）。**行は2条件で同一**
       `macro_demean` … 財務＋マクロ ＋ 財務だけ ＋ 財務だけで目的変数から月平均を引く（#1421）。M-6 だけ・本番がマクロ有りのときだけ
+      `fin_succession` … 株式移転の新会社の前年比を空欄のまま ＋ 前身から埋める（#1465）。他の軸は本番構成に固定
 
     `inner_cv_purge` / `inner_cv_score` / `valid_split` / `subsample` の `Cond` は2条件で違うが、違うのは CV へ渡す opts だけで、
     パネルの鍵からは外す（`panel_cond`）。`models` を渡したときはその軸を持つモデルだけであることを確かめる。
@@ -1080,7 +1107,8 @@ def build_conditions(windows: list[int] | None = None,
              ("--inner-cv-purge", inner_cv_purge), ("--subsample", subsample),
              ("--train-exclude-index", train_exclude_index), ("--earnings-yield", earnings_yield),
              ("--inner-cv-score", inner_cv_score), ("--fin-drop", fin_drop),
-             ("--value-asof", value_asof), ("--macro-demean", macro_demean)]
+             ("--value-asof", value_asof), ("--macro-demean", macro_demean),
+             ("--fin-succession", fin_succession)]
     picked = [name for name, on in modes if on]
     if len(picked) > 1:
         raise ValueError(
@@ -1136,6 +1164,10 @@ def build_conditions(windows: list[int] | None = None,
         # 無配・R&D の無い社を外さずに 0 として通したら」を問う。
         return {name: Cond(False, MOM_WINDOW, fin_fill=flag)
                 for name, flag in FIN_FILL_CONDS.items()}
+    if fin_succession:
+        # 前身から前年比を埋めるかだけを差し替える。他の軸はすべて本番構成（#1465）。
+        return {name: Cond(False, MOM_WINDOW, fin_succession=flag)
+                for name, flag in FIN_SUCCESSION_CONDS.items()}
     if fin_drop:
         # 財務特徴量から外す列だけを差し替える。他の軸はすべて本番構成（#1145）。外す列が特徴量に無いと、
         # 何も外さずに「差なし」だけが残るので止める。
@@ -1294,7 +1326,8 @@ def base_of(conds: dict[str, Cond], default_max_features: int | None = None) -> 
                  DE_EXCLUDE_BASE_COND, SIZE_NEUTRAL_BASE_COND,
                  VALID_SPLIT_BASE_COND, INNER_CV_PURGE_BASE_COND, SUBSAMPLE_BASE_COND,
                  TRAIN_EXCLUDE_INDEX_BASE_COND, EARNINGS_YIELD_BASE_COND, INNER_CV_SCORE_BASE_COND,
-                 FIN_DROP_BASE_COND, VALUE_ASOF_BASE_COND, MACRO_DEMEAN_BASE_COND):
+                 FIN_DROP_BASE_COND, VALUE_ASOF_BASE_COND, MACRO_DEMEAN_BASE_COND,
+                 FIN_SUCCESSION_BASE_COND):
         if cand in conds:
             return cand
     prod = maxfeat_cond_name(default_max_features) if default_max_features else None
@@ -1332,7 +1365,8 @@ MODE_SUFFIX: dict[str, str] = {"default": "", "windows": "", "macro": "_macro",
                                "inner_cv_score": "_inner_cv_score",
                                "fin_drop": "_fin_drop",
                                "value_asof": "_value_asof",
-                               "macro_demean": "_macro_demean"}
+                               "macro_demean": "_macro_demean",
+                               "fin_succession": "_fin_succession"}
 
 
 def mode_of(windows: list[int] | None = None, macro: bool = False,
@@ -1343,7 +1377,8 @@ def mode_of(windows: list[int] | None = None, macro: bool = False,
             valid_split: bool = False, inner_cv_purge: bool = False,
             subsample: bool = False, train_exclude_index: bool = False,
             earnings_yield: bool = False, inner_cv_score: bool = False,
-            fin_drop: bool = False, value_asof: bool = False, macro_demean: bool = False) -> str:
+            fin_drop: bool = False, value_asof: bool = False, macro_demean: bool = False,
+            fin_succession: bool = False) -> str:
     """測定モードの名前を返す（`build_conditions` と同じ引数から1箇所で導出する）。
 
     **#615 で足した2モードは、ここを持たないまま別モードの名前で出力されていた**——
@@ -1370,6 +1405,8 @@ def mode_of(windows: list[int] | None = None, macro: bool = False,
         return "de_exclude"
     if fin_fill:
         return "fin_fill"
+    if fin_succession:
+        return "fin_succession"
     if earnings_yield:
         return "earnings_yield"
     if fin_drop:
@@ -1434,6 +1471,9 @@ _AXIS_VERDICTS: dict[str, tuple[str, str]] = {
     "macro_demean": ("MACRO DEMEAN AXIS [M-6 only; judged by docs/prereg/macro-demean.md]",
                      "dropping macro features (with or without the month-demeaned target) did not beat the "
                      "production configuration (macro features, raw target)"),
+    # 共通域は埋める前から財務が揃っていた行（split 側 ⊂ linked 側・準備会社の行を除く）。戻った新会社は raw で読む（#1465）。
+    "fin_succession": ("FIN SUCCESSION AXIS [common domain = rows complete without the predecessor link; read raw for linked successors]",
+                       "the other handling of first-year growth after a stock transfer (blank vs linked to the predecessor) did not beat the production one"),
     "fin_fill": ("FIN FILL AXIS [common domain = rows complete before filling; read raw for filled rows]",
                  "the other handling of no-dividend / no-R&D blanks (fill with 0 vs drop the rows) "
                  "did not beat the production one"),
@@ -2314,14 +2354,16 @@ def fin_source_key(c: Cond, kind: str) -> tuple:
     `apply_fin_fill` を通らない）ので、`Cond.fin_fill` の既定（本番の M-2 / M-6 の値）をそのまま M-1 へ効かせると、
     M-1 を本番と別の財務で測る。D/E の空欄化と 0 埋めは別々の列に効くので、掛ける順で結果は変わらない。
     """
-    return (c.fin_rows, c.de_null_industries, c.fin_fill and kind != "m1", c.earnings_yield and kind != "m1")
+    return (c.fin_rows, c.de_null_industries, c.fin_fill and kind != "m1", c.earnings_yield and kind != "m1",
+            c.fin_succession and kind != "m1")
 
 
 # `swap_per_for_earnings_yield` は本番と共有するので `plugins.macro_snapshots` に置く（#950）。
 
 
 def build_fin_sources(conds: dict[str, Cond], kinds: list[str], fins: dict[str, dict],
-                      fill_sources: dict, ey_sources: dict | None = None
+                      fill_sources: dict, ey_sources: dict | None = None,
+                      succession_sources: dict | None = None
                       ) -> tuple[dict[tuple, dict], int, dict[str, dict[str, int]]]:
     """パネルへ渡す財務の写しを `fin_source_key` ごとに1回だけ作る（#940・#950・#983）。
 
@@ -2345,7 +2387,7 @@ def build_fin_sources(conds: dict[str, Cond], kinds: list[str], fins: dict[str, 
             key = fin_source_key(c, kind)
             if key in srcs:
                 continue
-            rows_src, inds, fill, ep = key
+            rows_src, inds, fill, ep, succ = key
             src = fins[rows_src]
             if inds:
                 if (rows_src, inds) not in de_nulled:
@@ -2353,6 +2395,11 @@ def build_fin_sources(conds: dict[str, Cond], kinds: list[str], fins: dict[str, 
                     de_nulled_rows += n_null
                     print(f"[de_exclude] financial rows whose de_ratio was blanked: {n_null}", flush=True)
                 src = de_nulled[(rows_src, inds)]
+            if succ:
+                src, n_succ = link_successions(src, succession_sources or {})
+                print(f"[fin_succession] rows={rows_src} first-year growth linked to the predecessor: {n_succ}", flush=True)
+                if sum(n_succ[col] for col in SUCCESSION_COLUMNS) == 0:
+                    raise SystemExit("中止: 前身から前年比を1つも埋められない（台帳か材料を読めていない）")
             if fill:
                 src, n_fill = fill_fin_blanks(src, fill_sources)
                 if rows_src not in filled_by_rows:
@@ -3036,6 +3083,11 @@ def main() -> None:
                          f"fill と、空欄の行を捨てる drop を共通域で比べる・#950。分母は本番の {FIN_FILL_BASE_COND}・#983）。"
                          f"モデル既定は {','.join(FIN_FILL_MODELS)}。"
                          "株価が空欄の行は埋めない。VIEW は変えず、読み込んだ財務の行だけを差し替える。他モードと併用不可")
+    ap.add_argument("--fin-succession", dest="fin_succession", action="store_true",
+                    help="株式移転の前身モード（台帳 succession_ledger の新会社の最初の通期の前年比を前身から埋める "
+                         f"linked と、空欄のまま捨てる split を共通域で比べる・#1465。分母は本番の {FIN_SUCCESSION_BASE_COND}）。"
+                         f"モデル既定は {','.join(FIN_SUCCESSION_MODELS)}。"
+                         "VIEW は変えず、読み込んだ財務の行だけを差し替える。他モードと併用不可")
     ap.add_argument("--earnings-yield", dest="earnings_yield", action="store_true",
                     help="PER → 益利回りのモード（特徴量の per を financial_metrics.earnings_yield＝per と同じ F の E/P に"
                          f"差し替える ep と、本番の per を共通域で比べる・#1082）。モデル既定は {','.join(EARNINGS_YIELD_MODELS)}。"
@@ -3120,6 +3172,8 @@ def main() -> None:
         default_models = DE_EXCLUDE_MODELS
     elif args.fin_fill:
         default_models = FIN_FILL_MODELS
+    elif args.fin_succession:
+        default_models = FIN_SUCCESSION_MODELS
     elif args.earnings_yield:
         default_models = EARNINGS_YIELD_MODELS
     elif args.fin_drop:
@@ -3177,7 +3231,8 @@ def main() -> None:
                                  earnings_yield=args.earnings_yield,
                                  inner_cv_score=args.inner_cv_score,
                                  fin_drop=args.fin_drop, value_asof=args.value_asof,
-                                 macro_demean=args.macro_demean)
+                                 macro_demean=args.macro_demean,
+                                 fin_succession=args.fin_succession)
     except ValueError as e:
         raise SystemExit(str(e))
     require_earnings_yield_for_value_asof(conds, models)
@@ -3236,7 +3291,7 @@ def main() -> None:
                    subsample=args.subsample, train_exclude_index=args.train_exclude_index,
                    earnings_yield=args.earnings_yield, inner_cv_score=args.inner_cv_score,
                    fin_drop=args.fin_drop, value_asof=args.value_asof,
-                   macro_demean=args.macro_demean)
+                   macro_demean=args.macro_demean, fin_succession=args.fin_succession)
     default_out = f"momentum_gate{MODE_SUFFIX[mode]}.json"
     if mode == "risk_axis" and models != RISK_MODELS:
         # M-1 と M-6 は分母が違い別々に回す（#808）。同じファイルへ書くと後の run が前の結果を消す。
@@ -3295,6 +3350,10 @@ def main() -> None:
             ey_sources = (load_earnings_yields(db)
                           if any(fin_source_key(c, MODEL_SPECS[m][2])[3]
                                  for c in conds.values() for m in models) else {})
+            # 株式移転の前身から前年比を埋める材料（#1465）。埋める条件があるときだけ読む（通期の VIEW から・台帳の社だけ）
+            succession_sources = (load_succession_sources(db)
+                                  if any(fin_source_key(c, MODEL_SPECS[m][2])[4]
+                                         for c in conds.values() for m in models) else {})
             # 割安の指標を各月末の株価で計算する材料（#1420）。M-2 / M-6 で使う条件があるときだけ読む
             value_sources = (load_value_sources(db)
                              if any(c.value_asof for c in conds.values())
@@ -3344,7 +3403,7 @@ def main() -> None:
         # パネルへ渡す財務の写しを `fin_source_key`（行の基準, D/E を空欄にする業種, 0 で埋めるか）ごとに1回だけ
         # 作る（`build_fin_sources`）。元の `fins` は書き換えない（他の条件が同じ財務を読む）。
         fin_srcs, de_nulled_rows, fin_filled_by_rows = build_fin_sources(conds, kinds, fins, fill_sources,
-                                                                          ey_sources)
+                                                                          ey_sources, succession_sources)
         if mode == "fin_rows":
             for kind in kinds:
                 features = coerce_params(get_plugin("macro_risk_return" if kind == "m1" else "macro_gbdt")
@@ -4064,7 +4123,8 @@ def main() -> None:
                               "train_exclude_index": c.train_exclude_index,
                               "earnings_yield": c.earnings_yield,
                               "fin_drop": list(c.fin_drop),
-                              "value_asof": c.value_asof}
+                              "value_asof": c.value_asof,
+                              "fin_succession": c.fin_succession}
                        for name, c in conds.items()},
         "mode": mode,
         "base_cond": base,
