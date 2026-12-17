@@ -28,6 +28,7 @@
 | [`db_egress.py`](#db_egresspy) | バックエンド |
 | [`weekly_price_cache.py`](#weekly_price_cachepy) | バックエンド |
 | [`corporate_actions.py`](#corporate_actionspy) | バックエンド |
+| [`succession_ledger.py`](#succession_ledgerpy) | バックエンド |
 | [`index_event_study.py`](#index_event_studypy) | バックエンド |
 | [`index_event_notes.py`](#index_event_notespy) | バックエンド |
 | [`portfolio_ledger.py`](#portfolio_ledgerpy) | バックエンド |
@@ -198,6 +199,12 @@ DBテーブル定義・upsert。主要テーブル（Company / FinancialRecord /
 **企業イベント台帳**（#746・[ADR-0062](adr/0062-corporate-action-knowledge-lives-in-one-ledger.md)）。株数や株価の基準を変える企業イベントの知識の唯一の源——登録表（`SPINOFF_ADJUSTMENTS`・`WITHHELD_OFFICIAL_ADJUSTMENTS`・`REGISTERED_SPLITS`・`adj_factor_event`）、分割補正係数 F の検出器（第1経路・第2経路・純資産比チェック・上場廃止をまたぐペアの除外・向き `COLUMN_DIRECTION`）、TTM の分割窓（`SplitWindow`・`factor_after`。検出器も知っている公式の窓には `duplicate` の印を付け、掛け算から外す・#1442）。`build_ledger(db)` が入力（通期行・公式 `AdjFactor` とその受信区間・週次株価の系列）を**自分で読み**、パイプラインは一晩に1回だけ作って `rebuild_split_adjustment_factors`（`split_adjustment_factors` を毎晩全置換・#655・ADR-0055）と TTM 合成へ同じものを渡す＝係数表の F と TTM の窓が同じ検出・同じ公式イベントから決まる。**保留の窓（`WITHHELD_OFFICIAL_ADJUSTMENTS`・#652）に入る公式イベントは `compute_ledger` が外してから両方へ渡し**、外した件数を毎晩ログへ出す（#739）。**株数の動かない登録済みスピンオフ（`SPINOFF_ADJUSTMENTS`）は同じ1か所で F の寄与イベント（`kinds` の `spinoff`）と TTM の権利落ち日1点の窓に足し**、F に入れた件数と中身を毎晩ログへ出す（#740・ADR-0055 決定4-9）。第2経路の最新年の倍率は `jquants_adj_factor_events` の公式値から取り J-Quants は叩かない（#661）。公式は、純資産が増えた年の分割の裏付け・翌年の株数が当てにならない組の倍率・定番比へ寄せ損ねた倍率の置き換えにも使い、使った組を `stats["official_basis"]` と夜間ログへ出す（#1445・決定4-16）。2 年続けて期末後に分割した社は、前の年の分割に株数が追いついた分を除いてから照合する（`ShareEvent.prior_lag`・#1447・決定4-17）。**最新の通期より後の分割は検出器に見えないので、公式の倍率（期日つき × catchup が残した `C ÷ AdjC`）から `post_period` のイベントを足す**（`_post_period_events`・`load_pending_adjustments`・#1357・決定4-14。DB の株価が公式と同じ単位で、1 株指標が分割前の基準のままの社だけ。入れなかった理由を毎晩ログへ出す）。**J-Quants が行を返さない社（札証・福証だけに上場）の分割は、会社の発表で確かめて `REGISTERED_SPLITS` に登録したものを、入力を読むときに公式イベントへ足す**（`_with_registered_splits`・#1254・決定4-15。株価が `scripts/repair_registered_splits.py` で直っている社だけ）。**検出0件なら既存の表に触らず `RuntimeError`**（消してから失敗すると補正が静かに全部外れる。登録表の行は数えない＝`Ledger.detected_events`）。I/O より上は database / collector_prices / httpx / scripts を import しない（テストで固定）。以前は本番（`collector_prices`・`ttm_composite`）が測定用の `scripts/measure_split_valuation_bias.py` を import しており、登録表を読む読み手と読まない読み手ができていた（#739・#740）
 
 種別: バックエンド ／ 依存先: database.py
+
+## `succession_ledger.py`
+
+**株式移転の台帳**（#1465・MODELS.md §11.3.6）。単独の株式移転で新しい EDINET コードになった社の新会社と前身の組（`SUCCESSIONS`・比率・効力発生日・出典）、経営統合の前の準備会社の通期（`SHELL_ROWS`）、調べたうえで台帳に入れない社とその理由（`EXCLUDED`・共同株式移転・経営統合・変則決算など）を持つ。読み手は M-2 / M-6 の入力の `macro_snapshots.link_successions`（新会社の最初の通期の空欄の前年比を前身の通期から埋める）と `momentum_gate --fin-succession` だけで、本番の切り替えは `macro_snapshots.FIN_SUCCESSION`（未採用・False）。**VIEW・F・TTM・画面の値には流さない**。`corporate_actions.py`（株数や株価の基準を変えるイベント）と `index_events.CODE_SUCCESSIONS`（指数の一覧どうしのコードの承継）とは別物。データだけのモジュールで database / scripts を import しない（テストで固定）
+
+種別: バックエンド ／ 依存先: 標準ライブラリのみ
 
 ## `index_event_study.py`
 

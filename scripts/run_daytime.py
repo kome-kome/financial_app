@@ -421,6 +421,18 @@ JOBS: dict[str, Job] = {
         measured_min=46.6,
         parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
     ),
+    # 株式移転の新会社の最初の通期の前年比を前身から埋めるか（#1465）。本番は埋めない（split）。`gate:fin-fill` と同じ形。
+    "gate:fin-succession": Job(
+        name="gate_fin_succession",
+        argv=("{python}", "-m", "scripts.momentum_gate", "--fin-succession",
+              "--stride", "1", "--allow-full-pull", "--refresh-cache"),
+        why="M-2 / M-6 の入力で、株式移転の台帳（succession_ledger）の新会社の最初の通期の空欄の前年比を前身の最後の"
+            "通期から埋める（linked）と、今の本番（split）を共通域で比べる（#1465）。戻った新会社は raw で読む。"
+            "前年比を1つも埋められないときは非0で止まる。4検定・alpha 0.0125。",
+        # 見積り。2 条件で今の本番のパネルを組む形が同じ `gate:value-asof` の実測（2026-12-15・52.3 分）を借りた。
+        measured_min=52.3,
+        parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
+    ),
     # 財務特徴量の列を外すか（#1145）。#950（per → E/P）のマージ後に積む＝本番の財務特徴量が決まってから測る。
     "gate:fin-drop": Job(
         name="gate_fin_drop",
