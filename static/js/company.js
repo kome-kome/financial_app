@@ -255,10 +255,14 @@ async function loadCompany(code){
     latest.sec_code ? `<span class="tag code">${esc(latest.sec_code)}</span>` : '',
     `<span class="tag code">${esc(code)}</span>`,
     latest.industry ? `<span class="tag">${esc(latest.industry)}</span>` : '',
+    d.market ? `<span class="tag">${esc(d.market === 'PRO Market' ? 'TOKYO PRO Market' : d.market)}</span>` : '',
     indexEventBadge(d.index_event).trim(),
   ].join('');
   document.getElementById('co-index-event').innerHTML = indexEventDetail(d.index_event, d.index_events);
-  document.getElementById('co-liquidity').innerHTML = liquidityNote(d.liquidity);
+  document.getElementById('co-liquidity').innerHTML = liquidityNote(d.liquidity)
+    + (d.market === 'PRO Market'
+       ? '<div class="chart-note warn">TOKYO PRO Market の銘柄です。一般の個人投資家は買い注文を出せません。</div>'
+       : '');
 
   // サマリーカード（最新年度）
   const _emp = latest.nonfin?.employees;

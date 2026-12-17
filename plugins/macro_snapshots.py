@@ -544,7 +544,7 @@ def tradable_results(db, items) -> tuple[list, dict]:
 
     **永続化の後に掛ける**: 保存する μ̂（`*_scores`）は全社のまま（読み手が各自の母集団で絞る・#780）。
 
-    `excluded = {"delisted": 件数, "stale": 件数, "illiquid": 件数, "fallback": bool}`（応答の `untradable_excluded`）。
+    `excluded = {"delisted": 件数, "stale": 件数, "illiquid": 件数, "pro_market": 件数, "fallback": bool}`（応答の `untradable_excluded`）。
     画面はこれを1行で出す（黙って消さない）。判定は `database.non_tradable_breakdown`
     （＝ `non_tradable_codes` の内訳）で、書き写さない。並び順は保つ。
 

@@ -1764,8 +1764,21 @@ def last_traded_date(db, edinet_code: str):
     return str(w) if w else None
 
 
-def tradable_filters(db, *, is_active=None, edinet_code=None) -> list:
-    """「買える銘柄」の WHERE 条件（#315 の上場廃止除外 ＋ #605 の価格停止除外 ＋ #1471 の値付きなし除外）。
+# ── 5f-6. 一般の個人投資家が買えない市場（Issue #1472）──────────────────────────
+# TOKYO PRO Market は特定投資家（プロ）向けの市場で、一般の個人投資家は買い注文を出せない。
+# 値付きなし（#1471）の条件だけでは、たまに約定する社が残る。表記は `companies.market` の値
+# （`collector_utils.JPX_MARKET_ALIASES` が data_j の「PRO Market」をそのまま保存する・#1015）。
+PRO_MARKET = "PRO Market"
+
+
+def pro_market_codes(db) -> set:
+    """`companies.market` が TOKYO PRO Market の社の集合。市場が空欄（不明）の社は入れない。"""
+    return {ec for (ec,) in db.query(Company.edinet_code).filter(Company.market == PRO_MARKET).all() if ec}
+
+
+def tradable_filters(db, *, is_active=None, edinet_code=None, include_pro_market: bool = False) -> list:
+    """「買える銘柄」の WHERE 条件（#315 の上場廃止除外 ＋ #605 の価格停止除外 ＋ #1471 の値付きなし除外
+    ＋ #1472 の TOKYO PRO Market 除外）。
 
     **推奨・ギャップ・ネットキャッシュ・売却ランキングの4経路が必ずこれを共有する。**
     1箇所だけ直すと「推奨には出ないが売却候補には出る」状態になる。
@@ -1780,11 +1793,17 @@ def tradable_filters(db, *, is_active=None, edinet_code=None) -> list:
 
     値付きなし（#1471）は `illiquid_price_codes`。基準が DB の最新取引日なので、価格停止と違って
     写しが古くなっても全社が外れることはない。
+
+    `include_pro_market=True` は**表示だけ**の切り替え（ランキング・スクリーニングの「TOKYO PRO Market を
+    含める」）。**計算の母集団（sector_ols の当日回帰・代表 as-of・標準化基準）は既定のまま呼ぶ**——
+    買えない社の株価で係数を作らない。オンでも値付きなし・価格停止・廃止の除外は効いたまま。
     """
     is_active = FinancialMetric.is_active if is_active is None else is_active
     edinet_code = FinancialMetric.edinet_code if edinet_code is None else edinet_code
     conds = [is_active.isnot(False)]
     codes = stale_price_codes(db) | illiquid_price_codes(db)
+    if not include_pro_market:
+        codes |= pro_market_codes(db)
     if codes:
         conds.append(edinet_code.notin_(codes))
     return conds
@@ -1806,24 +1825,28 @@ def non_tradable_codes(db) -> set:
 
 
 def non_tradable_breakdown(db) -> dict:
-    """`non_tradable_codes` を理由別に分ける（#806・#1471）。`{"delisted", "stale", "illiquid"}` の各 set。
+    """`non_tradable_codes` を理由別に分ける（#806・#1471・#1472）。
+    `{"delisted", "stale", "illiquid", "pro_market"}` の各 set。
 
     分析タブが「何社をなぜ外したか」を1行で出すために使う。**どれに入るかを決めるのは
     `non_tradable_codes` だけ**で、ここは理由の札を付けるだけ（判定を書き写さない）。
     和は常に `non_tradable_codes` と一致する（重ならない）。
 
     廃止社のほとんどは価格も止まっているので、上場廃止（`is_active=False`）を優先し、次に価格停止
-    （`is_active` が立ったまま最終株価日が古い＝廃止の追随待ち・#605）、残りを値付きなし（行はあるが
-    売買が成立していない・#1471）とする。二重に数えると内訳の和が除外数と合わない。
+    （`is_active` が立ったまま最終株価日が古い＝廃止の追随待ち・#605）、値付きなし（行はあるが
+    売買が成立していない・#1471）、残りを TOKYO PRO Market（#1472）とする。二重に数えると内訳の和が
+    除外数と合わない。
     除外対象が無ければ追加の問い合わせをしない。
     """
     codes = non_tradable_codes(db)
     if not codes:
-        return {"delisted": set(), "stale": set(), "illiquid": set()}
+        return {"delisted": set(), "stale": set(), "illiquid": set(), "pro_market": set()}
     delisted = {ec for (ec,) in db.query(Company.edinet_code)
                                   .filter(Company.is_active.is_(False)).all() if ec} & codes
     stale = (stale_price_codes(db) & codes) - delisted
-    return {"delisted": delisted, "stale": stale, "illiquid": codes - delisted - stale}
+    illiquid = (illiquid_price_codes(db) & codes) - delisted - stale
+    return {"delisted": delisted, "stale": stale, "illiquid": illiquid,
+            "pro_market": codes - delisted - stale - illiquid}
 
 
 # ── 5g. ハイパーパラメータ自動探索の結果永続化（Issue #264）─────────────────────

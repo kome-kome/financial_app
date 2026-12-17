@@ -30,7 +30,7 @@ from database import (
     SellQuantileScore, RecommendFactorPremium, PredictionSnapshot,
     NightlyModelDiagnostic, PluginTunedParams, Base, ViewBase,
     latest_year_subq, illiquid_price_codes, last_traded_date, price_liquidity,
-    LIQUIDITY_LOW, LIQUIDITY_NONE, LIQUIDITY_WINDOW_BDAYS,
+    LIQUIDITY_LOW, LIQUIDITY_NONE, LIQUIDITY_WINDOW_BDAYS, PRO_MARKET, pro_market_codes,
 )
 from collector_prices import all_macro_series
 
@@ -615,7 +615,9 @@ async def get_financials(edinet_code: str, db: Session = Depends(api.get_db)):
     note, index_events = index_event_notes.company_note(db, edinet_code)
     return {"edinet_code": edinet_code, "records": [serializers.record_to_dict(r) for r in records],
             "index_event": note, "index_events": index_events,
-            "liquidity": _company_liquidity(db, edinet_code)}
+            "liquidity": _company_liquidity(db, edinet_code),
+            # 市場区分は companies.market（最新の表示用・#1015）。VIEW の market は年度の行で常に空（#1472）
+            "market": db.query(Company.market).filter(Company.edinet_code == edinet_code).scalar()}
 
 
 def _company_liquidity(db, edinet_code: str) -> dict | None:
@@ -649,6 +651,7 @@ class ScreenRequest(BaseModel):
     min_div_yield: Optional[float] = None
     min_cf_ratio: Optional[float] = None
     include_delisted: bool = False
+    include_pro_market: bool = False
     limit: int = Field(default=200, ge=1, le=500)
 
 
@@ -674,6 +677,12 @@ async def screening(request: Request, req: ScreenRequest, db: Session = Depends(
         illiquid = illiquid_price_codes(db)
         if illiquid:
             query = query.filter(FinancialMetric.edinet_code.notin_(illiquid))
+    # TOKYO PRO Market（一般の個人投資家は買えない・#1472）は既定で外す。市場に PRO Market を選んだときは
+    # 含める指定とみなす（外したまま絞ると常に0件になる）。
+    if not (req.include_pro_market or req.market == PRO_MARKET):
+        pro = pro_market_codes(db)
+        if pro:
+            query = query.filter(FinancialMetric.edinet_code.notin_(pro))
     if req.year:
         query = query.filter(FinancialMetric.year == req.year)
     if req.industry:

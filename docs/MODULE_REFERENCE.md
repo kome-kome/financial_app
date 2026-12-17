@@ -194,6 +194,16 @@ DBテーブル定義・upsert。主要テーブル（Company / FinancialRecord /
   値付きなしの順に札を付け、重ならない）。実測（2026-12-17）で新たに外れたのは3社（いずれも PRO Market）。
   6695 は日次が 2026-07-17 の出来高0の1行だけで、すでに価格停止で外れていたが、`regression_results` に
   2026-10-02 の乖離率 731.81% が残り企業詳細に出ていた（行は上の #780 の方針で消さない＝警告で知らせる）。
+- **TOKYO PRO Market も既定で外す（Issue #1472）**: 一般の個人投資家は買い注文を出せない。`database.pro_market_codes`
+  （`companies.market == PRO_MARKET`・#1015 が data_j から毎晩埋める）を `tradable_filters` が既定で外す。
+  `include_pro_market=True` は**表示だけ**の切り替えで、渡してよいのはランキング3種（recommend・gap_analysis・
+  net_cash_analysis の `include_pro_market` チェックボックス・既定オフ）とスクリーニング（`ScreenRequest.include_pro_market`。
+  市場に PRO Market を選んだら含める指定とみなす）。**sector_ols・sell_ranking・代表 as-of などの計算の母集団は
+  既定のまま呼ぶ**（オンでも学習に入らない・`tests/test_pro_market.py` が AST で縛る）。オンでも値付きなしは外れたまま。
+  内訳は `pro_market` が4つ目の理由（廃止 → 停止 → 値付きなし → PRO Market の順に札を付ける）。市場が空欄（不明）の
+  社は外さない。企業詳細は `/api/financials` の `market` で市場区分を出し、PRO Market に注記を添える。
+  **DB にある PRO Market の社は少ない**（2026-12-17 で4社。公表は 185 銘柄＝2026-08-12）——PRO Market の社の多くは
+  EDINET に有価証券報告書を出さず、財務の収集対象に入らないため。
 
 ## `db_egress.py`
 
