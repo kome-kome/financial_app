@@ -482,6 +482,13 @@ class FinancialRecord(Base):
         "OperatingRevenuesIFRS", "OperatingRevenuesIFRSKeyFinancialData",
         "NetSalesIFRS", "NetSalesIFRSSummaryOfBusinessResults",
         "RevenuesUSGAAPSummaryOfBusinessResults",
+        # 業種独特の様式で損益計算書に NetSales 等を持たない社の売上の合計（#1468）。同じ書類に上のタグが
+        # あれば負ける（collector_financials._TAGS_LOSING_TIES）。実物: 建設 きんでん S100YFY8・千代田化工
+        # S100YEDH・電力 東北電力 S100YEK2（経営指標等の売上高）、東宝 S100Y5O3・アミューズ S100YBX4（営業収入）、
+        # スカイマーク S100YJR8（経営指標等の営業収入・単体のみ）、博報堂DY S100YHXU（経営指標等の収益）
+        "NetSalesSummaryOfBusinessResults",
+        "OperatingRevenue2", "OperatingRevenue2SummaryOfBusinessResults",
+        "OperatingRevenuesSummaryOfBusinessResults", "RevenueSummaryOfBusinessResults",
     ]})  # 売上高
     pl_cost_of_sales        = Column(Float, info={"xbrl": ["CostOfSales", "CostOfSalesIFRS"]})  # 売上原価
     pl_gross_profit         = Column(Float, info={"xbrl": ["GrossProfit", "GrossProfitIFRS"]})  # 売上総利益

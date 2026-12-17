@@ -1763,3 +1763,110 @@ class TestCliOutputSurvivesCp932:
                 f"collector.py に cp932 で出せない文字がある: {bad!r} "
                 f"(U+{ord(bad[0]):04X})。リダイレクト時に出力ごとクラッシュする"
             ) from None
+
+
+# ── 業種独特の売上のタグ（#1468）───────────────────────────────────────────────
+# 検体は 2026-12-17 に EDINET から取得した実際の書類の行（要素ID・コンテキストID・値）を写した。
+_DEI_TRUE = ("jpdei_cor:WhetherConsolidatedFinancialStatementsArePreparedDEI", "FilingDateInstant", "true")
+_DEI_FALSE = ("jpdei_cor:WhetherConsolidatedFinancialStatementsArePreparedDEI", "FilingDateInstant", "false")
+# 1944 きんでん（S100YFY8）: 建設業の様式。損益計算書は完成工事高（CNS）で、売上の合計は経営指標等だけ
+_KINDEN_S100YFY8 = [
+    _DEI_TRUE,
+    ("jpcrp_cor:NetSalesSummaryOfBusinessResults", "CurrentYearDuration", "750742000000"),
+    ("jppfs_cor:NetSalesOfCompletedConstructionContractsCNS", "CurrentYearDuration", "750742000000"),
+]
+# 6366 千代田化工建設（S100YEDH）: 経営指標等に連結と単体が並ぶ
+_CHIYODA_S100YEDH = [
+    _DEI_TRUE,
+    ("jpcrp_cor:NetSalesSummaryOfBusinessResults", "CurrentYearDuration", "493942000000"),
+    ("jpcrp_cor:NetSalesSummaryOfBusinessResults", "CurrentYearDuration_NonConsolidatedMember", "240476000000"),
+]
+# 9506 東北電力（S100YEK2）: 電気事業の様式。電気事業営業収益（2,218,410百万円）は部分で、合計は経営指標等の売上高
+_TOHOKU_S100YEK2 = [
+    _DEI_TRUE,
+    ("jpcrp_cor:NetSalesSummaryOfBusinessResults", "CurrentYearDuration", "2372420000000"),
+    ("jppfs_cor:ElectricUtilityOperatingRevenueELE", "CurrentYearDuration", "2218410000000"),
+    ("jppfs_cor:OperatingRevenueELE", "CurrentYearDuration", "2372420000000"),
+]
+# 9602 東宝（S100Y5O3）: 営業収入
+_TOHO_S100Y5O3 = [
+    _DEI_TRUE,
+    ("jpcrp_cor:OperatingRevenue2SummaryOfBusinessResults", "CurrentYearDuration", "360663000000"),
+    ("jppfs_cor:OperatingRevenue2", "CurrentYearDuration", "360663000000"),
+]
+# 4301 アミューズ（S100YBX4）: 営業収入。単体の値は連結を作る書類なので採らない
+_AMUSE_S100YBX4 = [
+    _DEI_TRUE,
+    ("jppfs_cor:OperatingRevenue2", "CurrentYearDuration", "69655000000"),
+    ("jppfs_cor:OperatingRevenue2", "CurrentYearDuration_NonConsolidatedMember", "44249000000"),
+]
+# 2433 博報堂DYホールディングス（S100YHXU）: 経営指標等の「収益」。単体の営業収益（58,457百万円）は持株会社の値
+_HAKUHODO_S100YHXU = [
+    _DEI_TRUE,
+    ("jpcrp_cor:RevenueSummaryOfBusinessResults", "CurrentYearDuration", "861003000000"),
+    ("jpcrp_cor:OperatingRevenue1SummaryOfBusinessResults", "CurrentYearDuration_NonConsolidatedMember", "58457000000"),
+]
+# 9204 スカイマーク（S100YJR8）: 連結を作らない。経営指標等の営業収入が単体の文脈だけにある
+_SKYMARK_S100YJR8 = [
+    _DEI_FALSE,
+    ("jpcrp_cor:OperatingRevenuesSummaryOfBusinessResults", "CurrentYearDuration_NonConsolidatedMember", "110441000000"),
+]
+# 8628 松井証券（S100YFPS）: 連結を作らない証券会社。営業収益が単体の文脈だけにある
+_MATSUI_S100YFPS = [
+    _DEI_FALSE,
+    ("jpcrp_cor:OperatingRevenue1SummaryOfBusinessResults", "CurrentYearDuration_NonConsolidatedMember", "52660000000"),
+]
+# 6178 日本郵政（S100YE7T）: 銀行業の様式の経常収益は売上ではない。単体の営業収益は持株会社の値（採らない）
+_JAPANPOST_S100YE7T = [
+    _DEI_TRUE,
+    ("jpcrp_cor:OrdinaryIncomeSummaryOfBusinessResults", "CurrentYearDuration", "11440586000000"),
+    ("jpcrp_cor:OperatingRevenue1SummaryOfBusinessResults", "CurrentYearDuration_NonConsolidatedMember", "199391000000"),
+    ("jppfs_cor:OperatingRevenue1", "CurrentYearDuration_NonConsolidatedMember", "199391000000"),
+]
+
+
+class TestIndustrySpecificRevenue:
+    """損益計算書に NetSales 等を持たない業種の売上の合計を採る（#1468）。行の並びに依存しない。"""
+
+    @_ORDERS
+    @pytest.mark.parametrize("rows, revenue", [
+        (_KINDEN_S100YFY8, 750742000000.0),
+        (_CHIYODA_S100YEDH, 493942000000.0),      # 単体の 240,476百万円ではない
+        (_TOHOKU_S100YEK2, 2372420000000.0),      # 電気事業営業収益（部分）ではない
+        (_TOHO_S100Y5O3, 360663000000.0),
+        (_AMUSE_S100YBX4, 69655000000.0),
+        (_HAKUHODO_S100YHXU, 861003000000.0),     # 持株会社の単体の営業収益ではない
+        (_SKYMARK_S100YJR8, 110441000000.0),
+        (_MATSUI_S100YFPS, 52660000000.0),
+    ], ids=["construction", "construction-both", "electric", "operating-revenue2", "operating-revenue2-pl",
+            "revenue-summary", "single-entity-summary", "single-entity-securities"])
+    def test_total_revenue_is_taken(self, rows, revenue, order):
+        assert _parse(rows, order)["pl"]["revenue"] == revenue
+
+    @_ORDERS
+    def test_bank_style_holding_company_stays_blank(self, order):
+        """経常収益は売上にしない（GOTCHAS「銀行・保険の売上は設計上 NULL」）。"""
+        assert "revenue" not in _parse(_JAPANPOST_S100YE7T, order)["pl"]
+
+    @_ORDERS
+    def test_unreadable_dei_keeps_dropping_nonconsolidated_operating_revenue(self, order):
+        """DEI が読めない書類は従来どおり単体の営業収益を採らない（連結なしと言い切れない）。"""
+        assert "revenue" not in _parse(_MATSUI_S100YFPS[1:], order)["pl"]
+
+    @_ORDERS
+    @pytest.mark.parametrize("fallback", sorted(collector_financials._REVENUE_FALLBACK_TAGS))
+    def test_income_statement_tag_wins_over_the_fallback(self, fallback, order):
+        """損益計算書の売上のタグがある書類では、足したタグに置き換わらない（今ある社の売上を変えない）。"""
+        rows = [_DEI_TRUE,
+                ("jppfs_cor:NetSales", "CurrentYearDuration", "100"),
+                (f"jpcrp_cor:{fallback}", "CurrentYearDuration", "200")]
+        assert _parse(rows, order)["pl"]["revenue"] == 100.0
+
+    def test_fallback_tags_are_revenue_tags(self):
+        for tag in collector_financials._REVENUE_FALLBACK_TAGS:
+            assert XBRL_MAP[tag] == ("pl", "revenue"), tag
+        assert "OrdinaryIncomeSummaryOfBusinessResults" not in XBRL_MAP
+
+    @pytest.mark.parametrize("rows", [_SKYMARK_S100YJR8, _MATSUI_S100YFPS, _KINDEN_S100YFY8])
+    def test_parse_raw_rows_agrees(self, rows):
+        assert parse_raw_rows(_raw(rows))["pl"] == _parse(rows)["pl"]
