@@ -178,7 +178,7 @@ class TestTradableFiltersDropIlliquid:
             db.add(make_company(edinet_code=ec, sec_code=sec, is_active=True))
         db.commit()
         why = non_tradable_breakdown(db)
-        assert why == {"delisted": set(), "stale": set(), "illiquid": {"E90002"}}
+        assert why == {"delisted": set(), "stale": set(), "illiquid": {"E90002"}, "pro_market": set()}
 
 
 class TestTradableResultsCountsIlliquid:
@@ -190,7 +190,7 @@ class TestTradableResultsCountsIlliquid:
         db.commit()
         kept, excluded = tradable_results(db, [{"edinet_code": "E90001"}, {"edinet_code": "E90002"}])
         assert [k["edinet_code"] for k in kept] == ["E90001"]
-        assert excluded == {"delisted": 0, "stale": 0, "illiquid": 1, "fallback": False}
+        assert excluded == {"delisted": 0, "stale": 0, "illiquid": 1, "pro_market": 0, "fallback": False}
 
 
 @pytest.fixture

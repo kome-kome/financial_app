@@ -409,7 +409,7 @@ CandidateScores = namedtuple("CandidateScores", "scored skipped_low_coverage mu_
 
 
 def score_candidates(db: Any, weights: dict, *, min_coverage: float, year=None, industry=None,
-                     min_market_cap=None, mu_source=None) -> CandidateScores:
+                     min_market_cap=None, mu_source=None, include_pro_market: bool = False) -> CandidateScores:
     """買い推奨の候補を集めて**全社を採点**する（`RecommendPlugin.execute` と露出τの道具 #1006 が共有）。
 
     `scored` は `(score, coverage, row, detail)` を点数の高い順に並べたもの（上位 N に切らない）。
@@ -431,7 +431,7 @@ def score_candidates(db: Any, weights: dict, *, min_coverage: float, year=None, 
                # 買えない銘柄は対象外＝上場廃止（#315）と、価格が止まって12週の廃止
                # 待ち行列に居る社（#605）。条件は tradable_filters が唯一の源で、
                # gap_analysis / net_cash_analysis / sell_ranking と共有する。
-               .filter(*tradable_filters(db)))
+               .filter(*tradable_filters(db, include_pro_market=include_pro_market)))
     if year:
         query = query.filter(FinancialMetric.year == int(year))
     if industry:
@@ -550,6 +550,13 @@ class RecommendPlugin(AnalysisPlugin):
                 "default": None,
                 "optional": True,
             },
+            "include_pro_market": {
+                "type": "checkbox",
+                "label": "TOKYO PRO Market を含める",
+                "default": False,
+                "optional": True,
+                "description": "一般の個人投資家は買い注文を出せない市場。オンでも売買が成立していない社は出ない",
+            },
         }
 
     def execute(self, params: dict, db: Any) -> dict:
@@ -602,7 +609,8 @@ class RecommendPlugin(AnalysisPlugin):
 
         cand = score_candidates(db, weights, min_coverage=min_coverage, year=year,
                                 industry=industry, min_market_cap=min_market_cap,
-                                mu_source=mu_source)
+                                mu_source=mu_source,
+                                include_pro_market=params["include_pro_market"])
         scored, skipped_low_coverage = cand.scored, cand.skipped_low_coverage
         mu_z, mu_asof = cand.mu_z, cand.mu_asof
 

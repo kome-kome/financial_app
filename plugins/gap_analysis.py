@@ -138,6 +138,13 @@ class GapAnalysisPlugin(AnalysisPlugin):
                 "default": 0.0,
                 "optional": True,
             },
+            "include_pro_market": {
+                "type": "checkbox",
+                "label": "TOKYO PRO Market を含める",
+                "default": False,
+                "optional": True,
+                "description": "一般の個人投資家は買い注文を出せない市場。オンでも売買が成立していない社は出ない",
+            },
         }
 
     def execute(self, params: dict, db: Any) -> dict:
@@ -149,6 +156,7 @@ class GapAnalysisPlugin(AnalysisPlugin):
         year = params["year"]
         sort = params["sort"]
         min_div_yield = params["min_div_yield"]
+        include_pro = params["include_pro_market"]
 
         # 1 社 1 行にする。年度の指定が無ければ各社の最新年度（`sell_ranking` / `recommend` /
         # `prediction_snapshots._read_gap` と同じ `latest_year_subq`）。`regression_results` は
@@ -160,7 +168,7 @@ class GapAnalysisPlugin(AnalysisPlugin):
         cols = [getattr(FinancialMetric, f) for f in _GAP_FIELDS]
         query = (db.query(*cols)
                    .filter(FinancialMetric.gap_ratio.isnot(None))
-                   .filter(*tradable_filters(db)))
+                   .filter(*tradable_filters(db, include_pro_market=include_pro)))
         if year:
             query = query.filter(FinancialMetric.year == year)
         else:

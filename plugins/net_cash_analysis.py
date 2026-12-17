@@ -181,6 +181,13 @@ class NetCashAnalysisPlugin(AnalysisPlugin):
                 "optional": True,
                 "description": "当期純利益がマイナスの企業を除外（バリュートラップ回避）",
             },
+            "include_pro_market": {
+                "type": "checkbox",
+                "label": "TOKYO PRO Market を含める",
+                "default": False,
+                "optional": True,
+                "description": "一般の個人投資家は買い注文を出せない市場。オンでも売買が成立していない社は出ない",
+            },
             "industry": {
                 "type": "text",
                 "label": "業種フィルタ（空=全業種）",
@@ -239,7 +246,7 @@ class NetCashAnalysisPlugin(AnalysisPlugin):
         query = query.filter(FinancialMetric.market_cap > 0)
         # 買えない銘柄は対象外＝上場廃止（#315）と、価格が止まって12週の廃止待ち行列に
         # 居る社（#605）。条件は tradable_filters が唯一の源で、他3経路と共有する。
-        query = query.filter(*tradable_filters(db))
+        query = query.filter(*tradable_filters(db, include_pro_market=params["include_pro_market"]))
         if industry:
             query = query.filter(FinancialMetric.industry == industry)
         if min_market_cap is not None and min_market_cap > 0:

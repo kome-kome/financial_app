@@ -863,6 +863,7 @@ async function runScreen(){
     industry: document.getElementById('sc-industry').value||null,
     market:   document.getElementById('sc-market').value||null,
     include_delisted: document.getElementById('sc-include-delisted').checked,
+    include_pro_market: document.getElementById('sc-include-pro-market').checked,
     limit: 500
   };
   writeScreenUrl();

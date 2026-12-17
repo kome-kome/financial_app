@@ -1148,7 +1148,7 @@ graph LR
         S2["GET /api/companies\n企業一覧（検索・業種・市場フィルタ・active_only）。limit は 1〜500（#254）"]
         S7["GET /api/industries\n業種一覧（companies.industry の重複なし・空欄除外・廃止社も含む）。\n業種プルダウン用（#803。全社を取って集めると limit 上限で 400 になっていた）"]
         S6["GET /api/peers?industry&code&top\n同業比較（#801）。業種内の上場中で通期の財務を持つ社を\n時価総額順に全件で並べ、上位 top 社＋code の社と total・rank を返す\n（廃止社の code は rank=null）"]
-        S3["GET /api/financials/{edinet_code}\n指定企業の全年度財務データ\n+ TOPIX 移行措置・新規採用の事実と日程（index_event / index_events）#1013\n+ 値付きなし・売買が少ない社の警告（liquidity）#1471"]
+        S3["GET /api/financials/{edinet_code}\n指定企業の全年度財務データ\n+ TOPIX 移行措置・新規採用の事実と日程（index_event / index_events）#1013\n+ 値付きなし・売買が少ない社の警告（liquidity）#1471\n+ 市場区分（market）#1472"]
         S4["GET /api/stock/history/{edinet_code}?resolution=daily|weekly\n終値時系列（close-only・daily=直近6か月/weekly=全履歴）"]
         S5["GET /api/export/csv\n財務データをCSVでダウンロード"]
     end
@@ -1203,7 +1203,7 @@ graph LR
         AN11["GET /api/plugins/{name}/tuned\n自動調整済みハイパーパラメータ\n（hyperparameter_search.py --persist が書込・未調整は404）\n読取専用・軽量。探索自体はローカル月次バッチ経由\nparams は現在の探索空間へ射影して返す(#604)\n生値=params_as_tuned・変えたキー=stale_params\n測ったパネルの照合=panel_changed(#711)\nFalse と言えたときだけ画面が自動プリフィル"]
         AN10["GET /api/model/status\n業種別OLSモデルの鮮度情報\n（computed_at/staleness_days/n_results/is_stale）\n鮮度バーUI用の軽量GET"]
         AN4["GET /api/gap-analysis?year=&sort=&min_div_yield=\nバリュエーション分析（旧互換エンドポイント・year 空欄=各社の最新）"]
-        AN5["POST /api/screen\nスクリーニング（条件絞り込み・既定で廃止と値付きなしを外す #1471）"]
+        AN5["POST /api/screen\nスクリーニング（条件絞り込み・既定で廃止と値付きなし #1471・TOKYO PRO Market #1472 を外す）"]
         AN6["GET /api/recommend/presets\n推薦プリセット一覧"]
         AN7["POST /api/recommend\n推薦スクリーニング実行\nweights.mu は opt-in（mu_source 必須・未指定は400）\n既定プリセットは mu 重みを持たない＝既定は μ̂ 不使用"]
         AN8["GET /api/backtest\n過去スコアリングの実績リターン検証\n?preset&months_ago&top_n&source&cost_bps / summary+percentiles（*_net併記）\n財務は決算日が開始日 − FINANCIAL_LAG_DAYS 以前の行だけ（未公表の決算を読まない・financial_cutoff を返す）\n時価総額・配当利回り・gap_ratio は開始日の株価で作り直す（#1248・asof_valuation / asof_gap を返す）\nmu を含む重みは400（as-of再現不能・ADR-0030）"]
