@@ -32,10 +32,21 @@ class TestPeriodMonthsFromDays:
     def test_months(self, days, months):
         assert period_months_from_days(days) == months
 
-    @pytest.mark.parametrize("days", [None, 0, 8, 27, 550, 1096, 2191])
+    @pytest.mark.parametrize("days", [None, 0, -3, 550, 1096, 2191])
     def test_unknown(self, days):
-        # 前の通期が無い・1か月未満（データの異常）・18か月超（途中の年が抜けているだけ）は判定しない
+        # 前の通期が無い・日数が 0 以下（データの異常）・18か月超（途中の年が抜けているだけ）は判定しない
         assert period_months_from_days(days) is None
+
+    @pytest.mark.parametrize("days", [1, 8, 27])
+    def test_under_one_month_is_a_short_period(self, days):
+        # 1か月未満は 0＝短い決算（#1483）。9444 トーシンHD（E05137）は 2026-05-01〜05-08 の 8 日間を
+        # 1 事業年度とする本物の有価証券報告書（S100Z3JM）を出しており、12 か月扱いだと 8 日分の売上が
+        # 1 年分として業種別OLS に入っていた
+        assert period_months_from_days(days) == 0
+        assert is_short_period(period_months_from_days(days))
+
+    def test_the_month_boundary(self):
+        assert period_months_from_days(28) == 1
 
     def test_unknown_is_treated_as_full_year(self):
         assert not is_short_period(None)
@@ -114,6 +125,19 @@ class TestSectorOlsExcludesShortPeriods:
         assert "E00001" not in fitted                 # 古い乖離率も残らない
         assert "E00002" in fitted and len(fitted) == 12
         assert all(p["sec_code"] != "E00001" for p in res["results"])
+
+    def test_an_eight_day_latest_period_is_not_fitted(self, db, make_fin):
+        # 9444 トーシンHD（E05137）の形: 前の通期から 8 日後に期末の通期（#1483）
+        from plugins import execute_plugin
+        from plugins.sector_ols import plugin
+        _seed_sector(db, make_fin, n=13)
+        db.add(make_fin(edinet_code="E00003", year=2023, period_end="2023-03-23"))
+        db.commit()
+
+        res = asyncio.run(execute_plugin(plugin, {}, db))
+
+        assert res["excluded_short_period"] == [{"edinet_code": "E00003", "year": 2023, "months": 0}]
+        assert "E00003" not in {r.edinet_code for r in db.query(RegressionResult).all()}
 
     def test_twelve_month_companies_are_unchanged(self, db, make_fin):
         # 12 か月の社だけなら、除外の有無で結果は変わらない（前期の行を足しても同じ）
