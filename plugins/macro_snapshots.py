@@ -1293,8 +1293,10 @@ def fill_fin_blanks(fin_by_co: dict, sources: dict) -> tuple[dict, dict[str, int
 # 台帳（`succession_ledger.SUCCESSIONS`）に載せた社だけ、その空欄を前身の最後の通期と比べた値で埋める。準備会社の
 # 通期（`SHELL_ROWS`）は入力から外す。**VIEW は変えない**（他の読み手には効かない・`PREPROCESS_VERSION` は上げない）。
 # `FIN_FILL` と同じく M-2 / M-6 で 1 つの値を共有し、M-1 には掛けない。`scripts/momentum_gate` の分母と
-# `Cond.fin_succession` の既定はこの値から取る。本番で使うかは `momentum_gate --fin-succession` で測ってから決める。
-FIN_SUCCESSION = False
+# `Cond.fin_succession` の既定はこの値から取る。2026-12-18 に `momentum_gate --fin-succession` で測り、共通域で M-2 / M-6
+# とも差なし（4 検定とも ns・学習期間 2019-08〜2025-11 で戻った行は 7 行・1 社）＝悪化しないので採用した（#1465）。
+# 効くのは今の予測で、台帳の新会社（463A など）が M-2 / M-6 と売りの S2 に入る。戻すときは False に。
+FIN_SUCCESSION = True
 # 前年比の計算に使う生の値（通期の VIEW から引く・`_FinRow` には入れない）。
 SUCCESSION_SOURCE_FIELDS = ("pl_revenue", "pl_eps", "roe")
 # 埋める列（`link_successions` が数える列）。VIEW の前年比（`LAG ... OVER cw`）と同じ式・同じ丸めで計算する。
