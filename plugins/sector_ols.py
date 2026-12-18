@@ -740,6 +740,11 @@ class SectorOLSPlugin(AnalysisPlugin):
         SELECT→INSERT/UPDATE を行数ぶん往復し、夜間バッチ1回の台帳で `calls=3,623` に
         なっていた。転送量（0.30MB）ではなく往復回数の問題なので、台帳は `est_bytes` だけ
         でなく `calls` も所要の指標として読むこと。
+
+        理論株価が 0 以下の社は乖離率・理論時価総額を空欄で保存し、業種内順位は末尾に置く（#1480）。
+        株価の水準を当てる線形回帰なので、低位株・無配の社は業種平均から下へ引く寄与が積み上がって
+        0 を割る（2026-12-18 実測 74 社・元データの異常ではない）。空欄なら乖離分析のランキングから
+        外れる。`gap_ratio_pct` は学習パネル（`predict_gaps`）と共有なので、ここだけで空欄にする。
         """
         from database import upsert_regression_results_batch
         model = "ridge" if regularization == "ridge" else "ols"
@@ -747,10 +752,11 @@ class SectorOLSPlugin(AnalysisPlugin):
         sector_preds = []
         for i, (_, actual, r) in enumerate(samples):
             predicted = all_yhat[i]
-            gap = gap_ratio_pct(predicted, actual)
+            meaningful = predicted > 0
+            gap = gap_ratio_pct(predicted, actual) if meaningful else None
             predicted_mcap = (
                 round(predicted / r.stock_price * r.market_cap, 0)
-                if r.market_cap and r.stock_price and r.stock_price > 0 else None
+                if meaningful and r.market_cap and r.stock_price and r.stock_price > 0 else None
             )
             pending.append({
                 "edinet_code": r.edinet_code, "year": r.year, "period_end": r.period_end,
@@ -770,8 +776,10 @@ class SectorOLSPlugin(AnalysisPlugin):
             })
         upsert_regression_results_batch(db, pending)
         db.commit()
+        # 空欄（理論株価が 0 以下・#1480）は「乖離率 0%」の位置へ紛れ込ませず末尾へ回す
         sorted_idxs = sorted(range(len(sector_preds)),
-                             key=lambda i: sector_preds[i]["gap_ratio"] or 0)
+                             key=lambda i: (sector_preds[i]["gap_ratio"] is None,
+                                            sector_preds[i]["gap_ratio"] or 0))
         for rank, idx in enumerate(sorted_idxs, 1):
             sector_preds[idx]["sector_rank"] = rank
         return sector_preds
@@ -978,6 +986,8 @@ class SectorOLSPlugin(AnalysisPlugin):
         学習パネルの時点再現（`sector_gap_asof`）が月末ごとに呼ぶ。手続きは `execute` と
         同じ `_prepare_fit` → `_fit_sector` を通るので、本番の gap と同じ意味の値になる。
         戻りのキーは `(edinet_code, year, period_end)`。
+        ただし理論株価が 0 以下の社は、本番（`_persist_and_rank`）が空欄にするのに対しここは
+        −100% 未満の値を返す（#1480）。学習パネルの特徴量を変えないため。揃えるなら測り直しが要る。
         """
         prep = self._prepare_fit(records, params)
         out: dict = {}

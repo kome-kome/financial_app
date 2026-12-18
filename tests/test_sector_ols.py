@@ -879,6 +879,65 @@ class TestTradablePopulation:
 
 # ── 回帰に入らなかった社の古い行（#905）──────────────────────────────────────────
 
+class TestNonPositivePrediction:
+    """理論株価が 0 以下の社は乖離率・理論時価総額を空欄で保存し、業種内順位を末尾に置く（#1480）。
+
+    株価の水準を当てる線形回帰なので、低位株・無配の社は 0 を割る（2026-12-18 実測 74 社）。
+    負の理論値から出る −100% 未満の乖離率をランキングへ載せない。
+    """
+
+    @staticmethod
+    def _rec(i, price):
+        from types import SimpleNamespace
+        return SimpleNamespace(edinet_code=f"E{i:05d}", year=2026, period_end=date(2026, 3, 31),
+                               stock_price=price, market_cap=price * 10.0,
+                               sec_code=f"{1000 + i}", company_name=f"社{i}")
+
+    def test_persist_blanks_non_positive_and_ranks_it_last(self, db):
+        from database import RegressionResult
+        samples = [((), 100.0, self._rec(1, 100.0)),
+                   ((), 84.0, self._rec(2, 84.0)),     # 予測が負（6494 の形）
+                   ((), 200.0, self._rec(3, 200.0)),
+                   ((), 50.0, self._rec(4, 50.0))]      # 予測がちょうど 0
+        yhat = [150.0, -609.9, 100.0, 0.0]
+        preds = plugin._persist_and_rank(db, "機械", samples, yhat, "ridge")
+
+        rows = {r.edinet_code: r for r in db.query(RegressionResult).all()}
+        assert len(rows) == 4                                       # 行は書く（空欄で上書き）
+        for ec in ("E00002", "E00004"):
+            assert rows[ec].gap_ratio is None
+            assert rows[ec].predicted_market_cap is None
+        assert rows["E00001"].gap_ratio == pytest.approx(50.0)
+        assert rows["E00001"].predicted_market_cap == pytest.approx(1500.0)
+        assert rows["E00003"].gap_ratio == pytest.approx(-50.0)
+
+        rank = {p["sec_code"]: p["sector_rank"] for p in preds}
+        # 値のある社が先（乖離率の昇順）、空欄は「0%」の位置に紛れず末尾
+        assert rank["1003"] == 1 and rank["1001"] == 2
+        assert {rank["1002"], rank["1004"]} == {3, 4}
+
+    def test_execute_blanks_a_negative_prediction(self, db, make_fin, monkeypatch):
+        from database import RegressionResult
+        from plugins.sector_ols import SectorOLSPlugin
+        _seed_sector(db, make_fin, n=12)
+        p = SectorOLSPlugin()
+        real = p._fit_and_predict
+
+        def _one_negative(*a, **k):
+            result, yhat = real(*a, **k)
+            return result, [-1.0] + list(yhat[1:])
+        monkeypatch.setattr(p, "_fit_and_predict", _one_negative)
+
+        res = asyncio.run(execute_plugin(p, {}, db))
+        rrs = db.query(RegressionResult).all()
+        assert len(rrs) == 12
+        blank = [r for r in rrs if r.gap_ratio is None]
+        assert len(blank) == 1 and blank[0].predicted_market_cap is None
+        assert all(r.predicted_market_cap is not None for r in rrs if r.gap_ratio is not None)
+        last = max(res["results"], key=lambda x: x["sector_rank"])
+        assert last["gap_ratio"] is None
+
+
 class TestPruneRowsLeftOutOfTheFit:
     """回帰に入らなかった社の前回までの gap_ratio を `regression_results` から消す（#905）。
 
