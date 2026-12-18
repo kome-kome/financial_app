@@ -519,8 +519,12 @@ class SectorOLSPlugin(AnalysisPlugin):
         elif all_years:
             query = _base_query().filter(FinancialRecord.period_type == "annual")
         elif period_end_until is not None:
+            # 年度と期末日の両方で結合する（#1484・#1479 と同じ選び方）。決算期を変えた社は同じ年度に期末違いの
+            # 通期が 2 行あり、年度だけでは古い期の行も読む。呼び出し側（`sector_gap_asof.asof_records`）が期末日の
+            # 新しい 1 行を選び直すので結果は変わらないが、「各社の最新の 1 行」という約束どおりに読む。
             visible = (db.query(FinancialRecord.edinet_code,
-                                _sqla_func.max(FinancialRecord.year).label("max_year"))
+                                _sqla_func.max(FinancialRecord.year).label("max_year"),
+                                _sqla_func.max(FinancialRecord.period_end).label("max_period_end"))
                        .filter(FinancialRecord.period_type == "annual",
                                FinancialRecord.period_end <= period_end_until)
                        .group_by(FinancialRecord.edinet_code)
@@ -529,7 +533,8 @@ class SectorOLSPlugin(AnalysisPlugin):
                      .filter(FinancialRecord.period_type == "annual",
                              FinancialRecord.period_end <= period_end_until)
                      .join(visible, (FinancialRecord.edinet_code == visible.c.edinet_code) &
-                                    (FinancialRecord.year == visible.c.max_year)))
+                                    (FinancialRecord.year == visible.c.max_year) &
+                                    (FinancialRecord.period_end == visible.c.max_period_end)))
         if not all_years and period_end_until is None:
             # 推奨系の表示母集団と同じ判定（唯一の源）を、この JOIN の列で掛ける。companies は
             # 外部結合なので、行の無い社は is_active が NULL になり残る（VIEW 側と同じ扱い）。
