@@ -112,6 +112,14 @@ class TestExecute:
         assert reg["is_stale"] is True                         # 回帰 < データ更新 → stale
         assert reg["computed_at"] is not None and reg["data_updated_at"] is not None
 
+    def test_blank_gap_is_not_ranked(self, db, make_metric):
+        # 理論株価が 0 以下の社は sector_ols が乖離率を空欄で保存する（#1480）。ランキングに載せない
+        db.add_all([make_metric(edinet_code="E00001", gap_ratio=20.0),
+                    make_metric(edinet_code="E00002", gap_ratio=None)])
+        db.commit()
+        res = plugin.execute(_typed({}), db)
+        assert [r["edinet_code"] for r in res["results"]] == ["E00001"]
+
     def test_short_history_uses_heuristic(self, db, make_metric):
         db.add_all([make_metric(edinet_code="E00001", gap_ratio=20.0)])
         db.commit()
