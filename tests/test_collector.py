@@ -1821,6 +1821,7 @@ _MATSUI_S100YFPS = [
 _JAPANPOST_S100YE7T = [
     _DEI_TRUE,
     ("jpcrp_cor:OrdinaryIncomeSummaryOfBusinessResults", "CurrentYearDuration", "11440586000000"),
+    ("jppfs_cor:OrdinaryIncome", "CurrentYearDuration", "1074966000000"),   # 連結の経常利益（#1491 で写し足した）
     ("jpcrp_cor:OperatingRevenue1SummaryOfBusinessResults", "CurrentYearDuration_NonConsolidatedMember", "199391000000"),
     ("jppfs_cor:OperatingRevenue1", "CurrentYearDuration_NonConsolidatedMember", "199391000000"),
 ]
@@ -1871,6 +1872,58 @@ _SHINKIN_S100YH59 = [
     ("jpcrp_cor:OrdinaryIncomeSummaryOfBusinessResults", "CurrentYearDuration", "662624000000"),
     ("jppfs_cor:OrdinaryIncomeBNK", "CurrentYearDuration", "662624000000"),
 ]
+# 9262 シルバーライフ（S100Z8TU・2026-12-19 取得）: DEI は連結ありだが、連結の損益は全部「－」（#1491）
+_SILVERLIFE_S100Z8TU = [
+    _DEI_TRUE,
+    ("jpcrp_cor:NetSalesSummaryOfBusinessResults", "CurrentYearDuration", "－"),
+    ("jpcrp_cor:NetSalesSummaryOfBusinessResults", "CurrentYearDuration_NonConsolidatedMember", "16212562000"),
+    ("jppfs_cor:NetSales", "CurrentYearDuration_NonConsolidatedMember", "16212562000"),
+    ("jppfs_cor:OperatingIncome", "CurrentYearDuration_NonConsolidatedMember", "1034923000"),
+    ("jppfs_cor:NetCashProvidedByUsedInOperatingActivities", "CurrentYearDuration_NonConsolidatedMember", "1718867000"),
+    ("jppfs_cor:NetSales", "Prior1YearDuration", "15000000000"),      # 前期の連結（当期の判定に数えない）
+    ("jppfs_cor:CurrentAssets", "CurrentYearInstant", "4419088000"),
+    ("jppfs_cor:CurrentAssets", "CurrentYearInstant_NonConsolidatedMember", "4373967000"),
+]
+
+
+class TestConsolidatedDocWithoutConsolidatedPl:
+    """連結を名乗るのに当期の連結の損益が 1 つも無い書類は、連結を作らない書類として読む（#1491）。"""
+
+    @_ORDERS
+    def test_statements_come_from_the_single_entity(self, order):
+        r = _parse(_SILVERLIFE_S100Z8TU, order)
+        assert r["pl"]["revenue"] == 16212562000.0
+        assert r["pl"]["operating_profit"] == 1034923000.0
+        assert r["cf"]["operating_cf"] == 1718867000.0
+        # 貸借対照表も単体にそろえる（連結の 4,419,088 千円と混ぜない）
+        assert r["bs"]["current_assets"] == 4373967000.0
+
+    @_ORDERS
+    def test_a_consolidated_pl_value_keeps_the_896_rule(self, order):
+        """当期の連結の損益が 1 つでもあれば、従来どおり単体の値を採らない。"""
+        rows = _SILVERLIFE_S100Z8TU + [("jppfs_cor:ProfitLoss", "CurrentYearDuration", "900000000")]
+        r = _parse(rows, order)
+        assert "revenue" not in r["pl"] and r["bs"]["current_assets"] == 4419088000.0
+
+    @_ORDERS
+    def test_balance_sheet_only_fragment_is_unchanged(self, order):
+        """損益の行が無い断片（単体の損益も無い）には当てはめない。"""
+        rows = [_DEI_TRUE] + [r for r in _SILVERLIFE_S100Z8TU if "CurrentAssets" in r[0]]
+        assert _parse(rows, order)["bs"]["current_assets"] == 4419088000.0
+
+    @_ORDERS
+    def test_unreadable_dei_is_unchanged(self, order):
+        r = _parse(_SILVERLIFE_S100Z8TU[1:], order)
+        assert r["bs"]["current_assets"] == 4419088000.0
+
+    def test_toyota_is_unchanged(self):
+        pl = parse_xbrl_csv(_xbrl_df(_TOYOTA_S100Y8NY), "E02144", "2026-03-31")["pl"]
+        assert pl["revenue"] == 50684952000000.0 and pl["cost_of_sales"] == 39141418000000.0
+
+    def test_raw_rows_path_agrees(self):
+        rows = [{"element": e.split(":")[-1], "context": c, "value": v} for e, c, v in _SILVERLIFE_S100Z8TU]
+        r = collector_financials.parse_raw_rows(rows)
+        assert r["pl"]["revenue"] == 16212562000.0 and r["bs"]["current_assets"] == 4373967000.0
 
 
 class TestIndustrySpecificRevenue:

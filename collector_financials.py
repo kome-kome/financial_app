@@ -474,10 +474,37 @@ def _skips_jgaap_debt_tag(raw_elem: str, cat: str, field: str, ifrs_doc: bool) -
     return ifrs_doc and cat == "bs" and field in _IFRS_DEBT_FIELDS and raw_elem.startswith("jppfs_cor:")
 
 
+def _lacks_consolidated_pl(pairs) -> bool:
+    """当期の連結の損益の値が 1 つも無く、単体の損益の値はあるか（#1491）。`pairs` は (要素名, コンテキスト, 値) の並び。
+
+    連結を作ると DEI で名乗る書類でも、期中に子会社を手放した社は連結の損益計算書を「－」で出し、損益と CF を
+    単体の文脈にしか載せない（実物: 9262 シルバーライフ S100Z8TU。期末の連結の純資産は単体と同じ値）。
+    #896 の規則のまま読むと損益と CF が全部空欄になるので、呼び出し側はこの書類を連結を作らない書類として読む。
+    連結の値＝当期・メンバーも単体の文脈も付かない（`_context_priority` が 2 以上）・数値として読める行。
+    単体の損益も無い書類（損益を載せない断片）は当てはめない＝従来どおり。
+    """
+    single = False
+    for elem, ctx, val in pairs:
+        if XBRL_MAP.get(elem, (None,))[0] != "pl" or _outside_current_period(ctx):
+            continue
+        prio = _context_priority(ctx)
+        if prio == 0:
+            continue
+        try:
+            float(str(val).replace(",", ""))
+        except (ValueError, TypeError):
+            continue
+        if prio >= 2:
+            return False
+        single = True
+    return single
+
+
 def _apply_row(
     elem: str, ctx: str, val_raw, cat: str, field: str,
     result: dict, _priority: dict, apply_capex_sign: bool = False,
     consolidated_doc: bool = False, single_entity_doc: bool = False,
+    drops_consolidated: bool = False,
 ) -> None:
     """共通フィルタ・優先度計算・結果反映。parse_raw_rows / parse_xbrl_csv の中核共通ロジック。
 
@@ -490,6 +517,9 @@ def _apply_row(
     if _outside_current_period(ctx):
         return
     if _drops_nonconsolidated(ctx, cat, consolidated_doc):
+        return
+    # 連結の損益が無いので単体の書類として読む書類（#1491）は、財務諸表の列に連結の値を採らない（混在させない）
+    if drops_consolidated and cat in _STATEMENT_SECTIONS and "NonConsolidated" not in ctx:
         return
     # OperatingRevenue1 系（営業収益）は連結のみ採用。金融持株会社は連結営業収益を持たず
     # 提出会社単体（NonConsolidatedMember）の営業収益しか無いため、非連結値を売上に誤採用しない。
@@ -566,6 +596,10 @@ def parse_raw_rows(rows: list) -> dict:
         _scan_dei((row.get("element", ""), row.get("value", "")) for row in rows))
     consolidated_doc = consolidated is True
     single_entity_doc = consolidated is False
+    drops_consolidated = False
+    if consolidated_doc and _lacks_consolidated_pl(
+            (row.get("element", ""), row.get("context", ""), row.get("value", "")) for row in rows):
+        consolidated_doc, single_entity_doc, drops_consolidated = False, True, True   # #1491
     for row in rows:
         elem = row.get("element", "")
         category_field = XBRL_MAP.get(elem)
@@ -579,7 +613,8 @@ def parse_raw_rows(rows: list) -> dict:
         cat, field = category_field
         ctx = row.get("context", "")
         _apply_row(elem, ctx, row.get("value", ""), cat, field, result, _priority,
-                   consolidated_doc=consolidated_doc, single_entity_doc=single_entity_doc)
+                   consolidated_doc=consolidated_doc, single_entity_doc=single_entity_doc,
+                   drops_consolidated=drops_consolidated)
     _inventory_fallback(_inv_parts, result)
     return result
 
@@ -626,6 +661,11 @@ def parse_xbrl_csv(df, edinet_code: str, period_end: str, *,
                 if ctx_col and ctx_col in df.columns else [""] * len(df))
     labels   = (_col_as_str_list(df, label_col)
                 if label_col is not None and label_col in df.columns else [""] * len(df))
+    # 連結を名乗るのに当期の連結の損益が 1 つも無い書類は、連結を作らない書類として読む（#1491）
+    drops_consolidated = False
+    if consolidated_doc and _lacks_consolidated_pl(
+            ((e.split(":")[-1] if ":" in e else e), c, v) for e, c, v in zip(elements, contexts, values)):
+        consolidated_doc, single_entity_doc, drops_consolidated = False, True, True
 
     for raw_elem, ctx, val, label in zip(elements, contexts, values, labels):
         elem = raw_elem.split(":")[-1] if ":" in raw_elem else raw_elem
@@ -645,7 +685,8 @@ def parse_xbrl_csv(df, edinet_code: str, period_end: str, *,
         if _skips_jgaap_debt_tag(raw_elem, cat, field, ifrs_doc):
             continue
         _apply_row(elem, ctx, val, cat, field, result, _priority, apply_capex_sign=True,
-                   consolidated_doc=consolidated_doc, single_entity_doc=single_entity_doc)
+                   consolidated_doc=consolidated_doc, single_entity_doc=single_entity_doc,
+                   drops_consolidated=drops_consolidated)
 
     _inventory_fallback(_inv_parts, result)
     return result
