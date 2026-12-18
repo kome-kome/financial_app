@@ -435,6 +435,19 @@ JOBS: dict[str, Job] = {
     ),
     # 銀行・保険・売上の無い医薬品の構造的な空欄を、遡る 12 か月のほかの社の中央値で埋めるか（#1466）。本番は埋めない（blank）。
     # `gate:fin-succession` と同じ形。
+    # 12 か月でない決算の扱い（#1478）。採用なら VIEW の SQL を直す PR へ進む。
+    "gate:fin-period": Job(
+        name="gate_fin_period",
+        argv=("{python}", "-m", "scripts.momentum_gate", "--fin-period",
+              "--stride", "1", "--allow-full-pull", "--refresh-cache"),
+        why="M-2 / M-6 の入力で、12 か月でない決算の成長率を年換算し ROE 系の Zスコアを空欄にする（adjusted）と、"
+            "今の VIEW のまま（as_is）を共通域で比べる（#1478）。12 か月でない決算を持つ社は raw と群ごとの内訳で読む。"
+            "1行も直せないときは非0で止まる。4検定・alpha 0.0125。",
+        # 見積り。2 条件で今の本番のパネルを組む形が同じ `gate:fin-succession` の実測（2026-12-18・78.9 分）を借りた。
+        measured_min=78.9,
+        parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
+    ),
+    # 財務特徴量の列を外すか（#1145）。#950（per → E/P）のマージ後に積む＝本番の財務特徴量が決まってから測る。
     "gate:fin-structural": Job(
         name="gate_fin_structural",
         argv=("{python}", "-m", "scripts.momentum_gate", "--fin-structural",
