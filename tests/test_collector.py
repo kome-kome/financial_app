@@ -550,9 +550,10 @@ class TestConsolidatedRevenue:
         assert "SalesOfProductsIFRS" not in XBRL_MAP
 
     @pytest.mark.parametrize("ctx, priority", [
-        ("CurrentYearConsolidatedDuration", 2),  # 旧形式: 名前で連結を名乗る
-        ("CurrentYearDuration", 1),               # 現行の連結総額
-        ("CurrentYearDuration_NonConsolidatedMember", 0),
+        ("CurrentYearConsolidatedDuration", 3),  # 旧形式: 名前で連結を名乗る
+        ("CurrentYearDuration", 2),               # 現行の連結総額
+        ("CurrentYearDuration_NonConsolidatedMember", 1),   # 単体の総額はセグメントより上（#1488）
+        ("CurrentYearDuration_NonConsolidatedMember_jpcrp030000-asr_E37207-000DTxProductBusinessReportableSegmentMember", 0),
         ("CurrentYearDuration_jpcrp030000-asr_E00317-000ConsolidatedSubsidiariesReportableSegmentsMember", 0),
         ("CurrentYearDuration_ConsolidatedAccountingGroupMember", 0),
         ("CurrentYearInstant_jpcrp030000-asr_E03144-000NITORIReportableSegmentMember", 0),
@@ -1848,6 +1849,28 @@ _JTRUST_S100XSDT = [
     ("jpigp_cor:OperatingRevenueIFRS", "CurrentYearDuration", "124265000000"),
     ("jpigp_cor:OtherOperatingRevenueIFRS", "CurrentYearDuration", "37401000000"),
 ]
+# 2156 セーラー広告（S100YEAK・2026-12-19 取得）: 広告業の総売上高
+_SAILOR_S100YEAK = [
+    _DEI_TRUE,
+    ("jpcrp_cor:GrossSalesKeyFinancialData", "CurrentYearDuration", "7858502000"),
+    ("jpcrp_cor:GrossSalesKeyFinancialData", "CurrentYearDuration_NonConsolidatedMember", "5578875000"),
+    ("jppfs_cor:GrossSales", "CurrentYearDuration", "7858502000"),
+]
+# 4263 サスメド（S100Z4GF・同）: 連結を作らない。事業収益が単体の文脈だけにある
+_SUSMED_S100Z4GF = [
+    _DEI_FALSE,
+    ("jpcrp_cor:BusinessRevenueKeyFinancialData", "CurrentYearDuration_NonConsolidatedMember", "497211000"),
+    ("jppfs_cor:BusinessRevenue", "CurrentYearDuration_NonConsolidatedMember", "497211000"),
+    ("jppfs_cor:BusinessRevenue",
+     "CurrentYearDuration_NonConsolidatedMember_jpcrp030000-asr_E37207-000DTxProductBusinessReportableSegmentMember",
+     "340234000"),
+]
+# 8421 信金中央金庫（S100YH59・同）: 経常収益は売上ではない（日本郵政と同じ）
+_SHINKIN_S100YH59 = [
+    _DEI_TRUE,
+    ("jpcrp_cor:OrdinaryIncomeSummaryOfBusinessResults", "CurrentYearDuration", "662624000000"),
+    ("jppfs_cor:OrdinaryIncomeBNK", "CurrentYearDuration", "662624000000"),
+]
 
 
 class TestIndustrySpecificRevenue:
@@ -1866,9 +1889,12 @@ class TestIndustrySpecificRevenue:
         (_NIHON_DENSETSU_S100YGLL, 229207000000.0),
         (_MINISTOP_S100Y4UH, 91788000000.0),
         (_JTRUST_S100XSDT, 124265000000.0),
+        (_SAILOR_S100YEAK, 7858502000.0),         # 単体の 5,578,875千円ではない
+        (_SUSMED_S100Z4GF, 497211000.0),          # セグメントの 340,234千円ではない
     ], ids=["construction", "construction-both", "electric", "operating-revenue2", "operating-revenue2-pl",
             "revenue-summary", "single-entity-summary", "single-entity-securities",
-            "completed-construction-only", "gross-operating-revenue", "ifrs-operating-revenue"])
+            "completed-construction-only", "gross-operating-revenue", "ifrs-operating-revenue",
+            "gross-sales", "business-revenue"])
     def test_total_revenue_is_taken(self, rows, revenue, order):
         assert _parse(rows, order)["pl"]["revenue"] == revenue
 
@@ -1876,6 +1902,7 @@ class TestIndustrySpecificRevenue:
     def test_bank_style_holding_company_stays_blank(self, order):
         """経常収益は売上にしない（GOTCHAS「銀行・保険の売上は設計上 NULL」）。"""
         assert "revenue" not in _parse(_JAPANPOST_S100YE7T, order)["pl"]
+        assert "revenue" not in _parse(_SHINKIN_S100YH59, order)["pl"]     # #1488
 
     @_ORDERS
     def test_unreadable_dei_keeps_dropping_nonconsolidated_operating_revenue(self, order):

@@ -495,6 +495,8 @@ class FinancialRecord(Base):
         "NetSalesOfCompletedConstructionContractsSummaryOfBusinessResults",
         "GrossOperatingRevenue", "GrossOperatingRevenueSummaryOfBusinessResults",
         "OperatingRevenueIFRS", "OperatingRevenueIFRSSummaryOfBusinessResults",
+        # 同上の3回目（#1488）。広告業の総売上高（セーラー広告 S100YEAK）、事業収益（サスメド S100Z4GF・単体のみ）
+        "GrossSales", "GrossSalesKeyFinancialData", "BusinessRevenue", "BusinessRevenueKeyFinancialData",
     ]})  # 売上高
     pl_cost_of_sales        = Column(Float, info={"xbrl": ["CostOfSales", "CostOfSalesIFRS"]})  # 売上原価
     pl_gross_profit         = Column(Float, info={"xbrl": ["GrossProfit", "GrossProfitIFRS"]})  # 売上総利益
