@@ -375,6 +375,17 @@ import する（材料は財務の行そのもので、別の読み込みは無�
 （埋めた値そのものが群を表す特徴量になりうる）は、内訳の placement bias に出る。埋めた行が 0 なら CV の前に止まる。
 M-1 には渡さない（`fin_source_key`）。日中キューの名前は `gate:fin-structural`。
 
+## 12 か月でない決算の扱いモード（`--fin-period`・#1478）
+
+決算期を変えた年の短い（長い）決算は、VIEW で 1 年分として計算されている。`as_is`（今の VIEW のまま・分母）と
+`adjusted`（`rev_growth`・`eps_growth` を年換算どうしの比に直し、12 か月でない行の ROE 系（`z_roe`・`z_roe_sec`・
+`delta_roe`）を空欄にする＝その行は M-2 / M-6 から外れる。前期が 12 か月でない行の `delta_roe` も空欄）を比べる。
+採用するときの本番の変更は VIEW の SQL なので、直す関数（`adjust_period_rows`）は本番に置かずここに置く。VIEW で
+母集団から外したときのほかの社の Zスコアのわずかな動きは再現しない。月数は `database.annual_period_months`
+（#1473・#1483 と同じ判定）。`adjusted` 側のパネルは `as_is` 側に含まれ、成長率が直った行は共通域の中で値が変わる。
+内訳は会社の単位（`period:odd` / `period:none`・検定しない）。直した行が 0 なら CV の前に止まる。M-1 には渡さない
+（`fin_source_key`）。日中キューの名前は `gate:fin-period`。
+
 ## 財務特徴量の列を外すモード（`--fin-drop`・#1145）
 
 本番の M-2 / M-6 は財務特徴量 25 列（`FIN_BASE_OPTIONS`）が1つでも空欄の行を外す。営業利益を開示しない IFRS の社
@@ -621,6 +632,10 @@ from plugins.macro_snapshots import VALUE_ASOF as _M2M6_VALUE_ASOF  # noqa: E402
 from plugins.macro_snapshots import FIN_SUCCESSION as _M2M6_FIN_SUCCESSION  # noqa: E402
 from plugins.macro_snapshots import SUCCESSION_COLUMNS, link_successions, load_succession_sources  # noqa: E402
 from plugins.macro_snapshots import FIN_STRUCTURAL as _M2M6_FIN_STRUCTURAL  # noqa: E402
+from database import annual_period_months, is_short_period  # noqa: E402
+
+# 12 か月でない決算を直しているか（#1478）。本番は VIEW が持ち、今は直していない
+_PROD_FIN_PERIOD = False
 from plugins.macro_snapshots import (FIN_STRUCTURAL_BANK_INDUSTRIES,  # noqa: E402
                                      FIN_STRUCTURAL_NO_REVENUE_INDUSTRIES, fill_structural_blanks)
 from plugins.macro_snapshots import load_earnings_yields, swap_per_for_earnings_yield, to_date_str  # noqa: E402,F401
@@ -743,6 +758,9 @@ class Cond(NamedTuple):
     # 銀行・保険・売上の無い医薬品の構造的な空欄を、遡る 12 か月のほかの社の中央値で埋めるか（#1466）。既定は本番の構成
     # （`plugins.macro_snapshots.FIN_STRUCTURAL`）。M-2 / M-6 のパネルにだけ効く（`fin_source_key`）
     fin_structural: bool = _M2M6_FIN_STRUCTURAL
+    # 12 か月でない決算の成長率を年換算し、ROE 系の Zスコアを空欄にするか（#1478）。本番（VIEW）は直していない＝False。
+    # M-2 / M-6 のパネルにだけ効く（`fin_source_key`）
+    fin_period: bool = _PROD_FIN_PERIOD
 
 
 CONDS: dict[str, bool] = {"off": False, "on": True}
@@ -856,6 +874,16 @@ FIN_SUCCESSION_MODELS = ["xgb_m2", "elasticnet"]
 FIN_STRUCTURAL_CONDS: dict[str, bool] = {"blank": False, "median": True}
 FIN_STRUCTURAL_BASE_COND = next(name for name, flag in FIN_STRUCTURAL_CONDS.items() if flag == _M2M6_FIN_STRUCTURAL)
 FIN_STRUCTURAL_MODELS = ["xgb_m2", "elasticnet"]
+
+# 12 か月でない決算の扱いのモード（`--fin-period`・#1478）。**基準は本番の構成**＝今の VIEW のまま（`as_is`）。採用の
+# 本番の変更は VIEW の SQL なので、本番の値は下の `_PROD_FIN_PERIOD`（今の VIEW＝直していない）で、採用の PR で VIEW と一緒に消す。
+# 条件の名前は他のモードと重ねない（`base_of` が別のモードの分母を拾う・#1466）。
+FIN_PERIOD_CONDS: dict[str, bool] = {"as_is": False, "adjusted": True}
+FIN_PERIOD_BASE_COND = next(name for name, flag in FIN_PERIOD_CONDS.items() if flag == _PROD_FIN_PERIOD)
+FIN_PERIOD_MODELS = ["xgb_m2", "elasticnet"]
+# 年換算する成長率と、12 か月でない行で空欄にする ROE 系の列（`cf_ratio` は営業CF÷売上で月数が打ち消すので含めない）
+FIN_PERIOD_GROWTH_COLUMNS = ("rev_growth", "eps_growth")
+FIN_PERIOD_BLANK_COLUMNS = ("z_roe", "z_roe_sec", "delta_roe")
 
 # 財務特徴量の列を外すモード（`--fin-drop`・#1145）。条件名は {名前: 外す列}。**基準は本番の構成**（`keep`・25 列）。
 # 外す側は空欄の判定に使う列も減るので母集団が広がる＝共通域で読み、広がった社は raw の水準と社数で読む。
@@ -1069,10 +1097,11 @@ def build_conditions(windows: list[int] | None = None,
                     value_asof: bool = False,
                     macro_demean: bool = False,
                     fin_succession: bool = False,
-                    fin_structural: bool = False) -> dict[str, Cond]:
+                    fin_structural: bool = False,
+                    fin_period: bool = False) -> dict[str, Cond]:
     """条件集合 {名前: Cond} を作る。
 
-    23のモードがある。**同時に使えるのは1つだけ**（下記）:
+    24のモードがある。**同時に使えるのは1つだけ**（下記）:
 
       既定           … ADR-0045 の昇格ゲートと完全に同じ2条件（`off` / `on`・マクロは ON のまま）
       `windows`      … モメンタム無し ＋ 各窓（#592・ADR-0050）
@@ -1097,6 +1126,7 @@ def build_conditions(windows: list[int] | None = None,
       `macro_demean` … 財務＋マクロ ＋ 財務だけ ＋ 財務だけで目的変数から月平均を引く（#1421）。M-6 だけ・本番がマクロ有りのときだけ
       `fin_succession` … 株式移転の新会社の前年比を空欄のまま ＋ 前身から埋める（#1465）。他の軸は本番構成に固定
       `fin_structural` … 銀行・保険・売上の無い医薬品の空欄の行を捨てる ＋ 中央値で埋める（#1466）。他の軸は本番構成に固定
+      `fin_period`  … 12 か月でない決算を今の VIEW のまま ＋ 年換算・ROE 系の Zスコアを空欄（#1478）。他の軸は本番構成に固定
 
     `inner_cv_purge` / `inner_cv_score` / `valid_split` / `subsample` の `Cond` は2条件で違うが、違うのは CV へ渡す opts だけで、
     パネルの鍵からは外す（`panel_cond`）。`models` を渡したときはその軸を持つモデルだけであることを確かめる。
@@ -1136,7 +1166,8 @@ def build_conditions(windows: list[int] | None = None,
              ("--train-exclude-index", train_exclude_index), ("--earnings-yield", earnings_yield),
              ("--inner-cv-score", inner_cv_score), ("--fin-drop", fin_drop),
              ("--value-asof", value_asof), ("--macro-demean", macro_demean),
-             ("--fin-succession", fin_succession), ("--fin-structural", fin_structural)]
+             ("--fin-succession", fin_succession), ("--fin-structural", fin_structural),
+             ("--fin-period", fin_period)]
     picked = [name for name, on in modes if on]
     if len(picked) > 1:
         raise ValueError(
@@ -1200,6 +1231,10 @@ def build_conditions(windows: list[int] | None = None,
         # 構造的な空欄を中央値で埋めるかだけを差し替える。他の軸はすべて本番構成（#1466）。
         return {name: Cond(False, MOM_WINDOW, fin_structural=flag)
                 for name, flag in FIN_STRUCTURAL_CONDS.items()}
+    if fin_period:
+        # 12 か月でない決算の扱いだけを差し替える。他の軸はすべて本番構成（#1478）。
+        return {name: Cond(False, MOM_WINDOW, fin_period=flag)
+                for name, flag in FIN_PERIOD_CONDS.items()}
     if fin_drop:
         # 財務特徴量から外す列だけを差し替える。他の軸はすべて本番構成（#1145）。外す列が特徴量に無いと、
         # 何も外さずに「差なし」だけが残るので止める。
@@ -1359,7 +1394,7 @@ def base_of(conds: dict[str, Cond], default_max_features: int | None = None) -> 
                  VALID_SPLIT_BASE_COND, INNER_CV_PURGE_BASE_COND, SUBSAMPLE_BASE_COND,
                  TRAIN_EXCLUDE_INDEX_BASE_COND, EARNINGS_YIELD_BASE_COND, INNER_CV_SCORE_BASE_COND,
                  FIN_DROP_BASE_COND, VALUE_ASOF_BASE_COND, MACRO_DEMEAN_BASE_COND,
-                 FIN_SUCCESSION_BASE_COND, FIN_STRUCTURAL_BASE_COND):
+                 FIN_SUCCESSION_BASE_COND, FIN_STRUCTURAL_BASE_COND, FIN_PERIOD_BASE_COND):
         if cand in conds:
             return cand
     prod = maxfeat_cond_name(default_max_features) if default_max_features else None
@@ -1399,7 +1434,8 @@ MODE_SUFFIX: dict[str, str] = {"default": "", "windows": "", "macro": "_macro",
                                "value_asof": "_value_asof",
                                "macro_demean": "_macro_demean",
                                "fin_succession": "_fin_succession",
-                               "fin_structural": "_fin_structural"}
+                               "fin_structural": "_fin_structural",
+                               "fin_period": "_fin_period"}
 
 
 def mode_of(windows: list[int] | None = None, macro: bool = False,
@@ -1411,7 +1447,8 @@ def mode_of(windows: list[int] | None = None, macro: bool = False,
             subsample: bool = False, train_exclude_index: bool = False,
             earnings_yield: bool = False, inner_cv_score: bool = False,
             fin_drop: bool = False, value_asof: bool = False, macro_demean: bool = False,
-            fin_succession: bool = False, fin_structural: bool = False) -> str:
+            fin_succession: bool = False, fin_structural: bool = False,
+            fin_period: bool = False) -> str:
     """測定モードの名前を返す（`build_conditions` と同じ引数から1箇所で導出する）。
 
     **#615 で足した2モードは、ここを持たないまま別モードの名前で出力されていた**——
@@ -1442,6 +1479,8 @@ def mode_of(windows: list[int] | None = None, macro: bool = False,
         return "fin_succession"
     if fin_structural:
         return "fin_structural"
+    if fin_period:
+        return "fin_period"
     if earnings_yield:
         return "earnings_yield"
     if fin_drop:
@@ -1513,6 +1552,10 @@ _AXIS_VERDICTS: dict[str, tuple[str, str]] = {
     "fin_structural": ("FIN STRUCTURAL AXIS [common domain = rows complete before filling; read raw and the group breakdown for filled firms]",
                        "the other handling of structural blanks of banks / insurers / no-revenue pharma (drop the rows vs "
                        "fill with the trailing 12-month median) did not beat the production one"),
+    # 共通域は 12 か月でない行を外した側（adjusted 側 ⊂ as_is 側）。成長率が直った翌年の行は共通域の中で値が変わる（#1478）。
+    "fin_period": ("FIN PERIOD AXIS [common domain = rows without a non-12-month ROE; growth after a short period is annualized]",
+                   "the other handling of non-12-month fiscal periods (as the VIEW computes them vs annualized growth "
+                   "and blank ROE z-scores) did not beat the production one"),
     "fin_fill": ("FIN FILL AXIS [common domain = rows complete before filling; read raw for filled rows]",
                  "the other handling of no-dividend / no-R&D blanks (fill with 0 vs drop the rows) "
                  "did not beat the production one"),
@@ -2280,6 +2323,67 @@ def structural_group_labels(ids_by_ym: dict, groups: dict[str, str]) -> dict[tup
             for ym, ids in ids_by_ym.items() for ec in ids}
 
 
+def _pe_str(pe) -> str:
+    return pe.isoformat() if hasattr(pe, "isoformat") else str(pe)[:10]
+
+
+def period_month_sources(months_by_pe: dict) -> dict[tuple[str, str], tuple[int | None, int | None]]:
+    """`database.annual_period_months` の戻りを `{(ec, 期末日の文字列): (今期の月数, 前期の月数)}` にする（#1478）。
+
+    前期は期末日の順で 1 つ前の通期（`annual_period_months` と同じ並び）。最初の通期の前期は None。
+    """
+    out: dict[tuple[str, str], tuple[int | None, int | None]] = {}
+    prev: dict[str, int | None] = {}
+    for (ec, pe), m in sorted(months_by_pe.items(), key=lambda kv: (kv[0][0], _pe_str(kv[0][1]))):
+        out[(ec, _pe_str(pe))] = (m, prev.get(ec))
+        prev[ec] = m
+    return out
+
+
+def adjust_period_rows(fin_by_co: dict, months: dict) -> tuple[dict, dict[str, int]]:
+    """12 か月でない決算を直した財務の写しと、列ごとの直した行数を返す（#1478・元は書き換えない）。
+
+    - `rev_growth`・`eps_growth`: 今期か前期が 12 か月でなければ（判定できない期は 12 か月、0 か月の期は割れないので触らない）、
+      年換算どうしの比 `(1 + g/100) × 前期の月数 ÷ 今期の月数 − 1` に直す（VIEW の値 g から計算でき、元の額は要らない）
+    - `z_roe`・`z_roe_sec`・`delta_roe`: 今期が 12 か月でない行は空欄。`delta_roe` は前期が 12 か月でない行も空欄
+      （短い期の ROE との差になるため）
+    月数が判定できない（None）期は 12 か月として扱う（`database.is_short_period`）。
+    """
+    out: dict = {}
+    counts = {c: 0 for c in FIN_PERIOD_GROWTH_COLUMNS + FIN_PERIOD_BLANK_COLUMNS}
+    for ec, recs in fin_by_co.items():
+        new_recs = []
+        for rec in recs:
+            m, pm = months.get((ec, _pe_str(rec.period_end)), (None, None))
+            odd, prev_odd = is_short_period(m), is_short_period(pm)
+            upd: dict = {}
+            m12, pm12 = (12 if m is None else m), (12 if pm is None else pm)
+            if (odd or prev_odd) and m12 > 0 and pm12 > 0:
+                for col in FIN_PERIOD_GROWTH_COLUMNS:
+                    g = getattr(rec, col, None)
+                    if g is not None:
+                        upd[col] = round(((1 + float(g) / 100) * pm12 / m12 - 1) * 100, 2)
+            for col in FIN_PERIOD_BLANK_COLUMNS:
+                if col in rec._fields and getattr(rec, col) is not None and (odd or (col == "delta_roe" and prev_odd)):
+                    upd[col] = None
+            for col in upd:
+                counts[col] += 1
+            new_recs.append(rec._replace(**upd) if upd else rec)
+        out[ec] = new_recs
+    return out, counts
+
+
+def period_groups(months: dict) -> dict[str, str]:
+    """12 か月でない通期を 1 つでも持つ社を `period:odd` にする（#1478・`--fin-period` の内訳のラベル）。"""
+    return {ec: "period:odd" for (ec, _pe), (m, _pm) in months.items() if is_short_period(m)}
+
+
+def period_group_labels(ids_by_ym: dict, groups: dict[str, str]) -> dict[tuple[str, str], list[str]]:
+    """パネルの各 (ym, ec) に `period:odd` / `period:none` を付ける（#1478・`blank_group_breakdown` の入力）。"""
+    return {(ym, ec): [groups.get(ec, "period:none")]
+            for ym, ids in ids_by_ym.items() for ec in ids}
+
+
 def oof_rows(aligned: dict, labels: dict) -> list[tuple]:
     """群の内訳と同じ入力を、行ごとの OOF にして返す（#951）。
 
@@ -2419,7 +2523,8 @@ def fin_source_key(c: Cond, kind: str) -> tuple:
     M-1 を本番と別の財務で測る。D/E の空欄化と 0 埋めは別々の列に効くので、掛ける順で結果は変わらない。
     """
     return (c.fin_rows, c.de_null_industries, c.fin_fill and kind != "m1", c.earnings_yield and kind != "m1",
-            c.fin_succession and kind != "m1", c.fin_structural and kind != "m1")
+            c.fin_succession and kind != "m1", c.fin_structural and kind != "m1",
+            c.fin_period and kind != "m1")
 
 
 # `swap_per_for_earnings_yield` は本番と共有するので `plugins.macro_snapshots` に置く（#950）。
@@ -2427,7 +2532,8 @@ def fin_source_key(c: Cond, kind: str) -> tuple:
 
 def build_fin_sources(conds: dict[str, Cond], kinds: list[str], fins: dict[str, dict],
                       fill_sources: dict, ey_sources: dict | None = None,
-                      succession_sources: dict | None = None
+                      succession_sources: dict | None = None,
+                      period_sources: dict | None = None
                       ) -> tuple[dict[tuple, dict], int, dict[str, dict[str, int]]]:
     """パネルへ渡す財務の写しを `fin_source_key` ごとに1回だけ作る（#940・#950・#983）。
 
@@ -2451,8 +2557,14 @@ def build_fin_sources(conds: dict[str, Cond], kinds: list[str], fins: dict[str, 
             key = fin_source_key(c, kind)
             if key in srcs:
                 continue
-            rows_src, inds, fill, ep, succ, struct = key
+            rows_src, inds, fill, ep, succ, struct, period = key
             src = fins[rows_src]
+            if period:
+                # VIEW の段の直し（#1478）なので、埋める段より先に掛ける
+                src, n_period = adjust_period_rows(src, period_sources or {})
+                print(f"[fin_period] rows={rows_src} non-12-month adjustments: {n_period}", flush=True)
+                if sum(n_period.values()) == 0:
+                    raise SystemExit("中止: 12 か月でない決算の行を1つも直せない（月数か財務の列を読めていない）")
             if inds:
                 if (rows_src, inds) not in de_nulled:
                     de_nulled[(rows_src, inds)], n_null = null_de_ratio(src, inds)
@@ -3158,6 +3270,10 @@ def main() -> None:
                          f"linked と、空欄のまま捨てる split を共通域で比べる・#1465。分母は本番の {FIN_SUCCESSION_BASE_COND}）。"
                          f"モデル既定は {','.join(FIN_SUCCESSION_MODELS)}。"
                          "VIEW は変えず、読み込んだ財務の行だけを差し替える。他モードと併用不可")
+    ap.add_argument("--fin-period", dest="fin_period", action="store_true",
+                    help="12 か月でない決算の成長率を年換算し ROE 系の Zスコアを空欄にする adjusted と、今の VIEW のまま "
+                         f"as_is を共通域で比べる・#1478。分母は本番の {FIN_PERIOD_BASE_COND}。"
+                         f"モデル既定は {','.join(FIN_PERIOD_MODELS)}。")
     ap.add_argument("--fin-structural", dest="fin_structural", action="store_true",
                     help="構造的な空欄モード（銀行・保険・売上の無い医薬品の空欄を遡る 12 か月のほかの社の中央値で埋める "
                          f"median と、空欄の行を捨てる blank を共通域で比べる・#1466。分母は本番の {FIN_STRUCTURAL_BASE_COND}）。"
@@ -3251,6 +3367,8 @@ def main() -> None:
         default_models = FIN_SUCCESSION_MODELS
     elif args.fin_structural:
         default_models = FIN_STRUCTURAL_MODELS
+    elif args.fin_period:
+        default_models = FIN_PERIOD_MODELS
     elif args.earnings_yield:
         default_models = EARNINGS_YIELD_MODELS
     elif args.fin_drop:
@@ -3310,7 +3428,8 @@ def main() -> None:
                                  fin_drop=args.fin_drop, value_asof=args.value_asof,
                                  macro_demean=args.macro_demean,
                                  fin_succession=args.fin_succession,
-                                 fin_structural=args.fin_structural)
+                                 fin_structural=args.fin_structural,
+                                 fin_period=args.fin_period)
     except ValueError as e:
         raise SystemExit(str(e))
     require_earnings_yield_for_value_asof(conds, models)
@@ -3370,7 +3489,8 @@ def main() -> None:
                    earnings_yield=args.earnings_yield, inner_cv_score=args.inner_cv_score,
                    fin_drop=args.fin_drop, value_asof=args.value_asof,
                    macro_demean=args.macro_demean, fin_succession=args.fin_succession,
-                   fin_structural=args.fin_structural)
+                   fin_structural=args.fin_structural,
+                   fin_period=args.fin_period)
     default_out = f"momentum_gate{MODE_SUFFIX[mode]}.json"
     if mode == "risk_axis" and models != RISK_MODELS:
         # M-1 と M-6 は分母が違い別々に回す（#808）。同じファイルへ書くと後の run が前の結果を消す。
@@ -3433,6 +3553,10 @@ def main() -> None:
             succession_sources = (load_succession_sources(db)
                                   if any(fin_source_key(c, MODEL_SPECS[m][2])[4]
                                          for c in conds.values() for m in models) else {})
+            # 12 か月でない決算の月数（#1478）。直す条件があるときだけ読む（通期の期末日だけ）
+            period_sources = (period_month_sources(annual_period_months(db))
+                              if any(fin_source_key(c, MODEL_SPECS[m][2])[6]
+                                     for c in conds.values() for m in models) else {})
             # 割安の指標を各月末の株価で計算する材料（#1420）。M-2 / M-6 で使う条件があるときだけ読む
             value_sources = (load_value_sources(db)
                              if any(c.value_asof for c in conds.values())
@@ -3482,7 +3606,8 @@ def main() -> None:
         # パネルへ渡す財務の写しを `fin_source_key`（行の基準, D/E を空欄にする業種, 0 で埋めるか）ごとに1回だけ
         # 作る（`build_fin_sources`）。元の `fins` は書き換えない（他の条件が同じ財務を読む）。
         fin_srcs, de_nulled_rows, fin_filled_by_rows = build_fin_sources(conds, kinds, fins, fill_sources,
-                                                                          ey_sources, succession_sources)
+                                                                          ey_sources, succession_sources,
+                                                                          period_sources)
         if mode == "fin_rows":
             for kind in kinds:
                 features = coerce_params(get_plugin("macro_risk_return" if kind == "m1" else "macro_gbdt")
@@ -4176,6 +4301,22 @@ def main() -> None:
                     print(f"    {g:<30} {row['samples']:>8} {_num(row['rank_ic']):>9} {row['ic_periods']:>8} "
                           f"{_num(row['placement_bias']):>9} {_num(row['placement_bias_t'], 2):>8}", flush=True)
 
+    if mode == "fin_period":
+        # 12 か月でない決算を持つ社の予測の質は共通域の外にあるので、各条件の OOF を群に分けて読む（#1478・検定しない）。
+        print("\n=== non-12-month period breakdown (each condition's own OOF; groups are NOT tested) ===", flush=True)
+        groups = period_groups(period_sources)
+        for cond in conds:
+            for model in models:
+                kind = MODEL_SPECS[model][2]
+                _s, _m, ids, _feats = panels[(cond, kind)]
+                part = full_parts[f"{cond}|{model}"]
+                bd = blank_group_breakdown(_align(part[0], ids), period_group_labels(ids, groups))
+                fin_blank_breakdown[f"{cond}|{model}"] = bd
+                print(f"  [{cond}] {MODEL_LABELS[model]}", flush=True)
+                for g, row in bd.items():
+                    print(f"    {g:<30} {row['samples']:>8} {_num(row['rank_ic']):>9} {row['ic_periods']:>8} "
+                          f"{_num(row['placement_bias']):>9} {_num(row['placement_bias_t'], 2):>8}", flush=True)
+
     if mode == "risk_axis":
         # **素のリターンだけでは、リスクを下げた効果が罰として出る**（#709）。判定の主指標は
         # 上の rank_ic のままで、ここは読み手が符号を解釈するための参考値。
@@ -4223,7 +4364,8 @@ def main() -> None:
                               "fin_drop": list(c.fin_drop),
                               "value_asof": c.value_asof,
                               "fin_succession": c.fin_succession,
-                              "fin_structural": c.fin_structural}
+                              "fin_structural": c.fin_structural,
+                              "fin_period": c.fin_period}
                        for name, c in conds.items()},
         "mode": mode,
         "base_cond": base,
