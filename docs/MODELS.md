@@ -1201,7 +1201,7 @@ M-1 から**交差項（`fin×macro`）を除いた**同一セット。BIC/LASSO
 - 台帳（`succession_ledger.SUCCESSIONS`）に載せた新会社だけ、最初の通期の空欄の前年比を、期末が 300〜430 日前の前身の通期と比べた値で埋める（VIEW と同じ式・同じ丸め。EPS は前身の値 ÷ 株式移転の比率）。VIEW が値を出している列と、2 期目以降の行は変えない（`macro_snapshots.link_successions`）。
 - 台帳に載せるのは前身 1 社の単独の株式移転で、新会社の最初の通期が前身の通期と同じ規模で続く会社だけ。共同株式移転・経営統合・変則決算で EPS が半期分の会社は理由を付けて外す（`succession_ledger.EXCLUDED`）。
 - 経営統合の前の準備会社の通期（株式 1 株・資産 0 など）は入力から外し、その次の通期の前年比も空欄にする（`SHELL_ROWS`）。
-- M-1 には掛けない。`financial_metrics` VIEW は変えない＝画面の成長率は空欄のまま（`PREPROCESS_VERSION` は上げない）。本番の切り替えは定数 `macro_snapshots.FIN_SUCCESSION` で、`momentum_gate --fin-succession`（共通域）で悪化しないことを測ってから決める。
+- M-1 には掛けない。`financial_metrics` VIEW は変えない＝画面の成長率は空欄のまま（`PREPROCESS_VERSION` は上げない）。本番の切り替えは定数 `macro_snapshots.FIN_SUCCESSION` で、`momentum_gate --fin-succession`（共通域）で悪化しないことを測ってから決める。2026-12-18 の計測は M-2 / M-6 とも差なし（4 検定とも ns・学習期間で戻った行は 7 行）で、本番を True にした（#1465）。成績のためではなく、組み替えた新会社を今の予測と売りの判断に入れるため。
 
 ### 11.4 walk-forward CV と early_stopping
 

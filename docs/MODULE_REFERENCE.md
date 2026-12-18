@@ -232,7 +232,7 @@ DBテーブル定義・upsert。主要テーブル（Company / FinancialRecord /
 
 ## `succession_ledger.py`
 
-**株式移転の台帳**（#1465・MODELS.md §11.3.6）。単独の株式移転で新しい EDINET コードになった社の新会社と前身の組（`SUCCESSIONS`・比率・効力発生日・出典）、経営統合の前の準備会社の通期（`SHELL_ROWS`）、調べたうえで台帳に入れない社とその理由（`EXCLUDED`・共同株式移転・経営統合・変則決算など）を持つ。読み手は M-2 / M-6 の入力の `macro_snapshots.link_successions`（新会社の最初の通期の空欄の前年比を前身の通期から埋める）と `momentum_gate --fin-succession` だけで、本番の切り替えは `macro_snapshots.FIN_SUCCESSION`（未採用・False）。**VIEW・F・TTM・画面の値には流さない**。`corporate_actions.py`（株数や株価の基準を変えるイベント）と `index_events.CODE_SUCCESSIONS`（指数の一覧どうしのコードの承継）とは別物。データだけのモジュールで database / scripts を import しない（テストで固定）
+**株式移転の台帳**（#1465・MODELS.md §11.3.6）。単独の株式移転で新しい EDINET コードになった社の新会社と前身の組（`SUCCESSIONS`・比率・効力発生日・出典）、経営統合の前の準備会社の通期（`SHELL_ROWS`）、調べたうえで台帳に入れない社とその理由（`EXCLUDED`・共同株式移転・経営統合・変則決算など）を持つ。読み手は M-2 / M-6 の入力の `macro_snapshots.link_successions`（新会社の最初の通期の空欄の前年比を前身の通期から埋める）と `momentum_gate --fin-succession` だけで、本番の切り替えは `macro_snapshots.FIN_SUCCESSION`（2026-12-18 に採用・True。共通域で差なし）。**VIEW・F・TTM・画面の値には流さない**。`corporate_actions.py`（株数や株価の基準を変えるイベント）と `index_events.CODE_SUCCESSIONS`（指数の一覧どうしのコードの承継）とは別物。データだけのモジュールで database / scripts を import しない（テストで固定）
 
 種別: バックエンド ／ 依存先: 標準ライブラリのみ
 

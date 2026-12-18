@@ -172,9 +172,19 @@ def _run_until_build(name: str, fin_by_co: dict) -> dict:
 
 
 class TestProduction:
-    def test_production_is_off_until_measured(self):
-        """#1465: `momentum_gate --fin-succession` で測ってから切り替える（採否はユーザー判断）。"""
-        assert ms.FIN_SUCCESSION is False
+    def test_production_is_on(self):
+        """#1465 の決定（2026-12-18・ユーザー判断）: 共通域で差なし＝悪化しないので本番は埋める。
+
+        `conftest.fin_succession_off` がテスト中は False へ差し替えるので、`ms.FIN_SUCCESSION` を読むと
+        本番の値を確かめられない。定義の行をソースから読む。
+        """
+        import ast
+        import inspect
+        tree = ast.parse(inspect.getsource(ms))
+        values = [n.value.value for n in ast.walk(tree)
+                  if isinstance(n, ast.Assign) and any(
+                      isinstance(t, ast.Name) and t.id == "FIN_SUCCESSION" for t in n.targets)]
+        assert values == [True]
 
     def test_filled_columns_are_model_features(self):
         assert set(ms.SUCCESSION_COLUMNS) <= set(ms.M2_M6_DEFAULT_FIN_FEATURES)
@@ -207,7 +217,8 @@ class TestGateMode:
     def test_two_conditions_with_production_as_base(self):
         conds = G.build_conditions(fin_succession=True)
         assert list(conds) == ["split", "linked"]
-        assert G.base_of(conds) == G.FIN_SUCCESSION_BASE_COND == "split"
+        # 分母は本番（2026-12-18 から linked・#1465）。モジュールの import 時の値から取るので conftest の差し替えは効かない
+        assert G.base_of(conds) == G.FIN_SUCCESSION_BASE_COND == "linked"
         assert conds["split"]._replace(fin_succession=True) == conds["linked"]
 
     def test_mode_name_and_suffix(self):
