@@ -1855,18 +1855,25 @@ def non_tradable_breakdown(db) -> dict:
 #   - sector_ols の当日回帰は 12 か月でない最新決算を学習から外す（説明変数に EPS があり、1 年分の株価と
 #     次元が揃わない）。読んだが回帰に入らない行は `_prune_unwritten` が乖離率を消す＝画面では「—」
 #   - 企業詳細は年の横に月数を出し、売上高・営業利益の年換算（× 12 ÷ 月数）を添える
-# 前の通期が無い社・日数が異常な社（1 か月未満、18 か月超＝途中の年が抜けているだけ）は「不明」として
+# 前の通期が無い社・18 か月超（途中の年が抜けているだけ）は「不明」として
 # 12 か月と同じに扱う（外さない）。VIEW の成長率・Zスコアは変えていない（#1473 で小さい案を選んだ）。
 PERIOD_FULL_YEAR_DAYS = (350, 380)   # この日数の範囲は 12 か月（期末日が月末でない社・閏年を吸収）
-PERIOD_MIN_DAYS = 28                 # これ未満は月数を出さない（データの異常。実測 8 日の社がある）
+PERIOD_MIN_DAYS = 28                 # これ未満は「1 か月未満」＝0 を返す（書類どおりの短い決算。E05137 の 8 日・#1483）
 PERIOD_MAX_DAYS = 549                # これを超えると途中の年の欠け（会社法の変更年度は最長 18 か月）
 DAYS_PER_MONTH = 30.44
 
 
 def period_months_from_days(days: int | None) -> int | None:
-    """前の通期の期末日からの日数を月数にする。12 か月は 12、判定できなければ None（＝12 か月扱い）。"""
-    if days is None or days < PERIOD_MIN_DAYS or days > PERIOD_MAX_DAYS:
+    """前の通期の期末日からの日数を月数にする。12 か月は 12、判定できなければ None（＝12 か月扱い）。
+
+    1 か月未満（1〜27 日）は 0 を返す＝短い決算（#1483）。以前はデータの異常とみなして None（12 か月扱い）に
+    していたが、9444 トーシンHD（E05137）は 2026-05-01〜05-08 の 8 日間を 1 事業年度とする本物の有価証券報告書
+    （S100Z3JM・DEI も 8 日）を出しており、8 日分の売上が 1 年分として業種別OLS に入っていた。
+    """
+    if days is None or days <= 0 or days > PERIOD_MAX_DAYS:
         return None
+    if days < PERIOD_MIN_DAYS:
+        return 0
     lo, hi = PERIOD_FULL_YEAR_DAYS
     if lo <= days <= hi:
         return 12

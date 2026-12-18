@@ -32,14 +32,16 @@ function liquidityNote(liq){
 
 // 12か月でない決算（決算期変更・#1473）。月数は API が前の通期の期末日との差から出す（不明は null＝12か月扱い）
 function isShortPeriod(r){ return r.period_months != null && r.period_months !== 12; }
-function yearLabel(r){ return isShortPeriod(r) ? `${r.year}（${r.period_months}か月）` : String(r.year); }
+// 0 は 1 か月未満（書類どおりの数日の決算・#1483）。月数で割れないので 12 か月換算は出さない
+function monthsText(m){ return Number(m) === 0 ? '1か月未満' : `${m}か月`; }
+function yearLabel(r){ return isShortPeriod(r) ? `${r.year}（${monthsText(r.period_months)}）` : String(r.year); }
 function shortPeriodNote(r){
   if (!isShortPeriod(r)) return '';
   const m = Number(r.period_months);
-  const ann = v => (v == null || isNaN(v)) ? null : fmtNum(toOku(v * 12 / m), 2);
+  const ann = v => (m <= 0 || v == null || isNaN(v)) ? null : fmtNum(toOku(v * 12 / m), 2);
   const rev = ann(r.pl.revenue), op = ann(r.pl.operating_profit);
   const parts = [rev && `売上高 約${rev}億円`, op && `営業利益 約${op}億円`].filter(Boolean);
-  return `<div class="chart-note warn">${esc(String(r.year))}年の決算は${m}か月分です（決算期の変更）。`
+  return `<div class="chart-note warn">${esc(String(r.year))}年の決算は${m === 0 ? '1か月に満たない期間' : `${m}か月分`}です（決算期の変更）。`
     + (parts.length ? `12か月に換算すると${parts.join('・')}です。` : '')
     + '前年との比較や業種内の比較は参考になりません。純利益・1株利益は換算していません。理論値と乖離率は出していません。</div>';
 }
@@ -283,7 +285,7 @@ async function loadCompany(code){
   const _emp = latest.nonfin?.employees;
   const _sh  = latest.nonfin?.issued_shares;
   const cards = [
-    {label:`売上高 (${latest.year}${isShortPeriod(latest) ? `・${latest.period_months}か月` : ''})`, value: fmtNum(toOku(latest.pl.revenue)), sub:'億円'},
+    {label:`売上高 (${latest.year}${isShortPeriod(latest) ? `・${monthsText(latest.period_months)}` : ''})`, value: fmtNum(toOku(latest.pl.revenue)), sub:'億円'},
     {label:'営業利益', value: fmtNum(toOku(latest.pl.operating_profit)), sub:'億円'},
     {label:'営業利益率', value: fmtPct(latest.pl.op_margin), sub:''},
     {label:'純利益', value: fmtNum(toOku(latest.pl.net_income)), sub:'億円'},
