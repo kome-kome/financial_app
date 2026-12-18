@@ -6,7 +6,9 @@
 
 1. `latest_year_subq` は `max_period_end` を返し、年度と期末日の両方で結合すると新しい期の 1 行だけになる
 2. 業種別OLS の当日回帰は古い期の行を学習に入れない（短い新しい期は #1473 の規則で外れる）
-3. 本番コードの `subq.c.max_year` の結合は、すべて `max_period_end` でも結合している
+3. 本番コードの `<サブクエリ>.c.max_year` の結合は、すべて `max_period_end` でも結合している（業種別OLS の時点再現の
+   `visible` を含む・#1484）
+4. 時点再現（`period_end_until`）も、決算期を変えた社を新しい期の 1 行だけ読む（#1484）
 """
 import asyncio
 import os
@@ -120,11 +122,10 @@ class TestSectorOlsReadsOnlyTheNewerPeriod:
 
 
 class TestEveryLatestJoinUsesThePeriodEnd:
-    """`subq.c.max_year` で結合する本番コードは、`max_period_end` でも結合する（#1479）。
+    """`<サブクエリ>.c.max_year` で結合する本番コードは、`max_period_end` でも結合する（#1479・#1484）。
 
-    書き忘れても例外は出ず、決算期を変えた社だけが古い期の行と 2 行で読まれる。
-    業種別OLS の時点再現（`period_end_until`・`visible`）は学習パネルとバックテストの開始日の入力なので
-    ここでは対象にしない（変えると M-2 等の特徴量が変わり、測り直しが要る）。
+    書き忘れても例外は出ず、決算期を変えた社だけが古い期の行と 2 行で読まれる。サブクエリの名前（`subq`・
+    `visible` など）に依らず探す——#1479 の時点では `subq` だけを探し、業種別OLS の時点再現の `visible` が漏れていた。
     """
 
     def test_all_joins(self):
@@ -133,9 +134,47 @@ class TestEveryLatestJoinUsesThePeriodEnd:
         missing = []
         for p in files:
             src = p.read_text(encoding="utf-8")
-            for m in re.finditer(r"\bsubq\.c\.max_year\b", src):
+            for m in re.finditer(r"\b\w+\.c\.max_year\b", src):
                 window = src[m.start(): m.start() + 200]
                 if "max_period_end" not in window:
                     line = src.count("\n", 0, m.start()) + 1
                     missing.append(f"{p.relative_to(ROOT)}:{line}")
         assert missing == [], "max_period_end でも結合していない: " + ", ".join(missing)
+
+
+class TestAsofPathReadsOnlyTheNewerPeriod:
+    """業種別OLS の時点再現（`period_end_until`・バックテストの開始日・#1248）も新しい期の 1 行だけを読む（#1484）。
+
+    直す前は年度だけで結合して 2 行を読み、`sector_gap_asof.asof_records` が期末日の新しい行を選び直していた
+    ＝結果は同じ。ここでは読み込みが約束どおり 1 社 1 行であることと、選び直した後の行が変わらないことを縛る。
+    """
+
+    def _seed(self, db, make_fin):
+        _seed_sector(db, make_fin, n=12)
+        db.add_all([make_fin(edinet_code="E00001", year=2022, period_end="2021-10-31", **_sector_values(1)),
+                    make_fin(edinet_code="E00001", year=2023, period_end="2022-10-31", **_sector_values(1))])
+        db.commit()
+
+    def test_loader_returns_one_row_per_company(self, db, make_fin):
+        from plugins.sector_ols import plugin
+        self._seed(db, make_fin)
+        rows = plugin._load_records(db, None, [], period_end_until=date(2023, 6, 30))
+        e1 = sorted(str(r.period_end) for r in rows if r.edinet_code == "E00001")
+        assert e1 == ["2023-03-31"]
+        assert len(rows) == 12
+
+    def test_before_the_newer_period_the_older_one_is_read(self, db, make_fin):
+        """新しい期の期末より前の日なら、その時点の最新（古い期）を読む＝未来の行を使わない。"""
+        from plugins.sector_ols import plugin
+        self._seed(db, make_fin)
+        rows = plugin._load_records(db, None, [], period_end_until=date(2022, 12, 31))
+        assert [str(r.period_end) for r in rows if r.edinet_code == "E00001"] == ["2022-10-31"]
+
+    def test_the_row_used_for_the_regression_is_unchanged(self, db, make_fin):
+        """`asof_records` が選ぶ行は、直す前（2 行を読んで選び直す）と同じ新しい期の行。"""
+        import sector_gap_asof as SGA
+        self._seed(db, make_fin)
+        fin_by_co, factors = SGA.load_inputs(db, [], period_end_until=date(2023, 6, 30))
+        assert [str(r.period_end) for r in fin_by_co["E00001"]] == ["2023-03-31"]
+        recs = SGA.asof_records(fin_by_co, {"E00001": {"2023-08-31": ("2023-08-31", 1000.0)}}, factors, "2023-08-31")
+        assert [str(r.period_end) for r in recs] == ["2023-03-31"]
