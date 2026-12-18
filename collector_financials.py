@@ -372,10 +372,15 @@ def _context_priority(ctx: str) -> int:
 
     _apply_row / _collect_inventory_row 共通（式を書き写さない。#852 では2箇所に同じ穴があった）。
 
-    - 2: 名前で連結を名乗り、単体でもメンバーでもない（旧形式の `CurrentYearConsolidatedDuration` 等）
-    - 1: メンバー無し（現行の EDINET では連結総額がここ。`CurrentYearDuration` は Consolidated を含まない）
-    - 0: メンバー付き（セグメント別・株式種類別等）・単体（NonConsolidatedMember）。
-      ただし連結を作る書類の財務諸表の列では、単体の値は優先度以前に採らない（_drops_nonconsolidated・#896）
+    - 3: 名前で連結を名乗り、単体でもメンバーでもない（旧形式の `CurrentYearConsolidatedDuration` 等）
+    - 2: メンバー無し（現行の EDINET では連結総額がここ。`CurrentYearDuration` は Consolidated を含まない）
+    - 1: 単体の総額（メンバーが `NonConsolidatedMember` だけ）。連結を作る書類の財務諸表の列では、単体の値は
+      優先度以前に採らない（_drops_nonconsolidated・#896）
+    - 0: そのほかのメンバー付き（セグメント別・株式種類別等。単体のセグメント `…NonConsolidatedMember_…Member` も）
+
+    単体の総額をセグメントより上に置くのは #1488 から。単体だけの会社は全ての値を `NonConsolidatedMember` で
+    載せ、セグメント別の値も `NonConsolidatedMember_<セグメント>Member` で並ぶ。同じ優先度だと先に来た行が勝つので、
+    CSV の並びしだいでセグメント 1 つ分の値が総額に勝っていた（実物: サスメド S100Z4GF の事業収益・営業利益）。
 
     次元メンバーは全て "...Member" で終わる breakdown。"_Member" 限定だと "ReportableSegmentMember"
     （直前にアンダースコア無し）を取りこぼし、連結総額と同優先度で並んで CSV 順次第で上書きされる
@@ -383,10 +388,11 @@ def _context_priority(ctx: str) -> int:
     `...ConsolidatedSubsidiariesReportableSegmentsMember` 等のセグメントが連結総額に勝ち、
     売上高がセグメント1つ分の値になっていた（#852・実測 E00317 / E05663）。
     """
-    has_member = "Member" in ctx or "NonConsolidated" in ctx
-    if has_member:
+    if "NonConsolidated" in ctx:
+        return 1 if ctx.count("Member") == 1 else 0
+    if "Member" in ctx:
         return 0
-    return 2 if any(k in ctx for k in CONSOLIDATED_KEYS) else 1
+    return 3 if any(k in ctx for k in CONSOLIDATED_KEYS) else 2
 
 
 # 文脈の優先度（_context_priority）が同じとき、同じ列の他のタグに負ける生タグ（#904）。
@@ -409,6 +415,7 @@ _REVENUE_FALLBACK_TAGS = frozenset({
     "NetSalesSummaryOfBusinessResults", "OperatingRevenuesSummaryOfBusinessResults",
     "RevenueSummaryOfBusinessResults", "GrossOperatingRevenue", "GrossOperatingRevenueSummaryOfBusinessResults",
     "OperatingRevenueIFRS", "OperatingRevenueIFRSSummaryOfBusinessResults",
+    "GrossSales", "GrossSalesKeyFinancialData", "BusinessRevenue", "BusinessRevenueKeyFinancialData",  # #1488
 }) | _REVENUE_PARTIAL_TAGS
 _TAGS_LOSING_TIES = frozenset({"AccountsReceivableTrade", "DepreciationExpenseOpeCFIFRS"}) | _REVENUE_FALLBACK_TAGS
 
