@@ -364,6 +364,17 @@ blank_groups`（`OOF_CSV_COLUMNS`）で、`standard` は会計基準、`blank_gr
 なので差は小さいはずで、主に見るのは「悪化しないか」。前年比を1つも埋められなければ CV の前に止まる。M-1 には
 渡さない（`fin_source_key`）。日中キューの名前は `gate:fin-succession`。
 
+## 構造的な空欄モード（`--fin-structural`・#1466）
+
+銀行・保険は売上・D/E・ネットキャッシュが業種として存在せず、売上の無い創薬ベンチャーは売上系の列が空欄で、M-2 / M-6
+から丸ごと外れる。その空欄だけを「期末から遡る 12 か月の、ほかの社の値の中央値」で埋める `median` と、今の本番の `blank`
+（空欄の行を捨てる・分母・`plugins.macro_snapshots.FIN_STRUCTURAL` から取る）を比べる。埋める純関数（`fill_structural_blanks`）は本番から
+import する（材料は財務の行そのもので、別の読み込みは無い）。`blank` 側のパネルは `median` 側に含まれるので、共通域で
+測れるのは「埋めた行を学習に足すと、ほかの社の予測がどう変わるか」で、広がった社の効果は raw と**群ごとの内訳**
+（`structural:bank` / `structural:pharma_no_revenue` / `structural:none`・会社の単位・検定しない）で読む。#916 の教訓
+（埋めた値そのものが群を表す特徴量になりうる）は、内訳の placement bias に出る。埋めた行が 0 なら CV の前に止まる。
+M-1 には渡さない（`fin_source_key`）。日中キューの名前は `gate:fin-structural`。
+
 ## 財務特徴量の列を外すモード（`--fin-drop`・#1145）
 
 本番の M-2 / M-6 は財務特徴量 25 列（`FIN_BASE_OPTIONS`）が1つでも空欄の行を外す。営業利益を開示しない IFRS の社
@@ -609,6 +620,9 @@ from plugins.macro_snapshots import FIN_EARNINGS_YIELD as _M2M6_EARNINGS_YIELD  
 from plugins.macro_snapshots import VALUE_ASOF as _M2M6_VALUE_ASOF  # noqa: E402
 from plugins.macro_snapshots import FIN_SUCCESSION as _M2M6_FIN_SUCCESSION  # noqa: E402
 from plugins.macro_snapshots import SUCCESSION_COLUMNS, link_successions, load_succession_sources  # noqa: E402
+from plugins.macro_snapshots import FIN_STRUCTURAL as _M2M6_FIN_STRUCTURAL  # noqa: E402
+from plugins.macro_snapshots import (FIN_STRUCTURAL_BANK_INDUSTRIES, FIN_STRUCTURAL_COLUMNS,  # noqa: E402
+                                     FIN_STRUCTURAL_NO_REVENUE_INDUSTRIES, fill_structural_blanks)
 from plugins.macro_snapshots import load_earnings_yields, swap_per_for_earnings_yield, to_date_str  # noqa: E402,F401
 from plugins.macro_enet import _INNER_CV as _M6_INNER_CV  # noqa: E402
 from plugins.macro_enet import _INNER_SCORE as _M6_INNER_SCORE  # noqa: E402
@@ -726,6 +740,9 @@ class Cond(NamedTuple):
     # 株式移転の新会社の最初の通期の前年比を前身から埋めるか（#1465）。既定は本番の構成
     # （`plugins.macro_snapshots.FIN_SUCCESSION`）。M-2 / M-6 のパネルにだけ効く（`fin_source_key`）
     fin_succession: bool = _M2M6_FIN_SUCCESSION
+    # 銀行・保険・売上の無い医薬品の構造的な空欄を、遡る 12 か月のほかの社の中央値で埋めるか（#1466）。既定は本番の構成
+    # （`plugins.macro_snapshots.FIN_STRUCTURAL`）。M-2 / M-6 のパネルにだけ効く（`fin_source_key`）
+    fin_structural: bool = _M2M6_FIN_STRUCTURAL
 
 
 CONDS: dict[str, bool] = {"off": False, "on": True}
@@ -830,6 +847,15 @@ EARNINGS_YIELD_MODELS = ["xgb_m2", "elasticnet"]
 FIN_SUCCESSION_CONDS: dict[str, bool] = {"split": False, "linked": True}
 FIN_SUCCESSION_BASE_COND = next(name for name, flag in FIN_SUCCESSION_CONDS.items() if flag == _M2M6_FIN_SUCCESSION)
 FIN_SUCCESSION_MODELS = ["xgb_m2", "elasticnet"]
+
+# 構造的な空欄を中央値で埋めるモード（`--fin-structural`・#1466）。**基準は本番の構成**
+# （`plugins.macro_snapshots.FIN_STRUCTURAL` から取る＝書き写さない）。`blank` 側のパネルは `median` 側に含まれるので、
+# 共通域で測れるのは「埋めた行を学習に足すと、ほかの社の予測がどう変わるか」で、広がった社は raw と群ごとの内訳で読む。
+# 条件の名前は他のモードと重ねない——`base_of` は分母の候補を順に探すので、`--fin-fill` の `fill` / `drop` と同じ名前だと
+# そちらの分母を拾う（#1466）。
+FIN_STRUCTURAL_CONDS: dict[str, bool] = {"blank": False, "median": True}
+FIN_STRUCTURAL_BASE_COND = next(name for name, flag in FIN_STRUCTURAL_CONDS.items() if flag == _M2M6_FIN_STRUCTURAL)
+FIN_STRUCTURAL_MODELS = ["xgb_m2", "elasticnet"]
 
 # 財務特徴量の列を外すモード（`--fin-drop`・#1145）。条件名は {名前: 外す列}。**基準は本番の構成**（`keep`・25 列）。
 # 外す側は空欄の判定に使う列も減るので母集団が広がる＝共通域で読み、広がった社は raw の水準と社数で読む。
@@ -1042,10 +1068,11 @@ def build_conditions(windows: list[int] | None = None,
                     fin_drop: bool = False,
                     value_asof: bool = False,
                     macro_demean: bool = False,
-                    fin_succession: bool = False) -> dict[str, Cond]:
+                    fin_succession: bool = False,
+                    fin_structural: bool = False) -> dict[str, Cond]:
     """条件集合 {名前: Cond} を作る。
 
-    22のモードがある。**同時に使えるのは1つだけ**（下記）:
+    23のモードがある。**同時に使えるのは1つだけ**（下記）:
 
       既定           … ADR-0045 の昇格ゲートと完全に同じ2条件（`off` / `on`・マクロは ON のまま）
       `windows`      … モメンタム無し ＋ 各窓（#592・ADR-0050）
@@ -1069,6 +1096,7 @@ def build_conditions(windows: list[int] | None = None,
       `value_asof`   … 割安の 4 列を決算期末の株価で計算した値 ＋ 各月末の株価で作り直した値（#1420）。**行は2条件で同一**
       `macro_demean` … 財務＋マクロ ＋ 財務だけ ＋ 財務だけで目的変数から月平均を引く（#1421）。M-6 だけ・本番がマクロ有りのときだけ
       `fin_succession` … 株式移転の新会社の前年比を空欄のまま ＋ 前身から埋める（#1465）。他の軸は本番構成に固定
+      `fin_structural` … 銀行・保険・売上の無い医薬品の空欄の行を捨てる ＋ 中央値で埋める（#1466）。他の軸は本番構成に固定
 
     `inner_cv_purge` / `inner_cv_score` / `valid_split` / `subsample` の `Cond` は2条件で違うが、違うのは CV へ渡す opts だけで、
     パネルの鍵からは外す（`panel_cond`）。`models` を渡したときはその軸を持つモデルだけであることを確かめる。
@@ -1108,7 +1136,7 @@ def build_conditions(windows: list[int] | None = None,
              ("--train-exclude-index", train_exclude_index), ("--earnings-yield", earnings_yield),
              ("--inner-cv-score", inner_cv_score), ("--fin-drop", fin_drop),
              ("--value-asof", value_asof), ("--macro-demean", macro_demean),
-             ("--fin-succession", fin_succession)]
+             ("--fin-succession", fin_succession), ("--fin-structural", fin_structural)]
     picked = [name for name, on in modes if on]
     if len(picked) > 1:
         raise ValueError(
@@ -1168,6 +1196,10 @@ def build_conditions(windows: list[int] | None = None,
         # 前身から前年比を埋めるかだけを差し替える。他の軸はすべて本番構成（#1465）。
         return {name: Cond(False, MOM_WINDOW, fin_succession=flag)
                 for name, flag in FIN_SUCCESSION_CONDS.items()}
+    if fin_structural:
+        # 構造的な空欄を中央値で埋めるかだけを差し替える。他の軸はすべて本番構成（#1466）。
+        return {name: Cond(False, MOM_WINDOW, fin_structural=flag)
+                for name, flag in FIN_STRUCTURAL_CONDS.items()}
     if fin_drop:
         # 財務特徴量から外す列だけを差し替える。他の軸はすべて本番構成（#1145）。外す列が特徴量に無いと、
         # 何も外さずに「差なし」だけが残るので止める。
@@ -1327,7 +1359,7 @@ def base_of(conds: dict[str, Cond], default_max_features: int | None = None) -> 
                  VALID_SPLIT_BASE_COND, INNER_CV_PURGE_BASE_COND, SUBSAMPLE_BASE_COND,
                  TRAIN_EXCLUDE_INDEX_BASE_COND, EARNINGS_YIELD_BASE_COND, INNER_CV_SCORE_BASE_COND,
                  FIN_DROP_BASE_COND, VALUE_ASOF_BASE_COND, MACRO_DEMEAN_BASE_COND,
-                 FIN_SUCCESSION_BASE_COND):
+                 FIN_SUCCESSION_BASE_COND, FIN_STRUCTURAL_BASE_COND):
         if cand in conds:
             return cand
     prod = maxfeat_cond_name(default_max_features) if default_max_features else None
@@ -1366,7 +1398,8 @@ MODE_SUFFIX: dict[str, str] = {"default": "", "windows": "", "macro": "_macro",
                                "fin_drop": "_fin_drop",
                                "value_asof": "_value_asof",
                                "macro_demean": "_macro_demean",
-                               "fin_succession": "_fin_succession"}
+                               "fin_succession": "_fin_succession",
+                               "fin_structural": "_fin_structural"}
 
 
 def mode_of(windows: list[int] | None = None, macro: bool = False,
@@ -1378,7 +1411,7 @@ def mode_of(windows: list[int] | None = None, macro: bool = False,
             subsample: bool = False, train_exclude_index: bool = False,
             earnings_yield: bool = False, inner_cv_score: bool = False,
             fin_drop: bool = False, value_asof: bool = False, macro_demean: bool = False,
-            fin_succession: bool = False) -> str:
+            fin_succession: bool = False, fin_structural: bool = False) -> str:
     """測定モードの名前を返す（`build_conditions` と同じ引数から1箇所で導出する）。
 
     **#615 で足した2モードは、ここを持たないまま別モードの名前で出力されていた**——
@@ -1407,6 +1440,8 @@ def mode_of(windows: list[int] | None = None, macro: bool = False,
         return "fin_fill"
     if fin_succession:
         return "fin_succession"
+    if fin_structural:
+        return "fin_structural"
     if earnings_yield:
         return "earnings_yield"
     if fin_drop:
@@ -1474,6 +1509,10 @@ _AXIS_VERDICTS: dict[str, tuple[str, str]] = {
     # 共通域は埋める前から財務が揃っていた行（split 側 ⊂ linked 側・準備会社の行を除く）。戻った新会社は raw で読む（#1465）。
     "fin_succession": ("FIN SUCCESSION AXIS [common domain = rows complete without the predecessor link; read raw for linked successors]",
                        "the other handling of first-year growth after a stock transfer (blank vs linked to the predecessor) did not beat the production one"),
+    # 共通域は埋める前から財務が揃っていた行（blank 側 ⊂ median 側）。広がった社は raw と群ごとの内訳で読む（#1466）。
+    "fin_structural": ("FIN STRUCTURAL AXIS [common domain = rows complete before filling; read raw and the group breakdown for filled firms]",
+                       "the other handling of structural blanks of banks / insurers / no-revenue pharma (drop the rows vs "
+                       "fill with the trailing 12-month median) did not beat the production one"),
     "fin_fill": ("FIN FILL AXIS [common domain = rows complete before filling; read raw for filled rows]",
                  "the other handling of no-dividend / no-R&D blanks (fill with 0 vs drop the rows) "
                  "did not beat the production one"),
@@ -2216,6 +2255,31 @@ def blank_group_breakdown(aligned: dict, labels: dict) -> dict[str, dict]:
 OOF_CSV_COLUMNS = ("cond", "model", "ym", "edinet_code", "yhat", "y", "standard", "blank_groups")
 
 
+def structural_groups(fin_by_co: dict) -> dict[str, str]:
+    """会社ごとの構造的な空欄の群（#1466）。`--fin-structural` の内訳のラベルに使う。
+
+    銀行業・保険業の社は `structural:bank`、医薬品で売上の無い行（`net_margin` が空欄）を 1 つでも持つ社は
+    `structural:pharma_no_revenue`。ほかは返さない（`structural_group_labels` が `structural:none` にする）。
+    群は会社の単位で、本番の埋める条件（`plugins.macro_snapshots._structural_targets`）と同じ業種の名前を使う。
+    """
+    out: dict[str, str] = {}
+    for ec, recs in fin_by_co.items():
+        for rec in recs:
+            if rec.industry in FIN_STRUCTURAL_BANK_INDUSTRIES:
+                out[ec] = "structural:bank"
+                break
+            if rec.industry in FIN_STRUCTURAL_NO_REVENUE_INDUSTRIES and rec.net_margin is None:
+                out[ec] = "structural:pharma_no_revenue"
+                break
+    return out
+
+
+def structural_group_labels(ids_by_ym: dict, groups: dict[str, str]) -> dict[tuple[str, str], list[str]]:
+    """パネルの各 (ym, ec) に構造的な空欄の群のラベルを 1 つ付ける（#1466・`blank_group_breakdown` の入力）。"""
+    return {(ym, ec): [groups.get(ec, "structural:none")]
+            for ym, ids in ids_by_ym.items() for ec in ids}
+
+
 def oof_rows(aligned: dict, labels: dict) -> list[tuple]:
     """群の内訳と同じ入力を、行ごとの OOF にして返す（#951）。
 
@@ -2355,7 +2419,7 @@ def fin_source_key(c: Cond, kind: str) -> tuple:
     M-1 を本番と別の財務で測る。D/E の空欄化と 0 埋めは別々の列に効くので、掛ける順で結果は変わらない。
     """
     return (c.fin_rows, c.de_null_industries, c.fin_fill and kind != "m1", c.earnings_yield and kind != "m1",
-            c.fin_succession and kind != "m1")
+            c.fin_succession and kind != "m1", c.fin_structural and kind != "m1")
 
 
 # `swap_per_for_earnings_yield` は本番と共有するので `plugins.macro_snapshots` に置く（#950）。
@@ -2387,7 +2451,7 @@ def build_fin_sources(conds: dict[str, Cond], kinds: list[str], fins: dict[str, 
             key = fin_source_key(c, kind)
             if key in srcs:
                 continue
-            rows_src, inds, fill, ep, succ = key
+            rows_src, inds, fill, ep, succ, struct = key
             src = fins[rows_src]
             if inds:
                 if (rows_src, inds) not in de_nulled:
@@ -2405,6 +2469,12 @@ def build_fin_sources(conds: dict[str, Cond], kinds: list[str], fins: dict[str, 
                 if rows_src not in filled_by_rows:
                     filled_by_rows[rows_src] = n_fill
                     print(f"[fin_fill] rows={rows_src} financial rows filled with 0: {n_fill}", flush=True)
+            if struct:
+                # 0 埋めの後に掛ける＝本番の `apply_fin_fill` と同じ順（#1466）。中央値の材料は埋めない社の行
+                src, n_struct = fill_structural_blanks(src)
+                print(f"[fin_structural] rows={rows_src} structural blanks filled with the median: {n_struct}", flush=True)
+                if sum(n_struct.values()) == 0:
+                    raise SystemExit("中止: 構造的な空欄を1つも埋められない（業種か財務の列を読めていない）")
             if ep:
                 src, n_swap, n_new = swap_per_for_earnings_yield(src, ey_sources)
                 print(f"[earnings_yield] rows={rows_src} per replaced by E/P: {n_swap} (newly present: {n_new})",
@@ -3088,6 +3158,11 @@ def main() -> None:
                          f"linked と、空欄のまま捨てる split を共通域で比べる・#1465。分母は本番の {FIN_SUCCESSION_BASE_COND}）。"
                          f"モデル既定は {','.join(FIN_SUCCESSION_MODELS)}。"
                          "VIEW は変えず、読み込んだ財務の行だけを差し替える。他モードと併用不可")
+    ap.add_argument("--fin-structural", dest="fin_structural", action="store_true",
+                    help="構造的な空欄モード（銀行・保険・売上の無い医薬品の空欄を遡る 12 か月のほかの社の中央値で埋める "
+                         f"median と、空欄の行を捨てる blank を共通域で比べる・#1466。分母は本番の {FIN_STRUCTURAL_BASE_COND}）。"
+                         f"モデル既定は {','.join(FIN_STRUCTURAL_MODELS)}。"
+                         "VIEW は変えず、読み込んだ財務の行だけを差し替える。他モードと併用不可")
     ap.add_argument("--earnings-yield", dest="earnings_yield", action="store_true",
                     help="PER → 益利回りのモード（特徴量の per を financial_metrics.earnings_yield＝per と同じ F の E/P に"
                          f"差し替える ep と、本番の per を共通域で比べる・#1082）。モデル既定は {','.join(EARNINGS_YIELD_MODELS)}。"
@@ -3174,6 +3249,8 @@ def main() -> None:
         default_models = FIN_FILL_MODELS
     elif args.fin_succession:
         default_models = FIN_SUCCESSION_MODELS
+    elif args.fin_structural:
+        default_models = FIN_STRUCTURAL_MODELS
     elif args.earnings_yield:
         default_models = EARNINGS_YIELD_MODELS
     elif args.fin_drop:
@@ -3232,7 +3309,8 @@ def main() -> None:
                                  inner_cv_score=args.inner_cv_score,
                                  fin_drop=args.fin_drop, value_asof=args.value_asof,
                                  macro_demean=args.macro_demean,
-                                 fin_succession=args.fin_succession)
+                                 fin_succession=args.fin_succession,
+                                 fin_structural=args.fin_structural)
     except ValueError as e:
         raise SystemExit(str(e))
     require_earnings_yield_for_value_asof(conds, models)
@@ -3291,7 +3369,8 @@ def main() -> None:
                    subsample=args.subsample, train_exclude_index=args.train_exclude_index,
                    earnings_yield=args.earnings_yield, inner_cv_score=args.inner_cv_score,
                    fin_drop=args.fin_drop, value_asof=args.value_asof,
-                   macro_demean=args.macro_demean, fin_succession=args.fin_succession)
+                   macro_demean=args.macro_demean, fin_succession=args.fin_succession,
+                   fin_structural=args.fin_structural)
     default_out = f"momentum_gate{MODE_SUFFIX[mode]}.json"
     if mode == "risk_axis" and models != RISK_MODELS:
         # M-1 と M-6 は分母が違い別々に回す（#808）。同じファイルへ書くと後の run が前の結果を消す。
@@ -4077,6 +4156,25 @@ def main() -> None:
         fin_oof_path = out_path.with_name(out_path.stem + "_oof.csv")
         fin_oof_rows = write_oof_csv(fin_oof_path, fin_oof)
         print(f"wrote {fin_oof_path} ({fin_oof_rows} rows)", flush=True)
+    if mode == "fin_structural":
+        # 埋めた社の予測の質は共通域の外にあるので、各条件の OOF（自分の母集団）を群に分けて読む（#1466・検定しない）。
+        print("\n=== structural-blank breakdown (each condition's own OOF; groups are NOT tested) ===", flush=True)
+        print("[note] rank-IC is within the group. bias = mean(pred rank pct - realized rank pct) "
+              "of the group in the whole cross-section (+ = placed higher than realized).", flush=True)
+        groups = structural_groups(fins[next(iter(conds.values())).fin_rows])
+        for cond in conds:
+            for model in models:
+                kind = MODEL_SPECS[model][2]
+                _s, _m, ids, _feats = panels[(cond, kind)]
+                part = full_parts[f"{cond}|{model}"]
+                bd = blank_group_breakdown(_align(part[0], ids), structural_group_labels(ids, groups))
+                fin_blank_breakdown[f"{cond}|{model}"] = bd
+                print(f"  [{cond}] {MODEL_LABELS[model]}", flush=True)
+                print(f"    {'group':<30} {'samples':>8} {'rank-IC':>9} {'periods':>8} {'bias':>9} {'bias t':>8}",
+                      flush=True)
+                for g, row in bd.items():
+                    print(f"    {g:<30} {row['samples']:>8} {_num(row['rank_ic']):>9} {row['ic_periods']:>8} "
+                          f"{_num(row['placement_bias']):>9} {_num(row['placement_bias_t'], 2):>8}", flush=True)
 
     if mode == "risk_axis":
         # **素のリターンだけでは、リスクを下げた効果が罰として出る**（#709）。判定の主指標は
@@ -4124,7 +4222,8 @@ def main() -> None:
                               "earnings_yield": c.earnings_yield,
                               "fin_drop": list(c.fin_drop),
                               "value_asof": c.value_asof,
-                              "fin_succession": c.fin_succession}
+                              "fin_succession": c.fin_succession,
+                              "fin_structural": c.fin_structural}
                        for name, c in conds.items()},
         "mode": mode,
         "base_cond": base,

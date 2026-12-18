@@ -1399,6 +1399,100 @@ def link_successions(fin_by_co: dict, sources: dict, successions=None,
     return out, counts
 
 
+# ── 業種や事業の形で構造的に空欄の列を、ほかの社の中央値で埋める（#1466）──────────────────
+# 銀行・保険は売上・D/E・ネットキャッシュが業種として存在せず（VIEW の `de_ratio` は 2 業種を除外・売上系は空欄）、
+# 売上の無い創薬ベンチャーは売上系の列が空欄になる。財務特徴量が 1 つでも空欄の行を捨てる規則で、この約 110 社は
+# M-2 / M-6 と売りの S2 から丸ごと外れる。その空欄だけを「その行の期末から遡る 12 か月の、ほかの社の値の中央値」
+# （平均的な社とみなす中立の値・その期末より後の値は使わない）で埋める。0 で埋めないのは、利益率 0%・D/E 0 が
+# 銀行として不自然な値だから（2026-12-19 ユーザー判断）。売上の無い社は医薬品だけを埋める——ほかの業種で売上が
+# 空欄の社は取り込み漏れ（#1468）かもしれず、埋めると誤りが隠れる。`net_margin` は売上が空欄か 0 のときだけ空欄に
+# なる（VIEW の式）ので、医薬品で `net_margin` が空欄の行を「売上の無い社」とみなす。
+# **本番の既定は False**（`momentum_gate --fin-structural` で共通域を測ってから決める）。`FIN_FILL` と同じく M-2 / M-6 で
+# 1 つの値を共有し、M-1 には掛けない。VIEW は変えない（`PREPROCESS_VERSION` は上げない）。
+FIN_STRUCTURAL = False
+# {業種: 埋める列}。値のある列には触れない。
+FIN_STRUCTURAL_BANK_INDUSTRIES = ("銀行業", "保険業")
+# 売上を分母（か比較の基準）にする列。`rd_intensity`（R&D ÷ 売上）も売上が無いと定義できない——#950 の 0 埋めは売上 > 0 の
+# 社だけを埋めるので、ここに入れないと銀行と創薬ベンチャーはこの列だけで外れたままになる（2026-12-19 の実データで確認）。
+# 創薬ベンチャーの本当の R&D 集約度は非常に大きいので、中央値は「平均的」に見せる——計測の群ごとの内訳で読む。
+FIN_STRUCTURAL_REVENUE_COLUMNS = ("net_margin", "cf_ratio", "rev_growth", "z_cf_ratio", "rd_intensity")
+FIN_STRUCTURAL_BANK_COLUMNS = FIN_STRUCTURAL_REVENUE_COLUMNS + ("de_ratio", "nc_ratio")
+FIN_STRUCTURAL_NO_REVENUE_INDUSTRIES = ("医薬品",)
+FIN_STRUCTURAL_COLUMNS = FIN_STRUCTURAL_BANK_COLUMNS
+# 中央値を取る窓（日）。期末が (期末 − 365 日, 期末] の行。
+_STRUCTURAL_WINDOW_DAYS = 365
+
+
+def _structural_targets(rec) -> tuple[str, ...]:
+    """この行で埋める候補の列（業種と空欄の形で決める・#1466）。"""
+    if rec.industry in FIN_STRUCTURAL_BANK_INDUSTRIES:
+        return FIN_STRUCTURAL_BANK_COLUMNS
+    if rec.industry in FIN_STRUCTURAL_NO_REVENUE_INDUSTRIES and rec.net_margin is None:
+        return FIN_STRUCTURAL_REVENUE_COLUMNS
+    return ()
+
+
+def fill_structural_blanks(fin_by_co: dict) -> tuple[dict, dict[str, int]]:
+    """構造的に空欄の列を、遡る 12 か月のほかの社の中央値で埋めた財務の写しと、列ごとに埋めた行数を返す（#1466）。
+
+    - 対象: 銀行業・保険業の行の `FIN_STRUCTURAL_BANK_COLUMNS`、医薬品で売上の無い行（`net_margin` が空欄）の
+      `FIN_STRUCTURAL_REVENUE_COLUMNS`。**空欄の列だけ**を埋める
+    - 値: その行の期末 pe について、期末が (pe − 365 日, pe] にある**埋める対象でない**行の、その列の値の中央値。
+      窓に値が 1 つも無ければ埋めない（その行は従来どおり外れる）
+    - 元の dict と行は書き換えない（`load_data` のキャッシュや、埋めない条件が同じ財務を読む）
+    """
+    from bisect import bisect_right
+    from statistics import median
+
+    # 中央値の材料: 埋める対象でない行の値を、列ごとに期末の昇順で並べる
+    pool: dict[str, list[tuple[str, float]]] = {c: [] for c in FIN_STRUCTURAL_COLUMNS}
+    for recs in fin_by_co.values():
+        for rec in recs:
+            if _structural_targets(rec) or rec.period_end is None:
+                continue
+            pe = to_date_str(rec.period_end)
+            for c in FIN_STRUCTURAL_COLUMNS:
+                v = getattr(rec, c)
+                if v is not None:
+                    pool[c].append((pe, float(v)))
+    keys = {}
+    for c in FIN_STRUCTURAL_COLUMNS:
+        pool[c].sort()
+        keys[c] = [pe for pe, _ in pool[c]]
+
+    memo: dict[tuple[str, str], float | None] = {}
+
+    def _median_at(c: str, pe: str) -> float | None:
+        if (c, pe) not in memo:
+            lo_d = (datetime.strptime(pe, "%Y-%m-%d").date()
+                    - timedelta(days=_STRUCTURAL_WINDOW_DAYS)).isoformat()
+            lo, hi = bisect_right(keys[c], lo_d), bisect_right(keys[c], pe)
+            memo[(c, pe)] = median(v for _, v in pool[c][lo:hi]) if hi > lo else None
+        return memo[(c, pe)]
+
+    out: dict = {}
+    n = {c: 0 for c in FIN_STRUCTURAL_COLUMNS}
+    for ec, recs in fin_by_co.items():
+        new_recs = []
+        for rec in recs:
+            targets = _structural_targets(rec)
+            if targets and rec.period_end is not None:
+                pe = to_date_str(rec.period_end)
+                upd = {}
+                for c in targets:
+                    if getattr(rec, c) is None:
+                        v = _median_at(c, pe)
+                        if v is not None:
+                            upd[c] = v
+                if upd:
+                    rec = rec._replace(**upd)
+                    for c in upd:
+                        n[c] += 1
+            new_recs.append(rec)
+        out[ec] = new_recs
+    return out, n
+
+
 def apply_fin_fill(db, fin_by_co: dict) -> tuple[dict, dict[str, int]]:
     """M-2 / M-6 の execute が `build_snapshots` へ渡す前の財務に掛ける入口（#983・#950）。
 
@@ -1415,8 +1509,12 @@ def apply_fin_fill(db, fin_by_co: dict) -> tuple[dict, dict[str, int]]:
     `FIN_SUCCESSION` が True なら、最初に株式移転の新会社の最初の通期の前年比を前身から埋め、準備会社の通期を外す
     （#1465・`link_successions`）。前年比の列は 0 埋め・E/P と別の列なので順で結果は変わらない。戻り値の数は従来どおり
     0 で埋めた行数だけ（埋めた前年比の数は進捗に出す）。
+
+    `FIN_STRUCTURAL` が True なら、0 埋めの後に銀行・保険・売上の無い医薬品の構造的な空欄を、遡る 12 か月のほかの社の
+    中央値で埋める（#1466・`fill_structural_blanks`）。埋める列は 0 埋め・E/P・前年比の前身と重ならない（`rev_growth` は
+    前身の値が先に入っていれば空欄でないので触れない）。埋めた数は進捗に出す。
     """
-    if not FIN_FILL and not FIN_EARNINGS_YIELD and not FIN_SUCCESSION:
+    if not FIN_FILL and not FIN_EARNINGS_YIELD and not FIN_SUCCESSION and not FIN_STRUCTURAL:
         return fin_by_co, {c: 0 for c in FIN_FILL_COLUMNS}
 
     def _compute():
@@ -1427,6 +1525,9 @@ def apply_fin_fill(db, fin_by_co: dict) -> tuple[dict, dict[str, int]]:
         if FIN_FILL:
             progress.emit("財務の空欄（無配・R&D なし）を 0 で埋める")
             filled, n = fill_fin_blanks(filled, load_fill_sources(db))
+        if FIN_STRUCTURAL:
+            filled, n_struct = fill_structural_blanks(filled)
+            progress.emit(f"銀行・保険・売上の無い医薬品の空欄をほかの社の中央値で埋める（{n_struct}）")
         if FIN_EARNINGS_YIELD:
             progress.emit("PER を益利回り E/P へ差し替える")
             ey = load_earnings_yields(db)
