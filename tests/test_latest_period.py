@@ -64,24 +64,29 @@ class TestLatestYearSubq:
         assert _latest_rows(db, FinancialMetric) == [("E00471", date(2025, 8, 31))]
 
 
+def _sector_values(i):
+    """test_short_period.py と同じ形の 1 社ぶんの値（回帰に入る列をすべて埋める）。"""
+    bps = 800.0 + 50.0 * i + (i % 4) * 10.0
+    return dict(
+        industry="情報・通信業",
+        pl_revenue=1.0e9 + 1.0e8 * i, pl_gross_profit=4.0e8 + 5.0e7 * i + (i % 3) * 1.0e7,
+        pl_operating_profit=1.0e8 + 2.0e7 * i + (i % 3) * 5.0e6,
+        pl_net_income=5.0e7 + 1.0e7 * i - (i % 2) * 3.0e6,
+        bs_total_assets=2.0e9 + 1.0e8 * i + (i % 4) * 5.0e7,
+        bs_total_liabilities=1.0e9 + 5.0e7 * i + (i % 3) * 2.0e7,
+        bs_total_equity=bps * (1.0e6 + 5.0e4 * i), bs_bps=bps,
+        pl_eps=80.0 + 5.0 * i + (i % 3) * 3.0, dps=20.0 + 2.0 * i,
+        cf_operating_cf=1.2e8 + 1.5e7 * i + (i % 5) * 2.0e6,
+        cf_free_cf=8.0e7 + 1.0e7 * i + (i % 4) * 1.5e6,
+        stock_price=1500.0 + 100.0 * i + (i % 3) * 50.0,
+        market_cap=1000.0 + 200.0 * i + (i % 3) * 50.0,
+    )
+
+
 def _seed_sector(db, make_fin, n=12):
-    """test_short_period.py と同じ形の 1 業種 n 社（2023-03-31 期）。"""
+    """1 業種 n 社（2023-03-31 期）。"""
     for i in range(1, n + 1):
-        bps = 800.0 + 50.0 * i + (i % 4) * 10.0
-        db.add(make_fin(
-            edinet_code=f"E{i:05d}", industry="情報・通信業",
-            pl_revenue=1.0e9 + 1.0e8 * i, pl_gross_profit=4.0e8 + 5.0e7 * i + (i % 3) * 1.0e7,
-            pl_operating_profit=1.0e8 + 2.0e7 * i + (i % 3) * 5.0e6,
-            pl_net_income=5.0e7 + 1.0e7 * i - (i % 2) * 3.0e6,
-            bs_total_assets=2.0e9 + 1.0e8 * i + (i % 4) * 5.0e7,
-            bs_total_liabilities=1.0e9 + 5.0e7 * i + (i % 3) * 2.0e7,
-            bs_total_equity=bps * (1.0e6 + 5.0e4 * i), bs_bps=bps,
-            pl_eps=80.0 + 5.0 * i + (i % 3) * 3.0, dps=20.0 + 2.0 * i,
-            cf_operating_cf=1.2e8 + 1.5e7 * i + (i % 5) * 2.0e6,
-            cf_free_cf=8.0e7 + 1.0e7 * i + (i % 4) * 1.5e6,
-            stock_price=1500.0 + 100.0 * i + (i % 3) * 50.0,
-            market_cap=1000.0 + 200.0 * i + (i % 3) * 50.0,
-        ))
+        db.add(make_fin(edinet_code=f"E{i:05d}", **_sector_values(i)))
     db.commit()
 
 
@@ -92,8 +97,9 @@ class TestSectorOlsReadsOnlyTheNewerPeriod:
         _seed_sector(db, make_fin, n=13)
         # E00001 は 2023 年度に 2022-10-31 期（12 か月）と 2023-03-31 期（5 か月）を持つ＝決算期変更。
         # 年度だけで結合すると 2022-10-31 の行も「最新」として学習に入り、乖離率が出続けていた
-        db.add_all([make_fin(edinet_code="E00001", year=2022, period_end="2021-10-31"),
-                    make_fin(edinet_code="E00001", year=2023, period_end="2022-10-31")])
+        # 古い期の行も回帰に入る値をすべて持つ（値が欠けていると、直す前でも回帰に入らずテストが空振りする）
+        db.add_all([make_fin(edinet_code="E00001", year=2022, period_end="2021-10-31", **_sector_values(1)),
+                    make_fin(edinet_code="E00001", year=2023, period_end="2022-10-31", **_sector_values(1))])
         db.commit()
 
         res = asyncio.run(execute_plugin(plugin, {}, db))
