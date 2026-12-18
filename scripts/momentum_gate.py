@@ -621,7 +621,7 @@ from plugins.macro_snapshots import VALUE_ASOF as _M2M6_VALUE_ASOF  # noqa: E402
 from plugins.macro_snapshots import FIN_SUCCESSION as _M2M6_FIN_SUCCESSION  # noqa: E402
 from plugins.macro_snapshots import SUCCESSION_COLUMNS, link_successions, load_succession_sources  # noqa: E402
 from plugins.macro_snapshots import FIN_STRUCTURAL as _M2M6_FIN_STRUCTURAL  # noqa: E402
-from plugins.macro_snapshots import (FIN_STRUCTURAL_BANK_INDUSTRIES, FIN_STRUCTURAL_COLUMNS,  # noqa: E402
+from plugins.macro_snapshots import (FIN_STRUCTURAL_BANK_INDUSTRIES,  # noqa: E402
                                      FIN_STRUCTURAL_NO_REVENUE_INDUSTRIES, fill_structural_blanks)
 from plugins.macro_snapshots import load_earnings_yields, swap_per_for_earnings_yield, to_date_str  # noqa: E402,F401
 from plugins.macro_enet import _INNER_CV as _M6_INNER_CV  # noqa: E402
