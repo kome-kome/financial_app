@@ -945,10 +945,12 @@ def load_security_info(db, codes: Sequence[str], known_at: datetime) -> dict:
             industries[c] = snap[c].industry33
     # 最新年度は保有の社だけで取る（`latest_year_subq` と同じ形を保有の証券コードで絞ったもの）
     FM = FinancialMetric
-    subq = (db.query(FM.edinet_code, func.max(FM.year).label("max_year"))
+    subq = (db.query(FM.edinet_code, func.max(FM.year).label("max_year"),
+                                     func.max(FM.period_end).label("max_period_end"))
             .filter(FM.sec_code.in_(codes)).group_by(FM.edinet_code).subquery())
     rows = (db.query(FM.sec_code, FM.div_yield, FM.period_end)
-            .join(subq, (FM.edinet_code == subq.c.edinet_code) & (FM.year == subq.c.max_year))
+            .join(subq, (FM.edinet_code == subq.c.edinet_code) & (FM.year == subq.c.max_year)
+                                                                 & (FM.period_end == subq.c.max_period_end))
             .filter(FM.div_yield.isnot(None)).all())
     yields: dict = {}
     for code, y, _ in sorted(rows, key=lambda r: (r.period_end or date.min)):

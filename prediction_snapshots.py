@@ -129,7 +129,8 @@ def _read_gap(db) -> list:
     subq = latest_year_subq(db, FinancialMetric)
     q = (db.query(FinancialMetric.edinet_code, FinancialMetric.gap_ratio, FinancialMetric.period_end)
          .join(subq, (FinancialMetric.edinet_code == subq.c.edinet_code)
-               & (FinancialMetric.year == subq.c.max_year))
+               & (FinancialMetric.year == subq.c.max_year)
+                 & (FinancialMetric.period_end == subq.c.max_period_end))
          .filter(FinancialMetric.gap_ratio.isnot(None)))
     best: dict = {}
     for ec, gap, period_end in q:

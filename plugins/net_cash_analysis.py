@@ -235,12 +235,14 @@ class NetCashAnalysisPlugin(AnalysisPlugin):
             query = db.query(*cols).filter(FinancialMetric.year == year)
         else:
             subq = (db.query(FinancialMetric.edinet_code,
-                             func.max(FinancialMetric.year).label("max_year"))
+                             func.max(FinancialMetric.year).label("max_year"),
+                             func.max(FinancialMetric.period_end).label("max_period_end"))
                       .group_by(FinancialMetric.edinet_code).subquery())
             query = (db.query(*cols)
                        .join(subq,
                              (FinancialMetric.edinet_code == subq.c.edinet_code) &
-                             (FinancialMetric.year == subq.c.max_year)))
+                             (FinancialMetric.year == subq.c.max_year) &
+                             (FinancialMetric.period_end == subq.c.max_period_end)))   # #1479
 
         query = query.filter(FinancialMetric.market_cap.isnot(None))
         query = query.filter(FinancialMetric.market_cap > 0)

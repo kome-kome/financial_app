@@ -427,7 +427,8 @@ def score_candidates(db: Any, weights: dict, *, min_coverage: float, year=None, 
     # 読むことが構造的に起きない。
     query = (db.query(*[getattr(FinancialMetric, c) for c in SELECT_COLS])
                .join(subq, (FinancialMetric.edinet_code == subq.c.edinet_code) &
-                           (FinancialMetric.year == subq.c.max_year))
+                           (FinancialMetric.year == subq.c.max_year)
+                           & (FinancialMetric.period_end == subq.c.max_period_end))
                # 買えない銘柄は対象外＝上場廃止（#315）と、価格が止まって12週の廃止
                # 待ち行列に居る社（#605）。条件は tradable_filters が唯一の源で、
                # gap_analysis / net_cash_analysis / sell_ranking と共有する。

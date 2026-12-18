@@ -412,7 +412,8 @@ class SellRankingPlugin(AnalysisPlugin):
         rows = {r.sec_code: r for r in (
             db.query(*_cols)
               .join(subq, (FinancialMetric.edinet_code == subq.c.edinet_code) &
-                          (FinancialMetric.year == subq.c.max_year))
+                          (FinancialMetric.year == subq.c.max_year)
+                          & (FinancialMetric.period_end == subq.c.max_period_end))
               .filter(FinancialMetric.sec_code.in_(codes))
               .all()
         )}
@@ -502,7 +503,8 @@ class SellRankingPlugin(AnalysisPlugin):
         universe = [ec for (ec,) in (
             db.query(FinancialMetric.edinet_code)
               .join(subq, (FinancialMetric.edinet_code == subq.c.edinet_code) &
-                          (FinancialMetric.year == subq.c.max_year))
+                          (FinancialMetric.year == subq.c.max_year)
+                          & (FinancialMetric.period_end == subq.c.max_period_end))
               .filter(*tradable_filters(db))
               .all())]
         from index_event_notes import annotate

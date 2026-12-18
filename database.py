@@ -3908,15 +3908,22 @@ def latest_year_subq(db, model, period_type: str | None = None):
     period_type を持たないモデル（FinancialMetric＝VIEW 側で既に annual 限定）へ
     渡すと AttributeError で落ちる＝黙って無視しない（fail fast）。
 
+    **結合は `max_year` と `max_period_end` の両方で行う**（#1479）。決算期を変えた社は同じ年度に
+    期末違いの通期が 2 行あり（2026-12-18 実測で最新の年度に 11 社）、年度だけで結合すると古い期の行も
+    「最新」として読まれ、同じ社が 2 行並ぶ。年度の順と期末日の順は逆転しない（同日実測 0 組）ので、
+    期末日の最大は必ず最新の年度の中にある。
+
     例:
         subq = latest_year_subq(db, FinancialRecord, period_type="annual")
         rows = db.query(FinancialRecord).join(
             subq,
             (FinancialRecord.edinet_code == subq.c.edinet_code) &
-            (FinancialRecord.year == subq.c.max_year)
+            (FinancialRecord.year == subq.c.max_year) &
+            (FinancialRecord.period_end == subq.c.max_period_end)
         ).all()
     """
-    q = db.query(model.edinet_code, func.max(model.year).label("max_year"))
+    q = db.query(model.edinet_code, func.max(model.year).label("max_year"),
+                 func.max(model.period_end).label("max_period_end"))
     if period_type is not None:
         q = q.filter(model.period_type == period_type)
     return q.group_by(model.edinet_code).subquery()
