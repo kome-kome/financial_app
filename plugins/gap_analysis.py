@@ -174,7 +174,8 @@ class GapAnalysisPlugin(AnalysisPlugin):
         else:
             subq = latest_year_subq(db, FinancialMetric)
             query = query.join(subq, (FinancialMetric.edinet_code == subq.c.edinet_code)
-                                     & (FinancialMetric.year == subq.c.max_year))
+                                     & (FinancialMetric.year == subq.c.max_year)
+                                     & (FinancialMetric.period_end == subq.c.max_period_end))
         records = _one_row_per_company(query.all())
 
         # 回帰の鮮度・モデルメタ（staleness / ols-ridge 混在の可視化）。

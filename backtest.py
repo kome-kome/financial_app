@@ -257,7 +257,8 @@ def run(
     # 派生値のため、FinancialRecord ではなく読み取りモデル FinancialMetric を引く。
     subq = (
         db.query(FinancialMetric.edinet_code,
-                 func.max(FinancialMetric.year).label("max_year"))
+                 func.max(FinancialMetric.year).label("max_year"),
+                 func.max(FinancialMetric.period_end).label("max_period_end"))
         .filter(FinancialMetric.period_end <= fin_cutoff)
         .group_by(FinancialMetric.edinet_code)
         .subquery()
@@ -266,7 +267,8 @@ def run(
     query = (
         db.query(*cols)
         .join(subq, (FinancialMetric.edinet_code == subq.c.edinet_code) &
-                    (FinancialMetric.year == subq.c.max_year))
+                    (FinancialMetric.year == subq.c.max_year) &
+                    (FinancialMetric.period_end == subq.c.max_period_end))   # 決算期変更の古い期を読まない（#1479）
         .filter(FinancialMetric.period_end <= fin_cutoff)
     )
     if industry:

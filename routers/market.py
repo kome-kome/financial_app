@@ -510,7 +510,8 @@ async def list_companies(
         # annual で絞る（#680・latest_year_subq と同じ理由）。絞らないと H1 だけの新しい
         # 年度が選ばれ、annual 限定の financial_metrics と JOIN できず latest が消える。
         subq = (
-            db.query(FinancialRecord.edinet_code, func.max(FinancialRecord.year).label("max_year"))
+            db.query(FinancialRecord.edinet_code, func.max(FinancialRecord.year).label("max_year"),
+                                                  func.max(FinancialRecord.period_end).label("max_period_end"))
             .filter(FinancialRecord.edinet_code.in_(codes))
             .filter(FinancialRecord.period_type == "annual")
             .group_by(FinancialRecord.edinet_code)
@@ -519,7 +520,8 @@ async def list_companies(
         latest_recs = (
             db.query(FinancialMetric)
             .join(subq, (FinancialMetric.edinet_code == subq.c.edinet_code) &
-                        (FinancialMetric.year == subq.c.max_year))
+                        (FinancialMetric.year == subq.c.max_year)
+                        & (FinancialMetric.period_end == subq.c.max_period_end))
             .all()
         )
         latest_map = {r.edinet_code: serializers.record_to_dict(r) for r in latest_recs}
@@ -567,7 +569,8 @@ async def list_peers(
     # annual で絞る（#680）。同じ年度に通期行が2本ある社（決算期変更）は period_end の新しい方を採る。
     subq = latest_year_subq(db, FinancialRecord, period_type="annual")
     on_latest = ((FinancialMetric.edinet_code == subq.c.edinet_code) &
-                 (FinancialMetric.year == subq.c.max_year))
+                 (FinancialMetric.year == subq.c.max_year)
+                 & (FinancialMetric.period_end == subq.c.max_period_end))
     rows = (db.query(Company.edinet_code, Company.sec_code, Company.name,
                      FinancialMetric.market_cap, FinancialMetric.period_end)
               .join(FinancialMetric, FinancialMetric.edinet_code == Company.edinet_code)
@@ -674,7 +677,8 @@ async def screening(request: Request, req: ScreenRequest, db: Session = Depends(
     subq = latest_year_subq(db, FinancialRecord, period_type="annual")
     query = (db.query(FinancialMetric)
                .join(subq, (FinancialMetric.edinet_code == subq.c.edinet_code) &
-                           (FinancialMetric.year == subq.c.max_year)))
+                           (FinancialMetric.year == subq.c.max_year)
+                           & (FinancialMetric.period_end == subq.c.max_period_end)))
 
     if not req.include_delisted:
         # 廃止社は廃止前の古い年度の財務のまま並ぶ（#801）。`tradable_filters` は使わない:

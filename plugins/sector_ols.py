@@ -509,7 +509,8 @@ class SectorOLSPlugin(AnalysisPlugin):
             _base_query()
             .filter(FinancialRecord.period_type == "annual")
             .join(subq, (FinancialRecord.edinet_code == subq.c.edinet_code) &
-                        (FinancialRecord.year == subq.c.max_year))
+                        (FinancialRecord.year == subq.c.max_year)
+                        & (FinancialRecord.period_end == subq.c.max_period_end))
         )
         if year:
             query = (_base_query()
