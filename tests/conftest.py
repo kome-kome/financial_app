@@ -124,6 +124,17 @@ def fin_succession_off(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def fin_structural_off(monkeypatch):
+    """M-2 / M-6 の構造的な空欄を中央値で埋める処理（#1466・`FIN_STRUCTURAL`）はテストでは既定 OFF。
+
+    本番の既定が True になっても他のテストの結果を動かさないために置く（`fin_succession_off` と同じ）。経路そのものは
+    tests/test_fin_structural.py が**明示的に ON にして**検証する。
+    """
+    import plugins.macro_snapshots as ms
+    monkeypatch.setattr(ms, "FIN_STRUCTURAL", False)
+
+
+@pytest.fixture(autouse=True)
 def batch_activity_sandbox(tmp_path, monkeypatch):
     """実行中マーカー（`batch_activity`）の置き場所を tmp へ向ける。
 
