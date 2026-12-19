@@ -1866,6 +1866,24 @@ _SUSMED_S100Z4GF = [
      "CurrentYearDuration_NonConsolidatedMember_jpcrp030000-asr_E37207-000DTxProductBusinessReportableSegmentMember",
      "340234000"),
 ]
+# 5726 大阪チタニウムテクノロジーズ（S100W7ZO・2026-12-19 取得）: 連結を作らない。経営指標等の営業収益の
+# タグに営業利益（10,088百万円）を載せている。売上高は 51,914百万円（#1495）
+_OSAKA_TITANIUM_S100W7ZO = [
+    _DEI_FALSE,
+    ("jpcrp_cor:NetSalesSummaryOfBusinessResults", "CurrentYearDuration_NonConsolidatedMember", "51914000000"),
+    ("jpcrp_cor:OperatingRevenue1SummaryOfBusinessResults", "CurrentYearDuration_NonConsolidatedMember", "10088000000"),
+    ("jppfs_cor:NetSales", "CurrentYearDuration_NonConsolidatedMember", "51914000000"),
+    ("jppfs_cor:NetSales",
+     "CurrentYearDuration_NonConsolidatedMember_jpcrp030000-asr_E01327-000TitaniumReportableSegmentsMember",
+     "47947000000"),
+]
+# 2742 ハローズ（S100VUO3・同）: 連結を作らない小売。営業収益 ＝ 売上高 ＋ 営業収入（#1495）
+_HALLOWS_S100VUO3 = [
+    _DEI_FALSE,
+    ("jpcrp_cor:OperatingRevenue1SummaryOfBusinessResults", "CurrentYearDuration_NonConsolidatedMember", "210752000000"),
+    ("jppfs_cor:NetSales", "CurrentYearDuration_NonConsolidatedMember", "204846000000"),
+    ("jppfs_cor:OperatingRevenue2", "CurrentYearDuration_NonConsolidatedMember", "5906000000"),
+]
 # 8421 信金中央金庫（S100YH59・同）: 経常収益は売上ではない（日本郵政と同じ）
 _SHINKIN_S100YH59 = [
     _DEI_TRUE,
@@ -1950,6 +1968,24 @@ class TestIndustrySpecificRevenue:
             "gross-sales", "business-revenue"])
     def test_total_revenue_is_taken(self, rows, revenue, order):
         assert _parse(rows, order)["pl"]["revenue"] == revenue
+
+    @_ORDERS
+    @pytest.mark.parametrize("rows, revenue", [
+        (_OSAKA_TITANIUM_S100W7ZO, 51914000000.0),   # 営業収益のタグに載った営業利益ではない
+        (_HALLOWS_S100VUO3, 210752000000.0),         # 売上高 ＋ 営業収入（売上高だけではない）
+    ], ids=["mistagged-operating-revenue", "operating-revenue-includes-sales"])
+    def test_tied_totals_take_the_larger(self, rows, revenue, order):
+        """同じ順位の売上の総額どうしは大きい方を採る。行の並びで変わらない（#1495）。"""
+        assert _parse(rows, order)["pl"]["revenue"] == revenue
+        assert parse_raw_rows(_raw(rows))["pl"]["revenue"] == revenue
+
+    def test_segments_do_not_take_the_larger(self):
+        """セグメントの値どうしには当てはめない（大きいセグメントは総額ではない）。"""
+        rows = [_DEI_TRUE,
+                ("jppfs_cor:NetSales", "CurrentYearDuration_jpcrp030000-asr_E00001-000AReportableSegmentsMember", "100"),
+                ("jppfs_cor:NetSales", "CurrentYearDuration_jpcrp030000-asr_E00001-000BReportableSegmentsMember", "300")]
+        firsts = {_parse(rows, o)["pl"]["revenue"] for o in ("as_filed", "reversed")}
+        assert firsts == {100.0, 300.0}     # 従来どおり先に来た行（並びで変わる）
 
     @_ORDERS
     def test_bank_style_holding_company_stays_blank(self, order):

@@ -427,6 +427,19 @@ def _tag_rank(elem: str) -> int:
     return 0 if elem in _TAGS_LOSING_TIES else 1
 
 
+def _larger_revenue_ties(field: str, rank: tuple, val: float, held_rank, held: dict) -> bool:
+    """売上の総額どうしが同じ順位で並んだら、大きい方を採るか（#1495）。_apply_row が使う。
+
+    経営指標等の営業収益（`OperatingRevenue1SummaryOfBusinessResults`）と損益計算書の売上高（`NetSales`）は
+    文脈もタグの順位も同じで、従来は CSV で先に来た行が勝っていた。営業収益は売上高に営業収入を足した額
+    （小売のハローズ S100VUO3: 2,107億 ＝ 売上高 2,048億 ＋ 営業収入 59億）なので、売上高より小さいことは無い。
+    小さいのは提出者のタグの付け誤りで、大阪チタニウム S100W7ZO は営業利益 100.88億を営業収益のタグで
+    載せていた（売上高 519.14億）。大きい方を採れば、どちらの場合も行の並びに依存しない。
+    セグメント別の値（文脈の優先度 0）には当てはめない——セグメントどうしで大きい方を採っても総額にならない。
+    """
+    return field == "revenue" and rank == held_rank and rank[0] >= 1 and val > held[field]
+
+
 def _outside_current_period(ctx: str) -> bool:
     """当期の値として採らないコンテキストか。_apply_row / _collect_inventory_row 共通（式を書き写さない）。
 
@@ -540,7 +553,7 @@ def _apply_row(
     # （JPX 上場会社一覧と EDINET コードリスト・#784）。
     key = f"{cat}_{field}"
     rank = (priority, _tag_rank(elem))
-    if rank > _priority.get(key, (-1, -1)):
+    if rank > _priority.get(key, (-1, -1)) or _larger_revenue_ties(field, rank, val, _priority.get(key), result[cat]):
         result[cat][field] = val
         _priority[key] = rank
 
