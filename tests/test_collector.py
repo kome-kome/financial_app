@@ -1884,6 +1884,25 @@ _HALLOWS_S100VUO3 = [
     ("jppfs_cor:NetSales", "CurrentYearDuration_NonConsolidatedMember", "204846000000"),
     ("jppfs_cor:OperatingRevenue2", "CurrentYearDuration_NonConsolidatedMember", "5906000000"),
 ]
+# 8304 あおぞら銀行（S100YCRO・2026-12-19 取得）: 事業収益を報告セグメントの文脈にしか載せない。
+# 連結の総額は無く、銀行の売上は設計上 NULL（#1499）
+_AOZORA_S100YCRO = [
+    _DEI_TRUE,
+    ("jppfs_cor:BusinessRevenue",
+     "CurrentYearDuration_jpcrp030000-asr_E03531-000StrategicInvestmentsUnitReportableSegmentMember", "61754000000"),
+    ("jppfs_cor:BusinessRevenue",
+     "CurrentYearDuration_jpcrp030000-asr_E03531-000MarketAndInternationalBusinessUnitReportableSegmentMember",
+     "18108000000"),
+    ("jppfs_cor:BusinessRevenue", "CurrentYearDuration_ReportableSegmentsMember", "105434000000"),
+]
+# 1945 東京エネシス（S100W2UG・同）: 連結の売上高は経営指標等にあり、損益計算書の NetSales はセグメント別だけ
+_TOKYO_ENESYS_S100W2UG = [
+    _DEI_TRUE,
+    ("jpcrp_cor:NetSalesSummaryOfBusinessResults", "CurrentYearDuration", "67722000000"),
+    ("jppfs_cor:NetSales",
+     "CurrentYearDuration_jpcrp030000-asr_E00092-000FacilityAndEquipmentWorkReportableSegmentsMember", "64283000000"),
+    ("jppfs_cor:NetSales", "CurrentYearDuration_TotalOfReportableSegmentsAndOthersMember", "72621000000"),
+]
 # 8421 信金中央金庫（S100YH59・同）: 経常収益は売上ではない（日本郵政と同じ）
 _SHINKIN_S100YH59 = [
     _DEI_TRUE,
@@ -1979,13 +1998,21 @@ class TestIndustrySpecificRevenue:
         assert _parse(rows, order)["pl"]["revenue"] == revenue
         assert parse_raw_rows(_raw(rows))["pl"]["revenue"] == revenue
 
-    def test_segments_do_not_take_the_larger(self):
-        """セグメントの値どうしには当てはめない（大きいセグメントは総額ではない）。"""
-        rows = [_DEI_TRUE,
-                ("jppfs_cor:NetSales", "CurrentYearDuration_jpcrp030000-asr_E00001-000AReportableSegmentsMember", "100"),
-                ("jppfs_cor:NetSales", "CurrentYearDuration_jpcrp030000-asr_E00001-000BReportableSegmentsMember", "300")]
-        firsts = {_parse(rows, o)["pl"]["revenue"] for o in ("as_filed", "reversed")}
-        assert firsts == {100.0, 300.0}     # 従来どおり先に来た行（並びで変わる）
+    @_ORDERS
+    def test_segment_only_revenue_is_not_taken(self, order):
+        """売上の候補がセグメントの値しか無ければ売上を採らない（セグメント 1 つ分を売上にしない・#1499）。"""
+        assert "revenue" not in _parse(_AOZORA_S100YCRO, order)["pl"]
+        assert "revenue" not in parse_raw_rows(_raw(_AOZORA_S100YCRO))["pl"]
+
+    @_ORDERS
+    def test_a_total_beside_segments_is_kept(self, order):
+        """総額が 1 つでもあれば従来どおり総額を採る（東京エネシス S100W2UG: 経営指標等の連結の売上高）。"""
+        assert _parse(_TOKYO_ENESYS_S100W2UG, order)["pl"]["revenue"] == 67722000000.0
+
+    def test_fallback_reading_keeps_segment_only_revenue(self):
+        """旧来の読み方には効かせない（`--clear-nonconsolidated` が空欄になる売上を数えて戻せるように）。"""
+        r = _parse(_AOZORA_S100YCRO, nonconsolidated_fallback=True)
+        assert r["pl"]["revenue"] == 61754000000.0
 
     @_ORDERS
     def test_bank_style_holding_company_stays_blank(self, order):
