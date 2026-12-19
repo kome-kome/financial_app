@@ -440,6 +440,18 @@ def _larger_revenue_ties(field: str, rank: tuple, val: float, held_rank, held: d
     return field == "revenue" and rank == held_rank and rank[0] >= 1 and val > held[field]
 
 
+def _drop_segment_only_revenue(result: dict, _priority: dict) -> None:
+    """売上の候補がセグメント別の値（文脈の優先度 0）しか無ければ、売上を採らない（#1499）。
+
+    優先度 0 の値どうしは CSV で先に来た行が勝つので、売上がセグメント 1 つ分になる。実物: あおぞら銀行
+    S100YCRO は事業収益を報告セグメントの文脈にしか載せず、戦略投資ユニットの 617.54億が売上になっていた
+    （報告セグメントの合計は 1,054.34億・銀行の売上は設計上 NULL）。総額（優先度 1 以上）が 1 つでもあれば変えない。
+    """
+    if _priority.get("pl_revenue", (-1,))[0] == 0:
+        result["pl"].pop("revenue", None)
+        _priority.pop("pl_revenue")
+
+
 def _outside_current_period(ctx: str) -> bool:
     """当期の値として採らないコンテキストか。_apply_row / _collect_inventory_row 共通（式を書き写さない）。
 
@@ -629,6 +641,7 @@ def parse_raw_rows(rows: list) -> dict:
                    consolidated_doc=consolidated_doc, single_entity_doc=single_entity_doc,
                    drops_consolidated=drops_consolidated)
     _inventory_fallback(_inv_parts, result)
+    _drop_segment_only_revenue(result, _priority)
     return result
 
 
@@ -702,6 +715,9 @@ def parse_xbrl_csv(df, edinet_code: str, period_end: str, *,
                    drops_consolidated=drops_consolidated)
 
     _inventory_fallback(_inv_parts, result)
+    if not nonconsolidated_fallback:
+        # 旧来の読み方には効かせない: `--clear-nonconsolidated` がこの規則で空欄になる売上を数えて戻せるように
+        _drop_segment_only_revenue(result, _priority)
     return result
 
 
