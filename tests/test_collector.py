@@ -2051,3 +2051,52 @@ class TestIndustrySpecificRevenue:
     @pytest.mark.parametrize("rows", [_SKYMARK_S100YJR8, _MATSUI_S100YFPS, _KINDEN_S100YFY8])
     def test_parse_raw_rows_agrees(self, rows):
         assert parse_raw_rows(_raw(rows))["pl"] == _parse(rows)["pl"]
+
+
+# ── IFRS の書類の日本基準の減価償却費（#1498）: 検体は 2026-12-20 に EDINET から取得した書類の行を写した ──
+# E32549 ベイカレント 2025年2月期（S100TI4B・IFRS・連結を作らない）: IFRS と日本基準の単体の財務諸表を
+# 同じ文脈で両方載せる。IFRS は使用権資産の償却を含む
+_E32549_IFRS_SINGLE_S100TI4B = [
+    ("jpdei_cor:AccountingStandardsDEI", "FilingDateInstant", "IFRS"),
+    ("jpdei_cor:WhetherConsolidatedFinancialStatementsArePreparedDEI", "FilingDateInstant", "false"),
+    ("jppfs_cor:DepreciationAndOtherAmortizationOpeCF", "Prior1YearDuration_NonConsolidatedMember", "163000000"),
+    ("jppfs_cor:DepreciationAndOtherAmortizationOpeCF", "CurrentYearDuration_NonConsolidatedMember", "818000000"),
+    ("jpigp_cor:DepreciationAndAmortizationOpeCFIFRS", "Prior1YearDuration_NonConsolidatedMember", "1064000000"),
+    ("jpigp_cor:DepreciationAndAmortizationOpeCFIFRS", "CurrentYearDuration_NonConsolidatedMember", "2415000000"),
+]
+
+
+class TestIfrsDocumentDemotesJgaapDepreciation:
+    """IFRS の書類では、日本基準の減価償却費のタグは同じ文脈のどのタグにも負ける（#1498）。
+
+    読み飛ばさない＝IFRS のタグが無い書類では日本基準の値を使い続ける（空欄にしない）。
+    """
+
+    @_ORDERS
+    def test_ifrs_value_wins(self, order):
+        assert _parse(_E32549_IFRS_SINGLE_S100TI4B, order)["pl"]["depreciation"] == 2415000000.0
+
+    @_ORDERS
+    def test_jgaap_document_keeps_jgaap_tags(self, order):
+        rows = [("jpdei_cor:AccountingStandardsDEI", "FilingDateInstant", "Japan GAAP")] + \
+            _E32549_IFRS_SINGLE_S100TI4B[1:4]
+        assert _parse(rows, order)["pl"]["depreciation"] == 818000000.0
+
+    def test_jgaap_tag_alone_is_still_read_in_ifrs_document(self):
+        # IFRS のタグを持たない IFRS の書類は、日本基準の値で空欄を避ける
+        rows = _E32549_IFRS_SINGLE_S100TI4B[:4]
+        assert _parse(rows)["pl"]["depreciation"] == 818000000.0
+
+    @_ORDERS
+    def test_loses_even_to_the_depreciation_only_ifrs_tag(self, order):
+        # 合成: 実物のタグ名と文脈で組んだ。順位 0 の DepreciationExpenseOpeCFIFRS（#1145）にも負ける
+        rows = _E32549_IFRS_SINGLE_S100TI4B[:2] + [
+            ("jppfs_cor:DepreciationAndAmortizationOpeCF", "CurrentYearDuration_NonConsolidatedMember", "818000000"),
+            ("jpigp_cor:DepreciationExpenseOpeCFIFRS", "CurrentYearDuration_NonConsolidatedMember", "2000000000"),
+        ]
+        assert _parse(rows, order)["pl"]["depreciation"] == 2000000000.0
+
+    def test_legacy_reading_is_unchanged(self):
+        # 旧来の読み方（--clear-nonconsolidated の差分の基準）は IFRS と判定しないので動かさない
+        res = _parse(_E32549_IFRS_SINGLE_S100TI4B, nonconsolidated_fallback=True)
+        assert res["pl"]["depreciation"] == 818000000.0
