@@ -284,6 +284,7 @@ def _detect_xbrl_columns(df) -> dict:
         if "要素" in c or "element" in lc:          col_map["element"] = c
         elif "コンテキスト" in c or "context" in lc: col_map["context"] = c
         elif "項目名" in c or "label" in lc:          col_map["label"] = c   # 日本語標準ラベル（capex 照合用）
+        elif "ユニット" in c or "unit" in lc:          col_map["unit"] = c    # USD / JPY 等（売上の同順位の比較・#1506）
         elif "値" in c and "id" not in lc:            col_map["value"] = c
     return col_map
 
@@ -416,6 +417,9 @@ _REVENUE_FALLBACK_TAGS = frozenset({
     "RevenueSummaryOfBusinessResults", "GrossOperatingRevenue", "GrossOperatingRevenueSummaryOfBusinessResults",
     "OperatingRevenueIFRS", "OperatingRevenueIFRSSummaryOfBusinessResults",
     "GrossSales", "GrossSalesKeyFinancialData", "BusinessRevenue", "BusinessRevenueKeyFinancialData",  # #1488
+    # IFRS の「収益」は売上収益より広い合計のことがある（その他の収益などを含む）。売上収益のタグと同じ順位だと
+    # 大きい方の規則で勝ってしまう（HOYA S100VW2P: 売上収益 8,660億・収益 8,858億・#1506）。収益しか無い社は従来どおり読む
+    "Revenue2IFRS", "Revenue2IFRSSummaryOfBusinessResults",
 }) | _REVENUE_PARTIAL_TAGS
 _TAGS_LOSING_TIES = frozenset({"AccountsReceivableTrade", "DepreciationExpenseOpeCFIFRS"}) | _REVENUE_FALLBACK_TAGS
 
@@ -427,7 +431,8 @@ def _tag_rank(elem: str) -> int:
     return 0 if elem in _TAGS_LOSING_TIES else 1
 
 
-def _larger_revenue_ties(field: str, rank: tuple, val: float, held_rank, held: dict) -> bool:
+def _larger_revenue_ties(field: str, rank: tuple, val: float, held_rank, held: dict,
+                         unit: str = "", held_unit: str = "") -> bool:
     """売上の総額どうしが同じ順位で並んだら、大きい方を採るか（#1495）。_apply_row が使う。
 
     経営指標等の営業収益（`OperatingRevenue1SummaryOfBusinessResults`）と損益計算書の売上高（`NetSales`）は
@@ -436,8 +441,17 @@ def _larger_revenue_ties(field: str, rank: tuple, val: float, held_rank, held: d
     小さいのは提出者のタグの付け誤りで、大阪チタニウム S100W7ZO は営業利益 100.88億を営業収益のタグで
     載せていた（売上高 519.14億）。大きい方を採れば、どちらの場合も行の並びに依存しない。
     セグメント別の値（文脈の優先度 0）には当てはめない——セグメントどうしで大きい方を採っても総額にならない。
+
+    単位（ユニットID）が違う値どうしは大きさで比べない（#1506）。外貨で報告する社は同じタグ・同じ文脈に円換算を
+    並べる（三井海洋開発 S100U6YR: USD 1,877,747,000 と JPY 302,373,000,000）ので、大きい円の値が勝つとドルの
+    ままのほかの列と単位が混ざる。単位が違えば円でない方（報告通貨）を採る＝行の並びに依存しない。
+    円へ揃えるかどうかは #1507 で決める。
     """
-    return field == "revenue" and rank == held_rank and rank[0] >= 1 and val > held[field]
+    if field != "revenue" or rank != held_rank or rank[0] < 1:
+        return False
+    if unit and held_unit and unit != held_unit:
+        return held_unit == "JPY"
+    return val > held[field]
 
 
 def _drop_segment_only_revenue(result: dict, _priority: dict) -> None:
@@ -541,7 +555,7 @@ def _apply_row(
     elem: str, ctx: str, val_raw, cat: str, field: str,
     result: dict, _priority: dict, apply_capex_sign: bool = False,
     consolidated_doc: bool = False, single_entity_doc: bool = False,
-    drops_consolidated: bool = False, demoted: bool = False,
+    drops_consolidated: bool = False, demoted: bool = False, unit: str = "",
 ) -> None:
     """共通フィルタ・優先度計算・結果反映。parse_raw_rows / parse_xbrl_csv の中核共通ロジック。
 
@@ -578,9 +592,12 @@ def _apply_row(
     key = f"{cat}_{field}"
     # demoted: IFRS の書類の日本基準の減価償却費（_demotes_jgaap_depreciation・#1498）。同じ文脈のどのタグにも負ける
     rank = (priority, -2 if demoted else _tag_rank(elem))
-    if rank > _priority.get(key, (-1, -1)) or _larger_revenue_ties(field, rank, val, _priority.get(key), result[cat]):
+    unit_key = f"{key}@unit"   # 採った値の単位（売上の同順位の比較だけが読む・#1506）
+    if rank > _priority.get(key, (-1, -1)) or _larger_revenue_ties(
+            field, rank, val, _priority.get(key), result[cat], unit, _priority.get(unit_key, "")):
         result[cat][field] = val
         _priority[key] = rank
+        _priority[unit_key] = unit
 
 
 def _inventory_fallback(inv_parts: dict, result: dict) -> None:
@@ -701,13 +718,16 @@ def parse_xbrl_csv(df, edinet_code: str, period_end: str, *,
                 if ctx_col and ctx_col in df.columns else [""] * len(df))
     labels   = (_col_as_str_list(df, label_col)
                 if label_col is not None and label_col in df.columns else [""] * len(df))
+    unit_col = col_map.get("unit")
+    units    = (_col_as_str_list(df, unit_col)
+                if unit_col is not None and unit_col in df.columns else [""] * len(df))
     # 連結を名乗るのに当期の連結の損益が 1 つも無い書類は、連結を作らない書類として読む（#1491）
     drops_consolidated = False
     if consolidated_doc and _lacks_consolidated_pl(
             ((e.split(":")[-1] if ":" in e else e), c, v) for e, c, v in zip(elements, contexts, values)):
         consolidated_doc, single_entity_doc, drops_consolidated = False, True, True
 
-    for raw_elem, ctx, val, label in zip(elements, contexts, values, labels):
+    for raw_elem, ctx, val, label, unit in zip(elements, contexts, values, labels, units):
         elem = raw_elem.split(":")[-1] if ":" in raw_elem else raw_elem
         category_field = XBRL_MAP.get(elem)
 
@@ -727,7 +747,7 @@ def parse_xbrl_csv(df, edinet_code: str, period_end: str, *,
         _apply_row(elem, ctx, val, cat, field, result, _priority, apply_capex_sign=True,
                    consolidated_doc=consolidated_doc, single_entity_doc=single_entity_doc,
                    drops_consolidated=drops_consolidated,
-                   demoted=_demotes_jgaap_depreciation(raw_elem, cat, field, ifrs_doc))
+                   demoted=_demotes_jgaap_depreciation(raw_elem, cat, field, ifrs_doc), unit=unit)
 
     _inventory_fallback(_inv_parts, result)
     if not nonconsolidated_fallback:
