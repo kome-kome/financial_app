@@ -37,6 +37,7 @@ GNAV_PAGES = {
     "collection.html": "/collection",
     "guide.html": "/guide",
     "models.html": "/models",
+    "batches.html": "/batches",  # バッチの状態（読むだけ）
     "db.html": "/db",  # #851 で gnav の参照項目に足した（以前は現在地が光らなかった）
 }
 
@@ -44,7 +45,7 @@ GNAV_PAGES = {
 NO_GNAV = {"dashboard.html", "login.html"}
 
 # gnav が指す全 href（左の主要導線 → 右のリファレンス）
-GNAV_HREFS = ["/", "/morning", "/analysis", "/company", "/collection", "/guide", "/models", "/db"]
+GNAV_HREFS = ["/", "/morning", "/analysis", "/company", "/collection", "/batches", "/guide", "/models", "/db"]
 
 # gnav の描画に必要な CSS セレクタ（HTML だけ貼って CSS を貼り忘れると無スタイルになる）
 GNAV_CSS_SELECTORS = [

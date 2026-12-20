@@ -338,6 +338,20 @@ def _reasons(price: dict, gap: dict, mu: dict, macro: dict, batch: dict) -> list
     return out
 
 
+@router.get("/api/batch/overview")
+def batch_overview(db: Session = Depends(api.get_db)):
+    """全ローカルバッチの「いま・これまで・この先」（画面 `/batches`）。読むだけ。
+
+    組み立ては `batch_status.build_overview` に一本化する（状態 md と同じ関数＝語彙と判定が分かれない）。
+    ログやマーカーが無い環境（Render）では `local: false` と足跡だけを返す。ファイルを読むので
+    同期関数にしてスレッドへ逃がす（イベントループを塞がない）。
+    """
+    import batch_status
+    ov = batch_status.build_overview(db=db)
+    ov["writes_blocked"] = api.writes_blocked()
+    return ov
+
+
 @router.get("/api/morning")
 async def morning(
     preset: str = "バランス型",

@@ -49,6 +49,9 @@ KEY_LAST_SUCCESS = "render_sync_last_success"
 # ps1 側の既定と突き合わせる。
 WINDOW_MIN = 60
 
+# 起動時刻（JST・`install_render_sync_task.ps1` の既定 `-Time`）。`tests/test_batch_schedule.py` が照合する。
+TRIGGER_TIME = "21:30"
+
 # ステップごとの時間予算（分・ADR-0040）。**Σ + マージン ≤ WINDOW_MIN**。
 # 30分は窓から導出した値（60 − マージン30）で、実測から逆算したものではない。
 # 打ち切られても、全表の照合が合うまで同期時刻を書かないので、画面は前回の時刻のまま出る。

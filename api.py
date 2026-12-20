@@ -634,6 +634,11 @@ async def serve_morning():
     """朝の推奨（読むだけ・Issue #423 子3）。計算は夜間バッチ側にあり本ページは表示のみ。"""
     return FileResponse(BASE_DIR / "templates" / "morning.html", headers=_NO_CACHE)
 
+@app.get("/batches")
+async def serve_batches():
+    """ローカルバッチの状態（実行中・タイムライン・日中キュー・足跡）。読むだけ。"""
+    return FileResponse(BASE_DIR / "templates" / "batches.html", headers=_NO_CACHE)
+
 @app.get("/collection")
 async def serve_collection():
     return FileResponse(BASE_DIR / "templates" / "collection.html", headers=_NO_CACHE)

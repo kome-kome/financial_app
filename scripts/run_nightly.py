@@ -63,6 +63,10 @@ ISSUE_LABELS = bc.ISSUE_LABELS
 # 窓と予算はセットでしか意味を持たない（#530）。`tests/test_run_nightly.py` が照合する。
 WINDOW_MIN = 6 * 60
 
+# 起動時刻（JST・`install_nightly_task.ps1` の既定 `-Time 17:20`）。暦の文言・次の予定・暦の図
+# （`batch_freshness.WATCHED`）がここを読む。`tests/test_batch_schedule.py` が ps1 と照合する。
+TRIGGER_TIME = "17:20"
+
 # ステップごとの時間予算（分・#530）。**Σ + マージン ≤ WINDOW_MIN**。
 #
 # 実測: 通常は総所要 60〜70分（2026-08-23 は 69分）。1日飛ぶと翌日の Yahoo gap-fill が

@@ -58,6 +58,11 @@ ISSUE_LABELS = bc.ISSUE_LABELS
 # ps1 側の既定と突き合わせる。
 WINDOW_MIN = 2 * 60
 
+# 起動の曜日と時刻（JST・`install_backup_task.ps1` の既定 `-DayOfWeek` / `-Time`）。
+# `tests/test_batch_schedule.py` が照合する。
+TRIGGER_WEEKDAY = "Sunday"
+TRIGGER_TIME = "21:00"
+
 # ステップごとの時間予算（分・ADR-0040）。**Σ + マージン ≤ WINDOW_MIN**。
 #
 # 90分は窓から導出した値（120 − マージン30）であって、実測から逆算したものではない。

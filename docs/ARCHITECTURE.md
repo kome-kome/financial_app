@@ -46,6 +46,7 @@ graph LR
         M["📖 モデル解説\nmodels.html\n数式・参考文献・DOIリンク"]
         G["🔰 やさしい解説\nguide.html\nはじめに・画面の歩き方・分析手法・用語集"]
         DB["🗃️ DB ビューア\ndb.html\nスキーマ/プレビュー/統計/リレーション/ドリルダウン"]
+        BT["⏱️ バッチ\nbatches.html\n実行中・タイムライン・日中キュー・足跡（読むだけ）"]
     end
 
     subgraph LOCAL["💻 ローカル PC（正本を持つ・収集と重い計算を担当）"]
@@ -923,7 +924,7 @@ stateDiagram-v2
     Guide      --> Models     : 各セクション「→ もっと詳しく」
 ```
 
-> **グローバルナビ（`.gnav`・全サブページ共通）**: ダッシュボード以外の全ページ（朝の推奨・分析・企業詳細・収集・DB・やさしい解説・モデル解説）の上部に、同一の横断ナビ `ホーム / 朝の推奨 / 分析 / 企業詳細 / 収集 ｜ やさしい解説 / モデル解説 / DB` を常設。主要5導線を左、リファレンス3件を右（`gnav-spacer` で右寄せ）に分け、現在ページは `.active`（下線）で示す。これにより「分析 → 気になった銘柄を企業詳細でドリルダウン」のような横移動がホーム経由なしで可能。収集ページのみ、この下にページ内タブ（財務データ収集 / 株価・市場 / データ確認 / スクリーニング）を別バーで持つ。`/db` は以前 gnav の項目に無く、開いても現在地が光らなかったので、#851 でリファレンス側へ足した。
+> **グローバルナビ（`.gnav`・全サブページ共通）**: ダッシュボード以外の全ページ（朝の推奨・分析・企業詳細・収集・バッチ・DB・やさしい解説・モデル解説）の上部に、同一の横断ナビ `ホーム / 朝の推奨 / 分析 / 企業詳細 / 収集 / バッチ ｜ やさしい解説 / モデル解説 / DB` を常設。主要6導線を左、リファレンス3件を右（`gnav-spacer` で右寄せ）に分け、現在ページは `.active`（下線）で示す。これにより「分析 → 気になった銘柄を企業詳細でドリルダウン」のような横移動がホーム経由なしで可能。収集ページのみ、この下にページ内タブ（財務データ収集 / 株価・市場 / データ確認 / スクリーニング）を別バーで持つ。`/db` は以前 gnav の項目に無く、開いても現在地が光らなかったので、#851 でリファレンス側へ足した。
 >
 > **この注記は7ファイルへのコピペで実装されている**（Jinja の `extends`/`include` は使っていない＝テンプレートは `FileResponse` で素の HTML を返す）。そのため「画面を足したがナビを貼り忘れた」「HTML は貼ったが `.gnav` の CSS を貼り忘れた」「色指定だけズレた」はどれも失敗として現れない——実際に `/morning` は入口（ダッシュボードのカード）だけあって出口の無い袋小路になり、「やさしい解説」のリンク色は `models`/`guide` だけ緑・他4ファイルは青にズレていた（`--val-up` は値の騰落色であって文字色ではない。`--status-good-text` へ統一）。`tests/test_templates_nav.py` が `templates/*.html` を全件分類した上で、`.active` の位置以外の差分を CI で落とす。
 >
@@ -1124,6 +1125,7 @@ graph LR
         P5["GET /models\nmodels.html を返す\n（モデル解説・参考文献）"]
         P5g["GET /guide\nguide.html を返す\n（初心者向けやさしい解説）"]
         P6["GET /db\ndb.html を返す\n（DBビューア）"]
+        P6b["GET /batches\nbatches.html を返す\n（ローカルバッチの状態・読むだけ）"]
         P7["GET /company\ncompany.html を返す\n（企業検索）"]
         P8["GET /company/{edinet_code}\ncompany.html を返す\n（個別企業の業績・財務・CF可視化）"]
     end
@@ -1210,6 +1212,7 @@ graph LR
         AN9["GET /api/backtest/multi\n複数保有期間（3/6/12/18/24ヶ月）一括比較\n?preset&top_n&source&cost_bps"]
         AN17["POST /api/backtest/model-comparison\n将来リターン予測 M-1/M-2/M-3/M-4/M-5/M-6 の OOF 横並び比較\n（各モデルの oof_backtest を集約・as-of上位Nとは別手法）\n6モデルとも heavy＝ローカル専用（Renderは各モデルskip）"]
         AN13["GET /api/morning\n朝の推奨（読むだけ・学習も再計算もしない）\n?preset&top_n&mu_source / recommend + 鮮度ブロック\n（price/gap_ratio/mu/macro/batch/overall_verdict/tradable/reasons/read_only_note）\n赤でもランキングは返し発注非推奨だけ明示する\n閲覧専用の環境（Render の断面）では復旧手順の url・command を外し理由の先頭に note"]
+        AN19["GET /api/batch/overview\n全ローカルバッチの概観（読むだけ・batch_status.build_overview）\n状態（running/stale/idle）・ステップ・暦と次の予定・足跡・直近7日の実行（ログの骨格から）・日中キュー\n.logs の無い環境（Render の写し）は local=false で足跡だけ"]
         AN18["GET /api/morning/baseline\n単純な基準線（割安の 3 指標の順位の平均）の上位 10 社（参考・買い候補ではない・ADR-0087）\n最後に写した月の点（prediction_snapshots の simple_baseline）を今買える社に絞る\nsaved / snapshot_date / n_total / rows（点は score・0〜1）。写しが無ければ saved=false"]
     end
 
@@ -1370,6 +1373,7 @@ graph TB
 | `models.html` | フロントエンド | モデル解説・参考文献ページ（`/models`）。節は `MODELS.md` の章と1対1で対応する。[詳細](MODULE_REFERENCE.md#modelshtml) | — |
 | `guide.html` | フロントエンド | 初心者向けの「やさしい解説」（`/guide`・ログイン前でも読める）。[詳細](MODULE_REFERENCE.md#guidehtml) | — |
 | `db.html` | フロントエンド | DBビューア（`/db`）。`routers/market.py::_DB_VIEWER_GROUPS` に登録した表のスキーマ・プレビュー・統計・FK から描くリレーション・企業ドリルダウン（その企業の行がある全表へ絞り込んで飛ぶ）・CSV（上限1万行）。出さない表は `_DB_VIEWER_EXCLUDED` に理由付きで載せ、VIEW は出さない。ORM の全表がどちらかに載ることは `TestViewerRegistry` が照合する | api.py |
+| `batches.html` / `static/js/batches.js` | フロントエンド | ローカルバッチの状態（`/batches`・読むだけ）。`GET /api/batch/overview` を描く。[詳細](MODULE_REFERENCE.md#batcheshtml--staticjsbatchesjs) | api.py, routers/morning.py |
 | `company.html` | フロントエンド | 企業詳細（`/company/{edinet_code}`）。業績・財務・CF・株価などを時系列のグラフで見せる。[詳細](MODULE_REFERENCE.md#companyhtml) | api.py, Chart.js (CDN) |
 | `static/js/*.js` | フロントエンド | 各テンプレートから外部化したページ別の JS（CSP 対応）と、共通ユーティリティ（`common.js`）。[詳細](MODULE_REFERENCE.md#staticjsjs) | api.py |
 | `_pipeline_gh.py` | GitHub Actions | 全件収集パイプライン（`full-pipeline.yml` から手動起動）と、CF・PL/BS の欠損を補う一回きりのオプション。[詳細](MODULE_REFERENCE.md#_pipeline_ghpy) | collector.py, database.py |
@@ -1433,6 +1437,8 @@ graph TB
 | [`run_nightly.ps1`](SCRIPTS_REFERENCE.md#run_nightlyps1) | ユーティリティ | `scripts/run_nightly.py` の薄い起動口（Windows タスクスケジューラから呼ばれる）。 | scripts/run_nightly.py |
 | [`scripts/install_nightly_task.ps1`](SCRIPTS_REFERENCE.md#scriptsinstall_nightly_taskps1) | ユーティリティ | 夜間バッチをタスクスケジューラへ登録する（毎日 JST 17:20・`StartWhenAvailable` で停止していた日は次回起動時に追いつく・上限6時間）。 | run_nightly.ps1 |
 | `batch_activity.py` | ユーティリティ | ローカルバッチの「いま走っているか」（実行中マーカー）の唯一の源。書き手は `scripts/batch_common.run_batch` だけ。[詳細](MODULE_REFERENCE.md#batch_activitypy) | scripts/batch_common.py, routers/analysis.py |
+| `batch_history.py` | ユーティリティ | ローカルバッチの実行履歴を `.logs/<prefix>_YYYYMMDD.log` の骨格の行から読む（読むだけ）。[詳細](MODULE_REFERENCE.md#batch_historypy) | batch_activity.py |
+| `batch_status.py` | ユーティリティ | 全ローカルバッチの概観（`/api/batch/overview`）・状態 md（`.logs/BATCH_STATUS.md`）・暦の図（DEPLOYMENT.md）を1つの関数から作る。[詳細](MODULE_REFERENCE.md#batch_statuspy) | batch_activity.py, batch_history.py, batch_freshness.py, scripts/run_daytime.py |
 | `batch_freshness.py` | ユーティリティ | バッチの足跡（`*_last_run`）と成果物の前進（`PRODUCERS`）を測る層。watchdog と `/api/morning` が共有する。[詳細](MODULE_REFERENCE.md#batch_freshnesspy) | scripts/run_nightly.py, scripts/run_monthly.py |
 | [`scripts/check_batch_freshness.py`](SCRIPTS_REFERENCE.md#scriptscheck_batch_freshnesspy) | ユーティリティ | **バッチ鮮度 watchdog**（`python -m scripts.check_batch_freshness`・#515 手順3・[ADR-0042](adr/0042-batch-footprints-need-a-reader.md)）。 | database, scripts/batch_common.py, scripts/run_nightly.py, scripts/run_monthly.py, scripts/check_nightly_collect.py |
 | [`scripts/resolve_price_suffix.py`](SCRIPTS_REFERENCE.md#scriptsresolve_price_suffixpy) | ユーティリティ | **地方取引所の単独上場を Yahoo から取れるようにする一度きりの解決スクリプト**（`python -m scripts.resolve_price_suffix`・#555）。 | collector_prices, collector_utils, database |

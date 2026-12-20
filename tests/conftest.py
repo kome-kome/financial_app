@@ -144,7 +144,12 @@ def batch_activity_sandbox(tmp_path, monkeypatch):
     API テストが 409 を踏んで落ちる。monkeypatch を各テストに任せると1本の書き忘れで本物へ届く。
     """
     import batch_activity
+    import batch_status
     monkeypatch.setattr(batch_activity, "LOG_DIR", tmp_path / "batch_activity")
+    # `run_batch` は開始・終了時に状態 md を書き直す（`batch_status.write_status_md`）。本物は足跡と
+    # 日中キューを読みに DB へ繋ぐので、`run_batch` を呼ぶテストが本物の DB に触れないよう止めておく。
+    # md 自体を確かめるテストは `batch_status.render_markdown` / `build_overview` を直接呼ぶ。
+    monkeypatch.setattr(batch_status, "write_status_md", lambda *a, **k: None)
 
 
 @pytest.fixture

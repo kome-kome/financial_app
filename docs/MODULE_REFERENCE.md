@@ -48,6 +48,7 @@
 | [`tests/`](#tests) | テスト |
 | [`dashboard.html`](#dashboardhtml) | フロントエンド |
 | [`morning.html` / `static/js/morning.js`](#morninghtml--staticjsmorningjs) | フロントエンド |
+| [`batches.html` / `static/js/batches.js`](#batcheshtml--staticjsbatchesjs) | フロントエンド |
 | [`collection.html`](#collectionhtml) | フロントエンド |
 | [`analysis.html`](#analysishtml) | フロントエンド |
 | [`models.html`](#modelshtml) | フロントエンド |
@@ -58,6 +59,8 @@
 | [`_pipeline_vacuum.py`](#_pipeline_vacuumpy) | ローカル月次バッチ |
 | [`launch.py`](#launchpy) | ユーティリティ |
 | [`batch_activity.py`](#batch_activitypy) | ユーティリティ |
+| [`batch_history.py`](#batch_historypy) | ユーティリティ |
+| [`batch_status.py`](#batch_statuspy) | ユーティリティ |
 | [`batch_freshness.py`](#batch_freshnesspy) | ユーティリティ |
 | [`macro_beta_inference.py`](#macro_beta_inferencepy) | ローカル月次バッチ |
 | [`hyperparameter_search.py`](#hyperparameter_searchpy) | ローカル月次バッチ / ユーティリティ |
@@ -370,6 +373,12 @@ pytest 回帰テスト（件数は書き写さない。数えるときは `pytes
 
 種別: フロントエンド ／ 依存先: api.py, routers/morning.py
 
+## `batches.html` / `static/js/batches.js`
+
+ローカルバッチの状態（`/batches`・読むだけ・起動や停止のボタンは持たない）。`GET /api/batch/overview` を描くだけで、実行中か・結果・鮮度は決め直さない（状態 md と語彙を分けない）。「いま」のカード（状態・ステップと経過・前回の実行と結果・止まったステップ・次の予定）、SVG のタイムライン（過去 3 / 7 日〜先 1 日・帯は結果の色・ステップの区切り・予定は窓の長さの点線・`<title>` の吹き出し・「いま」の紫の線・毎日の夜間の起動時刻の補助線）、日中キューの表、足跡の表。タイムラインは**幅を測って viewBox を実寸にそろえ、`ResizeObserver` で描き直す**（固定の viewBox を伸ばすと文字が 11px を割る・#1395）。色はクラス（`var(--…)`）で付けるので、テーマを切り替えても取り直さない。開いている間だけ 60 秒ごとに読み直す（`visibilityState`）。期間は `?range=7` で URL に残す。ログの無い環境（Render の写し）ではタイムラインとキューを隠し、足跡だけを出す。ほかの画面からの入口はナビの「バッチ」、ホームのカード、朝の推奨の夜間バッチカード、左下の実行中バッジ（`common.js`・バッチ画面では出さない）
+
+種別: フロントエンド ／ 依存先: api.py, routers/morning.py
+
 ## `collection.html`
 
 収集管理・スクリーニング・DBブラウザ（`/collection`）。「財務データ収集」タブの先頭に、ホームと同じ「自動収集」の表（`/api/stats` の `batch`・`common.js::renderSchedule`）を置き、遅れた行があれば復旧手順（`batch.url`）へのリンクを出す。「スマート収集」は財務データがあるとき畳み、1画面目の主ボタンは1つ（#1212）。**タブとスクリーニングの条件は URL に載せる**（`?tab=`・`?per=` など。朝の推奨は `?preset=&n=`、企業詳細は `?tab=`）。読み書きは `common.js` の `urlStateGet` / `urlStateSet` の1か所で、`replaceState` だけを使い履歴を積まない。URL の値は一覧・選択肢・数値として確かめ、外れたら既定で開く。企業名のリンクは全画面で新しいタブに開く（#1213）。業種プルダウンは `/api/industries`、BS/PL/CF 再分類ビューの企業は検索欄で絞って選ぶ（全社のプルダウンは `/api/companies` の上限 500 を超えるため作らない・#803）
@@ -429,6 +438,18 @@ Windows ローカル開発用 tkinter ランチャー（uvicorn 起動 GUI）。
 ローカルバッチの**「いま走っているか」**＝実行中マーカー（`.logs/<log_prefix>.running.json`）の唯一の源。足跡（`*_last_run`）は終わったときにしか書かれないので、画面から heavy を回す前に並走を知る手段がこれしか無い（同じ正本 DB を書き換えながら読むと**計算の入力そのもの**が変わり、そうでなくても所要が延びる・#1388）。書き手は `scripts/batch_common.run_batch` だけ（開始時に書き、ステップ開始と heartbeat で `heartbeat_at` を更新し、`finally` で消す＝手で `python -m scripts.run_*` を叩いた分も拾う）。**書けなくてもバッチは落とさない**（警告を1回ログへ）。読み手は `routers/analysis.py`（heavy の 409・`/api/batch/activity`・`/api/plugins/{name}/preflight`）で、`batch_freshness.WATCHED` の `log_prefix` を回す。**OS ごと落ちて残ったマーカーで heavy を永久に止めない**ため、マーカー自身が書いた `heartbeat_sec` から導出した期限（`2 × heartbeat_sec + STALE_GRACE_SEC`＝既定15分）を過ぎたものは `stale`（残骸）として別に返す。テストは conftest の `batch_activity_sandbox` が置き場所を tmp へ向ける（`run_batch` を呼ぶテストが走っている本物のマーカーを消さないように）。**逆向き（画面の heavy 実行中にバッチが起動する）は防げない**——バッチ側はアプリを見ていない
 
 種別: ユーティリティ ／ 依存先: scripts/batch_common.py, routers/analysis.py
+
+## `batch_history.py`
+
+ローカルバッチの**これまでの実行**を `.logs/<log_prefix>_YYYYMMDD.log` から読む純粋な読み手（書かない・DB に触れない・`scripts/` を import しない）。読むのは `scripts/batch_common.run_batch` が書く骨格の行だけ（`<名前>開始（` / `START <step>:` / `END <step>: exit=N (M分)` / `SKIP` / `<名前>終了`）で、子の出力の行は捨てる。1ファイルに複数回の実行があっても実行ごとに分け、終了の行が無い実行は「実行中」か「途中で消えた」（どちらかは実行中マーカーで決める・`Run.outcome(running)`）。結果は `ok` / `failed` / `timeout`（`exit=124` だけ）/ `interrupted` / `empty` / `running`。試し実行（名前が「試し実行」で始まる）は同じログに並ぶので `trial` で見分ける。`monthly_*.log` の glob が `monthly_beta_*.log` に掛かるので、**接頭辞の直後が日付のファイルだけ**読む。ファイル名の日付はローカル時刻なので2日前のファイルから読み、日をまたぐ実行を取りこぼさない。(mtime, size) でキャッシュする。**書式は `tests/test_batch_history.py` が本物の `run_batch` に書かせて読む往復で縛る**（推測で書いた検体にしない）。`TIMEOUT_EXIT` は値を写しているので一致を同じテストが照合する
+
+種別: ユーティリティ ／ 依存先: batch_activity.py
+
+## `batch_status.py`
+
+全ローカルバッチの「いま・これまで・この先」を**1つの関数（`build_overview`）から**作る層。読み手は3つで、画面（`GET /api/batch/overview` → `/batches`）・状態 md（`.logs/BATCH_STATUS.md`）・暦の図（`python -m batch_status --calendar` → DEPLOYMENT.md）。材料はどれも既存の正本で、ここでは組み合わせるだけ（一覧・暦・窓は `batch_freshness.WATCHED` と `Trigger`、実行中は `batch_activity`、履歴は `batch_history`、足跡は `batch_freshness.collect`/`summarize`、日中キューは `scripts/run_daytime` の読み取り関数で `--queue` と同じ見込み・**書かない**）。**状態 md は `run_batch` が開始時と終了時に書き直し、書けなくてもバッチは落とさない**（`write_status_md` は例外を外へ出さず理由を返し、バッチ側は警告1行）。置き場所は `batch_activity.LOG_DIR` を呼ぶたびに読む（conftest の差し替えが効き、テストが本物の md を書き換えない。`run_batch` を呼ぶテストでは conftest が書き込み自体を止める）。md はコミットしない（`.logs/` は git 管理外・公開リポジトリ）。`.logs` が無い環境（Render の写し）では `local: False` で足跡だけを返し、日中キューを読まない。読めなかった部分は `errors` に残して読めた部分だけで組み立てる。**暦の図は窓（約束の上限）で描き、実測の所要では描かない**（ADR-0042 と同じ考え方）。時刻や窓を動かしたら `--calendar` の出力を DEPLOYMENT.md のマーカーの間へ貼り直す（`tests/test_batch_status.py` が一致を照合する）。起動時刻の定数と ps1 の既定は `tests/test_batch_schedule.py` が照合する
+
+種別: ユーティリティ ／ 依存先: batch_activity.py, batch_history.py, batch_freshness.py, scripts/run_daytime.py
 
 ## `batch_freshness.py`
 
