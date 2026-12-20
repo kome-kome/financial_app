@@ -499,6 +499,18 @@ def _skips_jgaap_debt_tag(raw_elem: str, cat: str, field: str, ifrs_doc: bool) -
     return ifrs_doc and cat == "bs" and field in _IFRS_DEBT_FIELDS and raw_elem.startswith("jppfs_cor:")
 
 
+def _demotes_jgaap_depreciation(raw_elem: str, cat: str, field: str, ifrs_doc: bool) -> bool:
+    """IFRS の書類で、日本基準の減価償却費のタグを最下位の順位に落とすか（#1498）。
+
+    連結を作らない IFRS の社は、同じ書類に IFRS と日本基準の財務諸表を単体の文脈で両方載せる（実物:
+    ベイカレント S100TI4B は IFRS 2,415 百万円・日本基準 818 百万円）。文脈もタグの順位も同じなので、従来は
+    CSV で先に来た行が勝ち、売上・利益は IFRS なのに減価償却費だけ日本基準になって EBITDA が混在した。
+    有利子負債（#944）と違って読み飛ばさないのは、IFRS のタグを持たない書類で空欄にしないため
+    （空欄だと da_intensity が欠け、M-2 / M-6 の予測から外れる）。IFRS のタグがあれば必ずそちらが勝つ。
+    """
+    return ifrs_doc and cat == "pl" and field == "depreciation" and raw_elem.startswith("jppfs_cor:")
+
+
 def _lacks_consolidated_pl(pairs) -> bool:
     """当期の連結の損益の値が 1 つも無く、単体の損益の値はあるか（#1491）。`pairs` は (要素名, コンテキスト, 値) の並び。
 
@@ -529,7 +541,7 @@ def _apply_row(
     elem: str, ctx: str, val_raw, cat: str, field: str,
     result: dict, _priority: dict, apply_capex_sign: bool = False,
     consolidated_doc: bool = False, single_entity_doc: bool = False,
-    drops_consolidated: bool = False,
+    drops_consolidated: bool = False, demoted: bool = False,
 ) -> None:
     """共通フィルタ・優先度計算・結果反映。parse_raw_rows / parse_xbrl_csv の中核共通ロジック。
 
@@ -564,7 +576,8 @@ def _apply_row(
     # 業種は XBRL から取れない（`section="meta"` の列は無い）。業種の源は `collector_master`
     # （JPX 上場会社一覧と EDINET コードリスト・#784）。
     key = f"{cat}_{field}"
-    rank = (priority, _tag_rank(elem))
+    # demoted: IFRS の書類の日本基準の減価償却費（_demotes_jgaap_depreciation・#1498）。同じ文脈のどのタグにも負ける
+    rank = (priority, -2 if demoted else _tag_rank(elem))
     if rank > _priority.get(key, (-1, -1)) or _larger_revenue_ties(field, rank, val, _priority.get(key), result[cat]):
         result[cat][field] = val
         _priority[key] = rank
@@ -651,6 +664,7 @@ def parse_xbrl_csv(df, edinet_code: str, period_end: str, *,
 
     連結を作る書類（DEI）では財務諸表の列に単体の値を採らない（_drops_nonconsolidated・#896）。
     IFRS の書類では有利子負債の列に日本基準のタグを割り当てない（_skips_jgaap_debt_tag・#944）。
+    IFRS の書類の日本基準の減価償却費は、同じ文脈のどのタグにも負ける（_demotes_jgaap_depreciation・#1498）。
     `nonconsolidated_fallback=True` はこの2つの規則を外した旧来の読み方で、規則で空欄になる列を既存行から
     消す差分を取るため（`scripts/refetch_financials --clear-nonconsolidated`）だけに使う。
     """
@@ -712,7 +726,8 @@ def parse_xbrl_csv(df, edinet_code: str, period_end: str, *,
             continue
         _apply_row(elem, ctx, val, cat, field, result, _priority, apply_capex_sign=True,
                    consolidated_doc=consolidated_doc, single_entity_doc=single_entity_doc,
-                   drops_consolidated=drops_consolidated)
+                   drops_consolidated=drops_consolidated,
+                   demoted=_demotes_jgaap_depreciation(raw_elem, cat, field, ifrs_doc))
 
     _inventory_fallback(_inv_parts, result)
     if not nonconsolidated_fallback:

@@ -425,6 +425,9 @@ TTM 合成（`ttm_composite.py`）の実装で実測して分かったこと。*
   接頭辞を見ない XBRL_MAP では同じ借入が「借入金（流動）」と「1年内返済予定の長期借入金」の2列へ入っていた
   （ベイカレント S100TI4B ほか 3社・24行）。IFRS の書類では有利子負債の列に `jppfs_cor` を割り当てない
   （`collector_financials._skips_jgaap_debt_tag`・#944）。IFRS の行で新しい3列・社債の列が埋まっていれば読み方の誤り。
+  減価償却費も同じ形で両方載る（S100TI4B: IFRS 2,415 百万円・日本基準 818 百万円）が、こちらは読み飛ばさず
+  **同じ文脈のどのタグにも負ける**順位に落とす（`_demotes_jgaap_depreciation`・#1498）。読み飛ばすと IFRS のタグを
+  持たない書類で空欄になり、da_intensity が欠けて M-2 / M-6 の予測から外れるため。
 - **H1 行の `per` / `stock_price` などの市場データ列は使わない**: `per` は半期 EPS で割った約2倍の値、
   `div_yield` は中間配当だけ。書き手は手動の全件実行（`_update_market_data_point_in_time`）だけなので
   鮮度もまちまち。合成した行では株価を当て直して計算する。
