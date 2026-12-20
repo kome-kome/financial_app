@@ -186,6 +186,8 @@ Register-ScheduledTask -TaskName $TaskName -Xml $xml -Force | Out-Null
 # （実際にこの手前の実装で嘘をついた）。DB 書き込みを直接クエリで検証するのと同じ話。
 $info = Get-ScheduledTaskInfo -TaskName $TaskName -ErrorAction Stop
 [xml]$check = Export-ScheduledTask -TaskName $TaskName
+# 上限は文字列でなく時間の長さで比べる。Windows は保存時に表記を正規化する（40 時間は P1DT16H、
+# 60 分は PT1H）ので、"PT${Hours}H" と文字列で比べると正しい登録を弾く（2026-12-21 に月次の 40 時間で実際に弾いた）。
 $limit = $check.Task.Settings.ExecutionTimeLimit
 $swa   = $check.Task.Settings.StartWhenAvailable
 $days  = $check.Task.Triggers.CalendarTrigger.ScheduleByMonth.DaysOfMonth.Day
@@ -197,7 +199,7 @@ $logon = $check.Task.Principals.Principal.LogonType
 $runlevel = $check.Task.Principals.Principal.RunLevel
 if ($null -eq $info.NextRunTime)      { Write-Host "登録されたが次回実行時刻が無い（トリガ不正）" -ForegroundColor Red; exit 1 }
 if ("$days" -ne "$Day")               { Write-Host "月次トリガの日が $days になっている（期待 $Day）" -ForegroundColor Red; exit 1 }
-if ($limit -ne "PT${Hours}H")         { Write-Host "ExecutionTimeLimit が $limit（期待 PT${Hours}H）" -ForegroundColor Red; exit 1 }
+if (-not $limit -or [System.Xml.XmlConvert]::ToTimeSpan($limit) -ne (New-TimeSpan -Hours $Hours)) { Write-Host "ExecutionTimeLimit が $limit（期待 ${Hours}時間）" -ForegroundColor Red; exit 1 }
 if ($swa -ne "true")                  { Write-Host "StartWhenAvailable が乗っていない＝見逃した月を追いつけない" -ForegroundColor Red; exit 1 }
 if ($logon -ne "S4U")                 { Write-Host "LogonType が $logon（期待 S4U）＝対話コンソールに巻き込まれる形のまま" -ForegroundColor Red; exit 1 }
 if ($runlevel -eq "HighestAvailable") { Write-Host "RunLevel が HighestAvailable＝月次バッチが管理者権限で走る形になっている" -ForegroundColor Red; exit 1 }

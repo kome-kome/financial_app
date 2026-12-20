@@ -110,6 +110,8 @@ $info = Get-ScheduledTaskInfo -TaskName $TaskName -ErrorAction Stop
 [xml]$check = Export-ScheduledTask -TaskName $TaskName
 $logon = $check.Task.Principals.Principal.LogonType
 $swa   = $check.Task.Settings.StartWhenAvailable
+# 上限は文字列でなく時間の長さで比べる。Windows は保存時に表記を正規化する（40 時間は P1DT16H、
+# 60 分は PT1H）ので、"PT${Hours}H" と文字列で比べると正しい登録を弾く（2026-12-21 に月次の 40 時間で実際に弾いた）。
 $limit = $check.Task.Settings.ExecutionTimeLimit
 # RunLevel は既定（LeastPrivilege）のとき Windows が XML から要素ごと省略する＝**空が正常**。
 # -ne "LeastPrivilege" で見ると正しい登録を弾くので、昇格側だけを弾く。
@@ -117,7 +119,7 @@ $runlevel = $check.Task.Principals.Principal.RunLevel
 if ($null -eq $info.NextRunTime)      { Write-Host "登録されたが次回実行時刻が無い（トリガ不正）" -ForegroundColor Red; exit 1 }
 if ($logon -ne "S4U")                 { Write-Host "LogonType が $logon（期待 S4U）＝対話コンソールに巻き込まれる形のまま" -ForegroundColor Red; exit 1 }
 if ($swa -ne "true")                  { Write-Host "StartWhenAvailable が乗っていない＝見逃した日を追いつけない" -ForegroundColor Red; exit 1 }
-if ($limit -ne "PT${Minutes}M")       { Write-Host "ExecutionTimeLimit が $limit（期待 PT${Minutes}M）＝固まった見張りが翌日を抑止しうる" -ForegroundColor Red; exit 1 }
+if (-not $limit -or [System.Xml.XmlConvert]::ToTimeSpan($limit) -ne (New-TimeSpan -Minutes $Minutes)) { Write-Host "ExecutionTimeLimit が $limit（期待 ${Minutes}分）＝固まった見張りが翌日を抑止しうる" -ForegroundColor Red; exit 1 }
 if ($runlevel -eq "HighestAvailable") { Write-Host "RunLevel が HighestAvailable＝watchdog が管理者権限で走る形になっている" -ForegroundColor Red; exit 1 }
 
 Write-Host "登録しました: $TaskName（毎日 $Time・LogonType=S4U）" -ForegroundColor Green

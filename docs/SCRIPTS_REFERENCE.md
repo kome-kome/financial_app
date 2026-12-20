@@ -680,7 +680,7 @@ watchdog をタスクスケジューラへ登録する（毎日 JST 20:00・上�
 
 ## `scripts/install_monthly_task.ps1`
 
-月次バッチをタスクスケジューラへ登録する（毎月1日 JST 01:00・窓16時間＝日次 17:20 までの幅・上限は窓＋門の待ち24時間＝40時間・ADR-0090）。**タスク定義 XML を直接渡す**——`New-ScheduledTaskTrigger` に `-Monthly` は無く、CIM の `MSFT_TaskMonthlyTrigger` も `schtasks` 産のトリガの渡し直しも `Register`/`Set-ScheduledTask` が "The parameter is incorrect" で弾く（実測）。しかも**非終了エラーで「登録しました」と嘘が出る**ため、登録後に `Export-ScheduledTask` で日・上限・`StartWhenAvailable` を読み直して検証する。**既定 `-Hours 16` は `run_monthly.WINDOW_MIN` と CI で照合される**（#530・窓と予算はセットでしか意味を持たず、片方だけ動かしても失敗として現れない）。`-Unregister` で削除
+月次バッチをタスクスケジューラへ登録する（毎月1日 JST 01:00・窓16時間＝日次 17:20 までの幅・上限は窓＋門の待ち24時間＝40時間・ADR-0090）。**タスク定義 XML を直接渡す**——`New-ScheduledTaskTrigger` に `-Monthly` は無く、CIM の `MSFT_TaskMonthlyTrigger` も `schtasks` 産のトリガの渡し直しも `Register`/`Set-ScheduledTask` が "The parameter is incorrect" で弾く（実測）。しかも**非終了エラーで「登録しました」と嘘が出る**ため、登録後に `Export-ScheduledTask` で日・上限・`StartWhenAvailable` を読み直して検証する。**上限は文字列でなく時間の長さで照合する**——Windows は 24 時間以上を日を含めた形（40 時間なら `P1DT16H`）で保存し直すので、`"PT40H"` と文字列で比べると正しい登録を弾く（2026-12-21 に3本とも exit 1 になった）。**既定 `-Hours 40` は `run_monthly.WINDOW_MIN + WAIT_MAX_MIN` と CI で照合される**（#530・窓と予算はセットでしか意味を持たず、片方だけ動かしても失敗として現れない）。`-Unregister` で削除
 
 種別: ユーティリティ ／ 依存先: run_monthly.ps1
 
@@ -698,13 +698,13 @@ watchdog をタスクスケジューラへ登録する（毎日 JST 20:00・上�
 
 ## `scripts/install_monthly_beta_task.ps1`
 
-macro_beta 専用タスクの登録（既定 毎月2日 JST 01:00・16時間）。登録ロジックは `install_monthly_task.ps1` へ委譲し、既定値だけを持つ。**登録後に1回手動実行して足跡を入れる**（足跡が無いと watchdog が起票する）
+macro_beta 専用タスクの登録（既定 毎月2日 JST 01:00・窓16時間・上限40時間）。登録ロジックは `install_monthly_task.ps1` へ委譲し、既定値だけを持つ。**登録後に1回手動実行して足跡を入れる**（足跡が無いと watchdog が起票する）
 
 種別: ユーティリティ ／ 依存先: scripts/install_monthly_task.ps1
 
 ## `scripts/install_monthly_m1_task.ps1`
 
-M-1 探索専用タスクの登録（既定 毎月3日 JST 01:00・16時間）。登録ロジックは `install_monthly_task.ps1` へ委譲する
+M-1 探索専用タスクの登録（既定 毎月3日 JST 01:00・窓16時間・上限40時間）。登録ロジックは `install_monthly_task.ps1` へ委譲する
 
 種別: ユーティリティ ／ 依存先: scripts/install_monthly_task.ps1
 

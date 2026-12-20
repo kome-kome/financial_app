@@ -1463,8 +1463,8 @@ graph TB
 | [`scripts/install_monthly_task.ps1`](SCRIPTS_REFERENCE.md#scriptsinstall_monthly_taskps1) | ユーティリティ | 月次バッチをタスクスケジューラへ登録する（毎月1日 JST 01:00・窓16時間＝日次 17:20 までの幅・上限は窓＋門の待ち24時間）。 | run_monthly.ps1 |
 | [`run_monthly_beta.ps1`](SCRIPTS_REFERENCE.md#run_monthly_betaps1) | ユーティリティ | `scripts/run_monthly_beta.py` の薄い起動口（タスクスケジューラから呼ばれる・毎月2日）。 | scripts/run_monthly_beta.py |
 | [`run_monthly_m1.ps1`](SCRIPTS_REFERENCE.md#run_monthly_m1ps1) | ユーティリティ | `scripts/run_monthly_m1.py` の薄い起動口（毎月3日）。 | scripts/run_monthly_m1.py |
-| [`scripts/install_monthly_beta_task.ps1`](SCRIPTS_REFERENCE.md#scriptsinstall_monthly_beta_taskps1) | ユーティリティ | macro_beta 専用タスクの登録（既定 毎月2日 JST 01:00・16時間）。 | scripts/install_monthly_task.ps1 |
-| [`scripts/install_monthly_m1_task.ps1`](SCRIPTS_REFERENCE.md#scriptsinstall_monthly_m1_taskps1) | ユーティリティ | M-1 探索専用タスクの登録（既定 毎月3日 JST 01:00・16時間）。 | scripts/install_monthly_task.ps1 |
+| [`scripts/install_monthly_beta_task.ps1`](SCRIPTS_REFERENCE.md#scriptsinstall_monthly_beta_taskps1) | ユーティリティ | macro_beta 専用タスクの登録（既定 毎月2日 JST 01:00・窓16時間・上限40時間）。 | scripts/install_monthly_task.ps1 |
+| [`scripts/install_monthly_m1_task.ps1`](SCRIPTS_REFERENCE.md#scriptsinstall_monthly_m1_taskps1) | ユーティリティ | M-1 探索専用タスクの登録（既定 毎月3日 JST 01:00・窓16時間・上限40時間）。 | scripts/install_monthly_task.ps1 |
 | [`scripts/run_backup.py`](SCRIPTS_REFERENCE.md#scriptsrun_backuppy) | バッチ | **週次バックアップの実体**（毎週日曜 JST 21:00・窓2h・#606。骨格は `scripts/batch_common.py` と共有）。 | scripts/batch_common.py, scripts/backup_push.py |
 | [`run_backup.ps1` / `scripts/install_backup_task.ps1`](SCRIPTS_REFERENCE.md#run_backupps1--scriptsinstall_backup_taskps1) | ユーティリティ | 薄い起動口と、タスクスケジューラへの登録（毎週日曜 17:30・上限は窓2時間＋門の待ち8時間）。 | scripts/run_backup.py |
 | [`scripts/render_sync.py`](SCRIPTS_REFERENCE.md#scriptsrender_syncpy) | ユーティリティ | **Render 用の写し（Supabase の Postgres）をローカル正本から丸ごと入れ替える**（#1329・ADR-0081）。本番の Postgres へ書くのはこの1本だけで、書き先は本番の Supabase かつ `finapp_sync` に限る。 | scripts/mirror_common.py, scripts/check_egress_health.py |
