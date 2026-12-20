@@ -161,6 +161,7 @@ td code,p code,li code,dd code{background:var(--bg-sunken);border:1px solid var(
   <a href="/analysis" class="gnav-link">分析</a>
   <a href="/company" class="gnav-link">企業詳細</a>
   <a href="/collection" class="gnav-link">収集</a>
+  <a href="/batches" class="gnav-link">バッチ</a>
   <span class="gnav-spacer"></span>
   <a href="/guide" class="gnav-link gnav-ref active" aria-current="page" style="color:var(--status-good-text)">やさしい解説</a>
   <a href="/models" class="gnav-link gnav-ref" style="color:var(--accent-text)">モデル解説</a>
@@ -183,6 +184,7 @@ td code,p code,li code,dd code{background:var(--bg-sunken);border:1px solid var(
     <a href="#screen-analysis">分析</a>
     <a href="#screen-collection">収集 &amp; スクリーニング</a>
     <a href="#screen-db">DB ビューア</a>
+    <a href="#screen-batches">バッチ</a>
     <div class="toc-section-title">第3部 分析手法</div>
     <a href="#methods">この部の読み方</a>
     <div class="toc-group">銘柄を探す</div>
@@ -386,6 +388,21 @@ td code,p code,li code,dd code{background:var(--bg-sunken);border:1px solid var(
     <li>箱にマウスを載せると、その表の線と相手の表だけが濃くなります。箱をクリックすると、下にその表の中身が開きます。</li>
   </ul>
   <div class="more to-screen">→ 画面を開く：<a href="/db">DB ビューア</a></div>
+</div>
+
+<div class="model-section" id="screen-batches">
+  <h2>バッチ</h2>
+  <h3>📊 何が分かる？</h3>
+  <p>データの収集やモデルの計算は、この PC で決まった時刻に自動で動く「バッチ」が行っています。この画面では、どのバッチが<strong>いま動いているか・前回うまくいったか・次はいつ動くか</strong>が分かります。読むだけの画面で、ここからバッチを動かしたり止めたりはできません。</p>
+  <h3>👀 どこを見る？</h3>
+  <ul>
+    <li><strong>いま</strong>：バッチごとのカードです。青い「実行中」はいま動いているもの、赤い枠は前回失敗したか、途中で落ちた跡が残っているものです。</li>
+    <li><strong>タイムライン</strong>：横が時刻、1 行が 1 つのバッチです。色の帯が実際に動いた時間（緑＝成功・赤＝失敗・黄＝打ち切りや途中で消えたもの・青＝実行中）、点線の枠がこれからの予定です。帯にマウスを載せると、開始・終了と各ステップの結果が出ます。</li>
+    <li><strong>日中キュー</strong>：平日の昼に回す重い計算の順番待ちです。「次に取り出す」の印が付いたものが、次の平日に回ります。</li>
+    <li><strong>足跡と鮮度</strong>：各バッチが最後に走った時刻です。長く走っていないと「古い」になり、毎晩の見張り（watchdog）が知らせを立てます。</li>
+  </ul>
+  <div class="warn-box">実行の記録と日中キューは、バッチが動く PC でだけ見えます。外から見る閲覧用の写しでは、足跡だけが出ます。</div>
+  <div class="more to-screen">→ 画面を開く：<a href="/batches">バッチ</a></div>
 </div>
 
 <!-- ═════════════ 第3部 分析手法 ═════════════ -->

@@ -1,0 +1,246 @@
+"""全バッチの概観（`batch_status`）・状態 md・暦の図・`GET /api/batch/overview` のテスト。
+
+守るのは5点:
+  1. 概観は `WATCHED` の全バッチを同じ順で返し、ログ・マーカー・足跡・日中キューを1つにまとめる
+  2. ログもマーカーも無い環境（Render の写し）でも落ちず、足跡だけで組み立てる（`local: False`）
+  3. 状態 md が書けなくても**バッチは落ちない**（`run_batch` は警告1行で続ける）
+  4. DEPLOYMENT.md の暦の図は `python -m batch_status --calendar` の出力と一致する（貼り直し忘れを拾う）
+  5. API は読むだけで、同じ概観を返す
+
+ログ・マーカーの置き場所は conftest の `batch_activity_sandbox` が tmp へ向けている。
+"""
+import json
+import os
+import re
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+os.environ.setdefault("APP_SECRET_KEY", "test-secret-key")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import api  # noqa: E402
+import batch_activity  # noqa: E402
+import batch_status  # noqa: E402
+from batch_freshness import WATCHED  # noqa: E402
+from scripts import batch_common as bc  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+# conftest は各テストの前に `write_status_md` を止める。収集時（fixture より前）に本物を掴んでおく
+REAL_WRITE_STATUS_MD = batch_status.write_status_md
+
+NOW = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)          # JST 12/20(日) 19:00
+QUEUE = {"items": [{"key": "gate:fin-period", "name": "gate_fin_period", "known": True,
+                    "measured_min": 78.9, "sensitive": True, "next_take": True, "queued": True}],
+         "inflight": None, "blocked_by": None, "notes": [], "budget_each_min": 445.0}
+
+client = TestClient(api.app)
+
+
+def _get(values):
+    return lambda db, key: values.get(key)
+
+
+def _write_log(directory, prefix, day, lines):
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"{prefix}_{day}.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _nightly_log(directory):
+    _write_log(directory, "nightly", "20261219", [
+        "[2026-12-19T08:20:04+00:00] 夜間バッチ開始（正本=ローカル・#503）",
+        "[2026-12-19T08:20:04+00:00] START pipeline: 差分収集",
+        "[2026-12-19T08:41:43+00:00] END   pipeline: exit=0 (21.6分) | ok",
+        "[2026-12-19T08:41:47+00:00] START scores: スコア",
+        "[2026-12-19T08:50:37+00:00] END   scores: exit=1 (8.8分) | boom",
+        "[2026-12-19T08:50:38+00:00] 夜間バッチ終了",
+    ])
+    _write_log(directory, "nightly", "20261220", [
+        "[2026-12-20T08:20:04+00:00] 夜間バッチ開始（正本=ローカル・#503）",
+        "[2026-12-20T08:20:06+00:00] START pipeline: 差分収集",
+    ])
+
+
+def _marker(directory, prefix, beat, step="pipeline"):
+    batch_activity.marker_path(prefix, directory).write_text(json.dumps({
+        "pid": 1, "started_at": "2026-12-20T08:20:04+00:00", "heartbeat_at": beat.isoformat(),
+        "heartbeat_sec": 60, "step": step}), encoding="utf-8")
+
+
+def _overview(directory, **kw):
+    return batch_status.build_overview(now=NOW, directory=directory, get=_get({}),
+                                       queue_reader=lambda: QUEUE, **kw)
+
+
+class TestOverview:
+    def test_every_watched_batch_in_order(self, tmp_path):
+        ov = _overview(tmp_path)
+        assert [b["label"] for b in ov["batches"]] == [w.label for w in WATCHED]
+        assert ov["local"] is True and ov["errors"] == []
+        assert ov["queue"] == QUEUE
+
+    def test_running_batch_and_its_previous_run(self, tmp_path):
+        _nightly_log(tmp_path)
+        _marker(tmp_path, "nightly", NOW - timedelta(seconds=30))
+        night = _overview(tmp_path)["batches"][0]
+        assert night["state"] == "running" and night["step"] == "pipeline"
+        assert [r["outcome"] for r in night["runs"]] == ["failed", "running"]
+        assert night["last"]["outcome"] == "running"
+
+    def test_unfinished_run_without_a_marker_is_interrupted(self, tmp_path):
+        _nightly_log(tmp_path)
+        night = _overview(tmp_path)["batches"][0]
+        assert night["state"] == "idle"
+        assert night["last"]["outcome"] == "interrupted"
+
+    def test_a_marker_without_heartbeat_is_stale(self, tmp_path):
+        _marker(tmp_path, "nightly", NOW - timedelta(hours=2))
+        assert _overview(tmp_path)["batches"][0]["state"] == "stale"
+
+    def test_schedule_comes_from_the_trigger(self, tmp_path):
+        night = _overview(tmp_path)["batches"][0]
+        assert night["schedule"] == "毎日 17:20"
+        assert night["next_at"] == "2026-12-21T08:20:00+00:00"        # JST 12/21 17:20
+        assert night["planned"][0] == "2026-12-21T08:20:00+00:00"
+
+    def test_footprints_are_attached(self, tmp_path):
+        ov = batch_status.build_overview(
+            now=NOW, directory=tmp_path, queue_reader=lambda: QUEUE,
+            get=_get({"nightly_last_run": "2026-12-19T08:50:38+00:00",
+                      "nightly_last_success": "2026-12-19T08:50:38+00:00"}))
+        fp = ov["batches"][0]["footprint"]
+        assert fp["last_run"] == "2026-12-19T08:50:38+00:00" and fp["level"] == "fresh"
+
+    def test_without_logs_it_still_builds_from_footprints(self, tmp_path):
+        """Render の写し: `.logs` が無い。キューも読まない（読めば写しの DB に問い合わせが走る）。"""
+        def no_queue():
+            raise AssertionError("ログの無い環境で日中キューを読んだ")
+
+        ov = batch_status.build_overview(now=NOW, directory=tmp_path / "missing", get=_get({}),
+                                         queue_reader=no_queue)
+        assert ov["local"] is False and ov["queue"] is None and ov["errors"] == []
+        assert all(b["runs"] == [] and b["state"] == "idle" for b in ov["batches"])
+
+    def test_unreadable_parts_become_errors_not_exceptions(self, tmp_path):
+        def broken_get(db, key):
+            raise RuntimeError("db down")
+
+        def broken_queue():
+            raise RuntimeError("queue down")
+
+        ov = batch_status.build_overview(now=NOW, directory=tmp_path, get=broken_get,
+                                         queue_reader=broken_queue)
+        assert len(ov["errors"]) == 2
+        assert all(b["footprint"] is None for b in ov["batches"])
+
+
+class TestStatusMarkdown:
+    def test_markdown_has_table_gantt_and_queue(self, tmp_path):
+        _nightly_log(tmp_path)
+        _marker(tmp_path, "nightly", NOW - timedelta(seconds=30))
+        md = batch_status.render_markdown(_overview(tmp_path))
+        for w in WATCHED:
+            assert f"| {w.label} |" in md
+        assert "| 夜間バッチ | 実行中（pipeline） |" in md
+        assert "```mermaid\ngantt" in md and "section 夜間バッチ" in md
+        assert ":crit," in md                    # 失敗した 12/19 の実行
+        assert "gate:fin-period" in md
+
+    def test_mermaid_labels_have_no_separator_characters(self):
+        label = batch_status._mermaid_label("成功 19日17:20 #1501; x")
+        assert ":" not in label and "#" not in label and ";" not in label
+        assert "17時20分" in label
+
+    def test_write_never_raises(self, tmp_path, monkeypatch):
+        def boom(**kw):
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(batch_status, "build_overview", boom)
+        note = REAL_WRITE_STATUS_MD(out=tmp_path / "s.md")
+        assert note and "db down" in note
+        assert not (tmp_path / "s.md").exists()
+
+    def test_write_replaces_the_file(self, tmp_path, monkeypatch):
+        ov = _overview(tmp_path)
+        monkeypatch.setattr(batch_status, "build_overview", lambda **kw: ov)
+        out = tmp_path / "BATCH_STATUS.md"
+        out.write_text("old", encoding="utf-8")
+        assert REAL_WRITE_STATUS_MD(out=out) is None
+        assert out.read_text(encoding="utf-8").startswith("# ローカルバッチの状態")
+        assert not out.with_name(out.name + ".tmp").exists()
+
+    def test_default_place_follows_the_sandbox(self):
+        """置き場所は呼ぶたびに `batch_activity.LOG_DIR` から決める（テストが本物の md を書き換えない）。"""
+        assert batch_status.status_md_path().parent == batch_activity.LOG_DIR
+
+
+class TestTheBatchSurvivesTheStatusMarkdown:
+    def test_a_failing_md_writer_only_warns(self, tmp_path, monkeypatch):
+        class _Proc:
+            returncode = 0
+            pid = 0
+
+            def wait(self, timeout=None):
+                return 0
+
+        def boom(*a, **kw):
+            raise RuntimeError("md broke")
+
+        monkeypatch.setattr(bc.subprocess, "Popen", lambda argv, **kw: _Proc())
+        monkeypatch.setattr(batch_status, "write_status_md", boom)
+        spec = bc.BatchSpec(name="テストバッチ", log_prefix="nightly", key_run="k_run",
+                            key_success="k_ok", job_label="test", issue_title="t {failed}",
+                            headline="h")
+        log = tmp_path / "b.log"
+        hooks = bc.Hooks(log_path=lambda: log, record_footprint=lambda results: None,
+                         notify=lambda results, log: None)
+        failed = bc.run_batch(spec, [bc.Step("s1", ("x",), why="t")], hooks, argv=["--no-issue"])
+        assert failed == 0
+        text = log.read_text(encoding="utf-8")
+        assert text.count("[warn] 状態 md を書けない: md broke") == 2      # 開始時と終了時
+        assert "テストバッチ終了" in text
+
+
+class TestCalendar:
+    def test_deployment_md_has_the_generated_calendar(self):
+        text = (ROOT / "docs" / "DEPLOYMENT.md").read_text(encoding="utf-8")
+        m = re.search(r"<!-- batch-calendar:start -->\n(.*?)\n<!-- batch-calendar:end -->", text, re.S)
+        assert m, "DEPLOYMENT.md に暦の図のマーカーが無い"
+        assert m.group(1) == batch_status.calendar_mermaid(), (
+            "暦の図が古い。`python -m batch_status --calendar` の出力を DEPLOYMENT.md のマーカーの間へ貼り直す")
+
+    def test_every_scheduled_batch_is_drawn(self):
+        cal = batch_status.calendar_mermaid()
+        for w in WATCHED:
+            assert f"section {batch_status._mermaid_label(w.label)}" in cal, w.label
+
+
+@pytest.fixture
+def api_db(db):
+    api.app.dependency_overrides[api.get_db] = lambda: db
+    yield db
+    api.app.dependency_overrides.clear()
+
+
+class TestOverviewEndpoint:
+    def test_without_logs_returns_footprints_only(self, api_db):
+        body = client.get("/api/batch/overview").json()
+        assert body["local"] is False and body["queue"] is None
+        assert [b["label"] for b in body["batches"]] == [w.label for w in WATCHED]
+        assert "writes_blocked" in body
+
+    def test_local_returns_runs_and_queue(self, api_db, monkeypatch):
+        directory = batch_activity.LOG_DIR
+        _nightly_log(directory)
+        monkeypatch.setattr(batch_status, "daytime_queue", lambda db=None, today=None: QUEUE)
+        body = client.get("/api/batch/overview").json()
+        assert body["local"] is True and body["queue"] == QUEUE
+        night = body["batches"][0]
+        assert night["runs"] and night["runs"][0]["steps"][0]["name"] == "pipeline"
+
+    def test_page_is_served(self):
+        r = client.get("/batches")
+        assert r.status_code == 200 and "/static/js/batches.js" in r.text

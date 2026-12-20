@@ -27,6 +27,7 @@ HELP_LINKS = {
     "company.html": "screen-company",
     "collection.html": "screen-collection",
     "db.html": "screen-db",
+    "batches.html": "screen-batches",
 }
 
 # 空振り検知の下限（正規表現や走査が壊れて 0 件になったとき「切れ無し」で静かに通るのを防ぐ）

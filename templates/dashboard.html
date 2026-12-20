@@ -62,7 +62,7 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
   .nav-grid{grid-template-columns:1fr}
   /* `.nav-grid-main{1fr 1fr}` はこのメディアクエリより後ろに書かれていて勝つので、
      詳細度を上げて1列に戻す（無いと入口カードが 375px で2列に詰まる） */
-  .nav-grid.nav-grid-main{grid-template-columns:1fr}
+  .nav-grid.nav-grid-main,.nav-grid.nav-grid-sub{grid-template-columns:1fr}
   .sched-grid{grid-template-columns:1fr 1fr}
 }
 @media (max-width: 480px){
@@ -106,7 +106,7 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 .nav-btn-outline{background:transparent;border:1px solid var(--border-muted);color:var(--text-secondary)}
 .nav-btn-outline:hover{background:var(--bg-hover);color:var(--text)}
 .nav-grid-main{grid-template-columns:1fr 1fr}
-.nav-grid-sub{grid-template-columns:1fr}
+.nav-grid-sub{grid-template-columns:1fr 1fr}
 .aux-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:28px}
 .aux-card{background:var(--bg-sunken);border:1px solid var(--border-subtle);border-radius:10px;padding:14px 16px;display:flex;align-items:center;gap:12px;text-decoration:none;transition:border-color .2s}
 .aux-card:hover{border-color:var(--border-muted)}
@@ -275,6 +275,28 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
       <a href="/collection" class="nav-btn">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
         収集ページを開く
+      </a>
+    </div>
+
+    <!-- バッチの状態（読むだけ） -->
+    <div class="nav-card">
+      <div class="nav-card-title">
+        <div class="nav-card-icon icon-neutral">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4M7 13h5M7 17h9"/></svg>
+        </div>
+        バッチ
+      </div>
+      <div class="nav-card-desc">
+        夜間・日中・月次などの自動バッチが、いま動いているか・前回うまくいったか・次はいつ動くかを見る画面です。読むだけで、ここからは動かしません。
+      </div>
+      <ul class="feature-list">
+        <li>バッチごとの状態と前回の結果</li>
+        <li>過去 3〜7 日の実行と、この先の予定のタイムライン</li>
+        <li>日中キューの順番と、最後に走った時刻（足跡）</li>
+      </ul>
+      <a href="/batches" class="nav-btn">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14M12 5l7 7-7 7"/></svg>
+        バッチの状態を見る
       </a>
     </div>
   </div>

@@ -70,6 +70,76 @@ KEY_LAST_SUCCESS = "watchdog_last_success"
 # MultipleInstances IgnoreNew の下ではハングした1本が翌日を抑止するため。
 SELF_WINDOW_MIN = 15
 
+# watchdog の起動時刻（JST・`install_watchdog_task.ps1` の既定 `-Time`）。`tests/test_batch_schedule.py` が照合する。
+SELF_TRIGGER_TIME = "20:00"
+
+# 暦（タスクスケジューラのトリガ）を数える時刻帯。トリガは JST の壁時計で登録してある。
+JST = timezone(timedelta(hours=9))
+
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+_WEEKDAY_JA = {"Monday": "月", "Tuesday": "火", "Wednesday": "水", "Thursday": "木",
+               "Friday": "金", "Saturday": "土", "Sunday": "日"}
+
+
+@dataclass(frozen=True)
+class Trigger:
+    """タスクスケジューラのトリガ1本（JST）。**値は各 `run_*.py` の定数から受け取り、書き写さない。**
+
+    `kind` は `daily` / `weekly`（`days` は英語の曜日名）/ `monthly`（`days` は日付）。
+    読み手は暦の文言・次の予定（画面と状態 md）と暦の図（`batch_status --calendar`）。
+    ps1 の既定と食い違わないことは `tests/test_batch_schedule.py` が照合する。
+    """
+    kind: str
+    time: str                      # "HH:MM"
+    days: tuple = ()
+
+    def __post_init__(self):
+        assert self.kind in ("daily", "weekly", "monthly"), self.kind
+        if self.kind == "weekly":
+            assert self.days and all(d in _WEEKDAYS for d in self.days), self.days
+
+    @property
+    def minutes(self) -> int:
+        h, m = self.time.split(":")
+        return int(h) * 60 + int(m)
+
+    def text(self) -> str:
+        """「毎日 17:20」「平日 08:00」「毎週日曜 21:00」「毎月1日 01:00」。"""
+        if self.kind == "daily":
+            return f"毎日 {self.time}"
+        if self.kind == "monthly":
+            return f"毎月{'・'.join(str(d) for d in self.days)}日 {self.time}"
+        if tuple(self.days) == _WEEKDAYS[:5]:
+            return f"平日 {self.time}"
+        return f"毎週{'・'.join(_WEEKDAY_JA[d] for d in self.days)}曜 {self.time}"
+
+    def fires_on(self, day) -> bool:
+        """JST の日付 `day` にこのトリガが起きるか（祝日は区別しない＝タスクは起動する）。"""
+        if self.kind == "daily":
+            return True
+        if self.kind == "weekly":
+            return _WEEKDAYS[day.weekday()] in self.days
+        return day.day in self.days
+
+    def fires_between(self, start: datetime, end: datetime) -> list[datetime]:
+        """`start` 以上 `end` 未満の起動時刻（UTC）。暦の帯を描くのに使う。"""
+        out = []
+        day = start.astimezone(JST).date() - timedelta(days=1)
+        last = end.astimezone(JST).date()
+        h, m = divmod(self.minutes, 60)
+        while day <= last:
+            if self.fires_on(day):
+                at = datetime(day.year, day.month, day.day, h, m, tzinfo=JST).astimezone(timezone.utc)
+                if start <= at < end:
+                    out.append(at)
+            day += timedelta(days=1)
+        return out
+
+    def next_after(self, now: datetime) -> Optional[datetime]:
+        """`now` より後の最初の起動時刻（UTC）。月次でも 62 日先まで探せば必ず見つかる。"""
+        hits = self.fires_between(now + timedelta(seconds=1), now + timedelta(days=62))
+        return hits[0] if hits else None
+
 
 @dataclass(frozen=True)
 class Watched:
@@ -88,6 +158,9 @@ class Watched:
     # `monthly_last_success` は設計上ずっと古い。watchdog は自分の失敗（通知経路が死んだ晩）を起票できない
     # ので、成功の足跡で翌朝の画面に出すしか観測点が無い。
     success_follows_run: bool = False
+    # 起動の暦（`Trigger`）。次の予定・暦の図に使う。判定（閾値）には使わない——閾値は観測時刻に
+    # 依存しない `cadence + 窓` の導出のまま（ADR-0042）。
+    trigger: Optional[Trigger] = None
 
     @property
     def stale_h(self) -> float:
@@ -114,6 +187,7 @@ WATCHED: tuple[Watched, ...] = (
         issue_title="[ops] ローカル夜間バッチが走っていない",
         task_name="financial_app-nightly",
         log_prefix="nightly",
+        trigger=Trigger("daily", run_nightly.TRIGGER_TIME),
     ),
     Watched(
         label="月次バッチ",
@@ -124,6 +198,7 @@ WATCHED: tuple[Watched, ...] = (
         issue_title="[ops] ローカル月次バッチが走っていない",
         task_name="financial_app-monthly",
         log_prefix="monthly",
+        trigger=Trigger("monthly", run_monthly.TRIGGER_TIME, (run_monthly.TRIGGER_DAY,)),
     ),
     Watched(
         label="月次バッチ（マクロ・ベータ）",
@@ -136,6 +211,7 @@ WATCHED: tuple[Watched, ...] = (
         issue_title="[ops] ローカルのマクロ・ベータ推論バッチが走っていない",
         task_name="financial_app-monthly-beta",
         log_prefix="monthly_beta",
+        trigger=Trigger("monthly", run_monthly_beta.TRIGGER_TIME, (run_monthly_beta.TRIGGER_DAY,)),
     ),
     Watched(
         label="月次バッチ（M-1 探索）",
@@ -148,6 +224,7 @@ WATCHED: tuple[Watched, ...] = (
         issue_title="[ops] ローカルのマクロ×リスク-リターン探索バッチが走っていない",
         task_name="financial_app-monthly-m1",
         log_prefix="monthly_m1",
+        trigger=Trigger("monthly", run_monthly_m1.TRIGGER_TIME, (run_monthly_m1.TRIGGER_DAY,)),
     ),
     Watched(
         label="週次バックアップ",
@@ -160,6 +237,7 @@ WATCHED: tuple[Watched, ...] = (
         issue_title="[ops] ローカルのバックアップバッチが走っていない",
         task_name="financial_app-backup",
         log_prefix="backup",
+        trigger=Trigger("weekly", run_backup.TRIGGER_TIME, (run_backup.TRIGGER_WEEKDAY,)),
     ),
     Watched(
         label="日中バッチ",
@@ -175,6 +253,7 @@ WATCHED: tuple[Watched, ...] = (
         issue_title="[ops] ローカル日中バッチが走っていない",
         task_name="financial_app-daytime",
         log_prefix="daytime",
+        trigger=Trigger("weekly", run_daytime.TRIGGER_TIME, run_daytime.TRIGGER_WEEKDAYS),
     ),
     Watched(
         label="Render 用の写しの同期",
@@ -187,6 +266,7 @@ WATCHED: tuple[Watched, ...] = (
         issue_title="[ops] ローカルの Render 用の写しの同期バッチが走っていない",
         task_name="financial_app-render-sync",
         log_prefix=run_render_sync.LOG_PREFIX,
+        trigger=Trigger("daily", run_render_sync.TRIGGER_TIME),
     ),
     Watched(
         label="watchdog 自身",
@@ -198,6 +278,7 @@ WATCHED: tuple[Watched, ...] = (
         issue_title="[ops] watchdog 自身が走っていなかった",
         task_name="financial_app-watchdog",
         log_prefix="watchdog",
+        trigger=Trigger("daily", SELF_TRIGGER_TIME),
         missing_is_problem=False,
     ),
 )

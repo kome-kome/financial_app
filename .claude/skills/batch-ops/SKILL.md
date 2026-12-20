@@ -33,6 +33,11 @@ python -m scripts.check_batch_freshness             # 判定（停止・夜間�
 ./run_watchdog.ps1 -DryRun -Now 2026-08-28T00:00:00+00:00   # 欠落を再現（DB を汚さない）
 ./scripts/install_watchdog_task.ps1                 # タスクスケジューラへ登録（毎日 JST 20:00）
 
+# 全バッチの状態（読むだけ）。画面は /batches、md は .logs/BATCH_STATUS.md（各バッチの開始・終了時に自動で書き直す）
+python -m batch_status                              # 状態 md の中身を標準出力へ
+python -m batch_status --write                      # .logs/BATCH_STATUS.md を手で作り直す
+python -m batch_status --calendar                   # 暦の図（起動時刻や窓を動かしたら DEPLOYMENT.md のマーカーの間へ貼り直す）
+
 # 夜間 producer の診断値（選ばれた α・OOF 成績・業種別統計）を夜をまたいで読む（#726・ADR-0061）。読み取り専用
 # **DB を手で引かない**。no-context-change の夜は並び依存の「調べる候補」であって断定ではない
 python -m scripts.nightly_diag_report                     # 値が動いた夜だけ（原因の候補つき）

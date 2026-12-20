@@ -63,6 +63,56 @@
 | **日曜 21:00** | `financial_app-backup`（`run_backup.ps1` → `scripts/run_backup.py`） | 毎週 | `scripts/backup_push.py --apply --dest storage`（17表を `--compress=9` でダンプ → Storage へ） | 夜間バッチと**別タスク**にする（遅延が道連れにならない）。実測 38.1MB/世代・所要は数分規模だが、窓2時間・ステップ予算90分は**窓から導出**する（ADR-0040・実測へ寄せると伸びた週に打ち切られて世代が残らない）。自動化前は手動 CLI で、実効 RPO が「最後に人が思い出した日」だった（#606）。夜間バッチ（17:20 開始・実測約70分）とは時間帯が重ならない |
 | **21:30** | `financial_app-render-sync`（`run_render_sync.ps1` → `scripts/run_render_sync.py`） | 毎日 | `scripts/render_sync.py --apply`（Render が読む表を Supabase の写しへ丸ごと入れ替え・#1329・[ADR-0081](adr/0081-render-replica-is-replaced-nightly-from-local.md)） | 夜間バッチの成果を写すのでその後。夜間バッチの最後のステップにしないのは、Supabase 側の失敗でローカルの `nightly_last_success` が進まなくなるから。窓1時間・予算30分は窓から導出。他のバッチが走っていれば始めずに exit 3（翌晩に回る）。使い捨てクラスタでの予行は書き出し 1.6分・流し込み 1.0分・照合 0.1分（2026-11-29）。**登録は初回の手動同期で Usage の Egress が増えないと確かめてから**（`scripts/install_render_sync_task.ps1`・管理者） |
 
+**暦の図**（帯の長さは**窓**＝タスクの打ち切りまでの上限で、実測の所要ではない。`python -m batch_status --calendar` が各 `run_*.py` の起動時刻と窓から作るので、手で直さず貼り直す。食い違いは `tests/test_batch_status.py` が拾う。いまの状態と過去の実行は画面 `/batches` と `.logs/BATCH_STATUS.md`）
+
+<!-- batch-calendar:start -->
+```mermaid
+gantt
+  title 毎日・毎週のバッチ（JST・帯の長さは窓）
+  dateFormat YYYY-MM-DD HH:mm
+  axisFormat %H:%M
+  section 日中バッチ
+  平日 08時00分・窓8時間 :active, 2000-01-01 08:00, 2000-01-01 16:00
+  section 夜間バッチ
+  毎日 17時20分・窓6時間 :active, 2000-01-01 17:20, 2000-01-01 23:20
+  section watchdog 自身
+  毎日 20時00分・窓15分 :active, 2000-01-01 20:00, 2000-01-01 20:15
+  section 週次バックアップ
+  毎週日曜 21時00分・窓2時間 :active, 2000-01-01 21:00, 2000-01-01 23:00
+  section Render 用の写しの同期
+  毎日 21時30分・窓1時間 :active, 2000-01-01 21:30, 2000-01-01 22:30
+```
+
+```mermaid
+gantt
+  title 月初の3日間（JST・帯の長さは窓）
+  dateFormat YYYY-MM-DD HH:mm
+  axisFormat %d日 %H:%M
+  section 月次バッチ
+  毎月1日 01時00分・窓16時間 :crit, 2000-01-01 01:00, 2000-01-01 17:00
+  section 月次バッチ（マクロ・ベータ）
+  毎月2日 01時00分・窓16時間 :crit, 2000-01-02 01:00, 2000-01-02 17:00
+  section 月次バッチ（M-1 探索）
+  毎月3日 01時00分・窓16時間 :crit, 2000-01-03 01:00, 2000-01-03 17:00
+  section 日中バッチ
+  1日 08時00分（平日なら） :active, 2000-01-01 08:00, 2000-01-01 16:00
+  2日 08時00分（平日なら） :active, 2000-01-02 08:00, 2000-01-02 16:00
+  3日 08時00分（平日なら） :active, 2000-01-03 08:00, 2000-01-03 16:00
+  section 夜間バッチ
+  1日 17時20分 :active, 2000-01-01 17:20, 2000-01-01 23:20
+  2日 17時20分 :active, 2000-01-02 17:20, 2000-01-02 23:20
+  3日 17時20分 :active, 2000-01-03 17:20, 2000-01-03 23:20
+  section watchdog 自身
+  1日 20時00分 :active, 2000-01-01 20:00, 2000-01-01 20:15
+  2日 20時00分 :active, 2000-01-02 20:00, 2000-01-02 20:15
+  3日 20時00分 :active, 2000-01-03 20:00, 2000-01-03 20:15
+  section Render 用の写しの同期
+  1日 21時30分 :active, 2000-01-01 21:30, 2000-01-01 22:30
+  2日 21時30分 :active, 2000-01-02 21:30, 2000-01-02 22:30
+  3日 21時30分 :active, 2000-01-03 21:30, 2000-01-03 22:30
+```
+<!-- batch-calendar:end -->
+
 **年次（手作業・Issue テンプレート `topix-annual-review`・#1014）**
 
 | 時期 | 作業 | 期限の出どころ | 見張り |

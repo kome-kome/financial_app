@@ -928,6 +928,7 @@ def run_batch(spec: BatchSpec, steps: Sequence[Step], hooks: Hooks,
     with Runner(log, on_beat=marker.beat) as runner:
         marker.warn = lambda msg: runner.write(f"[warn] {msg}")
         marker.start()
+        _refresh_status_md(runner)
         try:
             runner.write("=" * 70)
             runner.write(f"[{utc_now_iso()}] {spec.name}開始（正本=ローカル・#503）")
@@ -954,8 +955,25 @@ def run_batch(spec: BatchSpec, steps: Sequence[Step], hooks: Hooks,
         finally:
             # 例外で抜けても消す（残ると期限切れまで画面の重い分析を止め続ける）
             marker.clear()
+            _refresh_status_md(runner)
 
     return sum(1 for c in results.values() if c != 0)
+
+
+def _refresh_status_md(runner: "Runner") -> None:
+    """`.logs/BATCH_STATUS.md`（全バッチの状態・`batch_status`）を書き直す。**バッチを落とさない**。
+
+    書くのは開始時（マーカーを立てた直後）と終了時（消した直後）。md は人が開いて読むものなので、
+    ここで失敗しても警告1行に留める（足跡・起票の経路とは無関係）。テストは conftest が
+    `batch_status.write_status_md` を差し替え、本物の DB と md に触れない。
+    """
+    try:
+        import batch_status
+        note = batch_status.write_status_md()
+    except Exception as e:      # noqa: BLE001 — 表示のためにバッチを止めない
+        note = f"状態 md を書けない: {e}"
+    if note:
+        runner.write(f"[warn] {note}")
 
 
 # 値に機微が入りうる環境変数名の手掛かり。**プレフィックス一致で全部出す**方針なので、

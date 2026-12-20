@@ -1,0 +1,219 @@
+"""ローカルバッチの実行履歴を `.logs/<prefix>_YYYYMMDD.log` から読む（読み取り専用）。
+
+## なぜ新しい記録を作らずログを読むのか
+
+ログの骨格の行（`[UTC] <名前>開始` / `[UTC] START <step>:` / `[UTC] END   <step>: exit=N (M.M分)` /
+`[UTC] <名前>終了`）を書くのは `scripts/batch_common.run_batch` と `Runner` だけで、全ローカルバッチが
+そこを通る。別に履歴の表（jsonl 等）を足すと書き手が2つになり、片方だけ書き損じたときに
+画面とログが食い違う。**書き手が1つの既存の記録を読む**方が、食い違いが構造的に起きない。
+
+## 読むのは骨格の行だけ
+
+子プロセスの出力はログへ直結されている（`Runner.run`）ので、ログには子の行も混ざる。
+骨格の行は**秒まで入った UTC の ISO 時刻**で始まる（`utc_now_iso()`）——子の行（`[17:20:08] ...` など）
+と形で区別できるので、正規表現をその形に固定し、それ以外は読まない。書式は
+`tests/test_batch_history.py` が **`Runner` に本物の行を書かせてから読む**往復で縛る
+（推測で書いた検体は、本物を読めないことを検出できない）。
+
+## 守ること
+
+- **書かない・DB に触れない**（API と状態 md の両方から呼ぶ）。`scripts/` を import しない。
+- 置き場所は `batch_activity.LOG_DIR` を**呼ぶたびに**読む（テストの差し替えが効くように）。
+- 読めない・壊れた行は飛ばす。画面のために例外を外へ出さない。
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Iterable, Optional
+
+_ISO = r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\+00:00|Z))"
+_RUN_START = re.compile(rf"^\[{_ISO}\] (.+?)開始（")
+_RUN_END = re.compile(rf"^\[{_ISO}\] (.+?)終了$")
+_STEP_START = re.compile(rf"^\[{_ISO}\] START (\S+?): ")
+_STEP_END = re.compile(rf"^\[{_ISO}\] END\s+(\S+?): exit=(-?\d+) \(([\d.]+)分\)")
+_STEP_SKIP = re.compile(rf"^\[{_ISO}\] SKIP\s+(\S+?): ")
+_FILE_DATE = re.compile(r"_(\d{8})\.log$")
+
+# `batch_common.TIMEOUT_EXIT`。ここで scripts を import しない（API から読むため）ので値を置き、
+# `tests/test_batch_history.py` が `batch_common` と一致することを照合する。
+TIMEOUT_EXIT = 124
+
+# 1回の実行が日をまたいで続きうる長さ（日）。月次は窓 16 時間なので、2 日前のファイルまで見れば足りる。
+LOOKBACK_EXTRA_DAYS = 2
+
+
+@dataclass
+class StepRun:
+    name: str
+    start: Optional[datetime] = None
+    end: Optional[datetime] = None
+    exit: Optional[int] = None
+    minutes: Optional[float] = None
+    skipped: bool = False
+
+    def to_dict(self) -> dict:
+        return {"name": self.name, "start": _iso(self.start), "end": _iso(self.end),
+                "exit": self.exit, "minutes": self.minutes, "skipped": self.skipped}
+
+
+@dataclass
+class Run:
+    log_prefix: str
+    name: str
+    start: datetime
+    end: Optional[datetime] = None
+    file: str = ""
+    steps: list[StepRun] = field(default_factory=list)
+
+    def outcome(self, running: bool = False) -> str:
+        """`running` / `ok` / `failed` / `timeout` / `interrupted` / `empty` のどれか。
+
+        - `interrupted`: 終了の行が無く、いま走ってもいない＝プロセスごと消えた（窓の打ち切り・電源断）
+        - `empty`: 終わったがステップが1つも走らなかった（日中枠の見送りの日など）
+        - `timeout`: 予算で打ち切られたステップがあり、それ以外の失敗は無い
+        """
+        if self.end is None:
+            return "running" if running else "interrupted"
+        done = [s for s in self.steps if s.exit is not None]
+        if not done:
+            return "empty"
+        codes = [s.exit for s in done]
+        if all(c == 0 for c in codes):
+            return "ok"
+        if all(c in (0, TIMEOUT_EXIT) for c in codes):
+            return "timeout"
+        return "failed"
+
+    def to_dict(self, running: bool = False) -> dict:
+        return {"log_prefix": self.log_prefix, "name": self.name,
+                # 試し実行（`run_monthly_beta --trial`）は同じログに並ぶが、足跡を残さない別物
+                "trial": self.name.startswith("試し実行"),
+                "start": _iso(self.start), "end": _iso(self.end), "file": self.file,
+                "outcome": self.outcome(running),
+                "steps": [s.to_dict() for s in self.steps]}
+
+
+def _iso(dt: Optional[datetime]) -> Optional[str]:
+    return dt.isoformat() if dt else None
+
+
+def _ts(raw: str) -> datetime:
+    return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+
+
+def parse_lines(lines: Iterable[str], log_prefix: str, file: str = "") -> list[Run]:
+    """ログの行から実行の並びを作る。1ファイルに複数回の実行があっても実行ごとに分ける。
+
+    開始の行より前の行（日中枠の `[calendar]` 注記など）は捨てる。開始の行が来るたびに新しい実行を始め、
+    前の実行に終了の行が無ければ終わりは不明のまま残す（＝途中で消えた、または走っている）。
+    """
+    runs: list[Run] = []
+    cur: Optional[Run] = None
+    open_steps: dict[str, StepRun] = {}
+    for raw in lines:
+        line = raw.rstrip("\r\n")
+        if not line.startswith("[20"):
+            continue
+        m = _RUN_START.match(line)
+        if m:
+            cur = Run(log_prefix=log_prefix, name=m.group(2), start=_ts(m.group(1)), file=file)
+            runs.append(cur)
+            open_steps = {}
+            continue
+        if cur is None:
+            continue
+        m = _STEP_START.match(line)
+        if m:
+            step = StepRun(name=m.group(2), start=_ts(m.group(1)))
+            cur.steps.append(step)
+            open_steps[step.name] = step
+            continue
+        m = _STEP_END.match(line)
+        if m:
+            name = m.group(2)
+            step = open_steps.pop(name, None)
+            if step is None:                       # START を取りこぼした（ここでは起きないはず）
+                step = StepRun(name=name)
+                cur.steps.append(step)
+            step.end = _ts(m.group(1))
+            step.exit = int(m.group(3))
+            step.minutes = float(m.group(4))
+            continue
+        m = _STEP_SKIP.match(line)
+        if m:
+            cur.steps.append(StepRun(name=m.group(2), start=_ts(m.group(1)),
+                                     end=_ts(m.group(1)), skipped=True))
+            continue
+        m = _RUN_END.match(line)
+        if m and m.group(2) == cur.name:
+            cur.end = _ts(m.group(1))
+            open_steps = {}
+            continue
+    return runs
+
+
+# path -> (mtime_ns, size, runs)。ログは追記だけなので、大きさと更新時刻が同じなら中身も同じ。
+_CACHE: dict[str, tuple[int, int, list[Run]]] = {}
+
+
+def read_file(path: Path, log_prefix: str) -> list[Run]:
+    """1ファイルぶんの実行。読めなければ空。(mtime, size) が変わらない限りキャッシュを返す。"""
+    try:
+        st = path.stat()
+    except OSError:
+        return []
+    key = str(path)
+    hit = _CACHE.get(key)
+    if hit and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+        return hit[2]
+    try:
+        # 実行中のログは別プロセスが書いている。Windows でも読み取りは共有で開ける。
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            runs = parse_lines(fh, log_prefix, file=path.name)
+    except OSError:
+        return []
+    _CACHE[key] = (st.st_mtime_ns, st.st_size, runs)
+    return runs
+
+
+def _log_dir(log_dir: Optional[Path]) -> Path:
+    if log_dir is not None:
+        return log_dir
+    import batch_activity                  # 呼ぶたびに読む（テストの差し替えを効かせる）
+    return batch_activity.LOG_DIR
+
+
+def runs_since(log_prefix: str, since: datetime, log_dir: Optional[Path] = None) -> list[Run]:
+    """`since`（UTC）以降に**かかっている**実行を古い順に。終わっていない実行も含む。
+
+    ファイル名の日付はローカル時刻で切ってある（`batch_common.log_path`）ので、日をまたいだ実行を
+    取りこぼさないよう `LOOKBACK_EXTRA_DAYS` だけ前のファイルから読む。
+    """
+    d = _log_dir(log_dir)
+    first = (since.astimezone() - timedelta(days=LOOKBACK_EXTRA_DAYS)).strftime("%Y%m%d")
+    try:
+        files = sorted(d.glob(f"{log_prefix}_*.log"))
+    except OSError:
+        return []
+    out: list[Run] = []
+    for path in files:
+        m = _FILE_DATE.search(path.name)
+        # `monthly_beta_*.log` が `monthly_*` の glob に掛かるので、接頭辞の直後が日付のものだけ読む
+        if not m or path.name != f"{log_prefix}_{m.group(1)}.log" or m.group(1) < first:
+            continue
+        for run in read_file(path, log_prefix):
+            if (run.end or datetime.max.replace(tzinfo=timezone.utc)) >= since:
+                out.append(run)
+    out.sort(key=lambda r: r.start)
+    return out
+
+
+def latest_run(log_prefix: str, now: Optional[datetime] = None, days: int = 40,
+               log_dir: Optional[Path] = None) -> Optional[Run]:
+    """直近 `days` 日で最後に始まった実行（月次でも前回が入るよう既定は 40 日）。"""
+    now = now or datetime.now(timezone.utc)
+    runs = runs_since(log_prefix, now - timedelta(days=days), log_dir)
+    return runs[-1] if runs else None

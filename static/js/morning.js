@@ -95,6 +95,7 @@ function batchCard(b) {
     ...others.map(r => `${esc(r.label)}: ${when(r.last_run || '未実行')}`
       + (r.level === 'fresh' ? '' : `（${LEVEL_LABEL[r.level] || '要確認'}）`)),
     b.command ? `手動実行 <code>${esc(b.command)}</code>` : '',
+    '<a href="/batches">全バッチの状態（バッチ画面）→</a>',
   ].filter(Boolean).join('<br>');
   return freshCard('夜間バッチ', b.level, night.last_run || '未実行', sub, b.url);
 }

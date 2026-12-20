@@ -152,6 +152,8 @@ WINDOW_MIN = 8 * 60
 # 起動時刻（`install_daytime_task.ps1` の既定 `-Time 08:00`）。月次と重なる日の導出に使う
 # （#681）。`tests/test_run_daytime.py` が ps1 側の既定と突き合わせる。
 TRIGGER_TIME = "08:00"
+# 起動する曜日（`install_daytime_task.ps1` の既定 `-DaysOfWeek`）。祝日も起動はする（取り出す仕事を絞るだけ）。
+TRIGGER_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday")
 
 # 平日トリガの正常な最長間隔（金 -> 月の 72時間）。`batch_freshness.WATCHED` と暦の
 # producer（`SCHEDULE_CADENCE_H`）が共有する。

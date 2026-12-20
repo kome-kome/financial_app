@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>バッチ（読むだけ）</title>
+<script src="/static/js/theme-init.js"></script>
+<style>
+:root{
+  --bg:#0f1117;--bg-elevated:#1a1d2e;--bg-sunken:#0f1117;--bg-hover:#1e293b;
+  --border:#2d3154;--border-muted:#334155;--border-subtle:#1e2235;
+  --text:#e2e8f0;--text-secondary:#94a3b8;--text-muted:#8291a7;--text-body:#cbd5e1;
+  --accent:#7c3aed;--accent-hover:#6d28d9;--accent-text:#a78bfa;
+  --accent-soft-bg:#312e81;--accent-soft-text:#c4b5fd;--accent-deep-bg:#2e1065;
+  --status-good:#10b981;--status-good-bg:#052e16;--status-good-text:#86efac;
+  --status-bad:#ef4444;--status-bad-bg:#450a0a;--status-bad-text:#fca5a5;
+  --status-warn:#f59e0b;--status-warn-bg:#451a03;--status-warn-text:#fcd34d;
+  --status-info:#60a5fa;--status-info-bg:#1e3a5f;--status-info-text:#93c5fd;
+  --val-up:#3b82f6;--val-up-bg:#1e3a5f;--val-up-text:#93c5fd;
+  --val-down:#ef4444;--val-down-bg:#450a0a;--val-down-text:#fca5a5;
+  --val-neutral:#10b981;--val-neutral-bg:#052e16;--val-neutral-text:#86efac;
+  --shadow-color:rgba(0,0,0,.4);
+  --chart-blue:#60a5fa;--chart-sky:#38bdf8;--chart-cyan:#22d3ee;--chart-teal:#2dd4bf;--chart-indigo:#818cf8;--chart-violet:#a78bfa;--chart-green:#34d399;
+  --chart-amber:#f59e0b;--chart-yellow:#fbbf24;--chart-orange:#fb923c;--chart-red:#f87171;--chart-pink:#f472b6;--chart-slate:#8291a7;
+}
+:root[data-theme="light"]{
+  --bg:#f8fafc;--bg-elevated:#ffffff;--bg-sunken:#f1f5f9;--bg-hover:#e2e8f0;
+  --border:#e2e8f0;--border-muted:#cbd5e1;--border-subtle:#e5e7eb;
+  --text:#0f172a;--text-secondary:#475569;--text-muted:#56657a;--text-body:#334155;
+  --accent:#7c3aed;--accent-hover:#6d28d9;--accent-text:#6d28d9;
+  --accent-soft-bg:#ede9fe;--accent-soft-text:#6d28d9;--accent-deep-bg:#ddd6fe;
+  --status-good:#059669;--status-good-bg:#d1fae5;--status-good-text:#065f46;
+  --status-bad:#dc2626;--status-bad-bg:#fee2e2;--status-bad-text:#991b1b;
+  --status-warn:#d97706;--status-warn-bg:#fef3c7;--status-warn-text:#92400e;
+  --status-info:#2563eb;--status-info-bg:#dbeafe;--status-info-text:#1e40af;
+  --val-up:#2563eb;--val-up-bg:#dbeafe;--val-up-text:#1e40af;
+  --val-down:#dc2626;--val-down-bg:#fee2e2;--val-down-text:#991b1b;
+  --val-neutral:#059669;--val-neutral-bg:#d1fae5;--val-neutral-text:#065f46;
+  --shadow-color:rgba(0,0,0,.12);
+  --chart-blue:#2563eb;--chart-sky:#0369a1;--chart-cyan:#0e7490;--chart-teal:#0f766e;--chart-indigo:#4f46e5;--chart-violet:#7c3aed;--chart-green:#047857;
+  --chart-amber:#b45309;--chart-yellow:#a16207;--chart-orange:#c2410c;--chart-red:#dc2626;--chart-pink:#db2777;--chart-slate:#64748b;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+:focus-visible{outline:2px solid var(--accent-text);outline-offset:2px}
+body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);min-height:100vh}
+.header{background:var(--bg-elevated);border-bottom:1px solid var(--border);padding:14px 24px;display:flex;align-items:center;gap:10px 14px;flex-wrap:wrap}
+.header h1{font-size:17px;font-weight:600;color:var(--accent-text);white-space:nowrap}
+.badge{background:var(--accent-soft-bg);color:var(--accent-soft-text);font-size:11px;padding:3px 8px;border-radius:12px}
+/* 「この画面の見方」：やさしい解説（/guide）の、この画面の節へ飛ぶ入口。全画面で同じ位置（題名の右）・同じ文言 */
+.help-link{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border:1px solid var(--border-muted);border-radius:6px;font-size:12px;color:var(--status-good-text);text-decoration:none;white-space:nowrap}
+.help-link:hover{background:var(--bg-hover)}
+.theme-toggle-btn{background:transparent;border:1px solid var(--border-muted);color:var(--text);border-radius:6px;width:30px;height:30px;font-size:14px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0}
+.theme-toggle-btn:hover{background:var(--bg-hover)}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block}
+.dot-green{background:var(--status-good)}.dot-amber{background:var(--status-warn)}.dot-red{background:var(--status-bad)}
+.api-status{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-muted)}
+.container{padding:28px 24px;max-width:1100px;margin:0 auto}
+.section-title{font-size:13px;font-weight:600;color:var(--text-muted);letter-spacing:.8px;margin-bottom:14px}
+.spinner{width:14px;height:14px;border:2px solid var(--border-muted);border-top-color:var(--accent-text);border-radius:50%;animation:spin .7s linear infinite;display:inline-block}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* ── バッチ画面固有 ─────────────────────────────────────────────────────
+   色の意味は DESIGN.md のまま: 緑＝成功・赤＝失敗/残骸・琥珀＝打ち切り/途中で消えた/足跡が古い・
+   青＝実行中（情報）。紫は「いま」の縦線（現在地）と押せるものだけ。 */
+[hidden]{display:none!important}
+.notice{border:1px solid var(--border);border-radius:10px;padding:12px 16px;margin-bottom:20px;font-size:12px;line-height:1.7;color:var(--text-body);background:var(--bg-elevated)}
+.notice-warn{border-color:var(--status-warn);background:var(--status-warn-bg);color:var(--status-warn-text)}
+.notice ul{margin:4px 0 0 18px}
+.sect{margin-bottom:32px}
+.lead{font-size:12px;color:var(--text-secondary);line-height:1.7;margin:-4px 0 12px}
+.now-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px}
+.now-card{background:var(--bg-elevated);border:1px solid var(--border);border-radius:10px;padding:14px 16px;display:flex;flex-direction:column;gap:5px;min-width:0}
+.now-card.is-running{border-color:var(--status-info)}
+.now-card.is-warn{border-color:var(--status-warn)}
+.now-card.is-bad{border-color:var(--status-bad)}
+.now-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.now-name{font-size:13px;font-weight:700;color:var(--text);min-width:0}
+.now-line{font-size:12px;color:var(--text-body);line-height:1.6}
+.now-sub{font-size:11px;color:var(--text-muted);line-height:1.6}
+.st{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:600;white-space:nowrap}
+.st-running{background:var(--status-info-bg);color:var(--status-info-text)}
+.st-ok{background:var(--status-good-bg);color:var(--status-good-text)}
+.st-bad{background:var(--status-bad-bg);color:var(--status-bad-text)}
+.st-warn{background:var(--status-warn-bg);color:var(--status-warn-text)}
+.st-idle{background:var(--bg-sunken);color:var(--text-secondary)}
+.nowrap{white-space:nowrap}
+/* タイムライン（SVG）。幅を測って viewBox を実寸にそろえる（DESIGN.md の 11px の床・#1395） */
+.tl-controls{display:flex;gap:8px 16px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.seg{display:inline-flex;border:1px solid var(--border-muted);border-radius:6px;overflow:hidden}
+.seg button{background:transparent;border:none;color:var(--text-secondary);padding:6px 12px;font-size:12px;cursor:pointer}
+.seg button+button{border-left:1px solid var(--border-muted)}
+.seg button[aria-pressed="true"]{background:var(--accent-soft-bg);color:var(--accent-soft-text)}
+.tl-legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:11px;color:var(--text-muted)}
+.sw{display:inline-block;width:14px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+.sw-ok{background:var(--status-good)}.sw-bad{background:var(--status-bad)}.sw-warn{background:var(--status-warn)}
+.sw-running{background:var(--status-info)}
+.sw-plan{border:1px dashed var(--text-muted)}
+.sw-now{width:3px;background:var(--accent-text)}
+.tl-wrap{background:var(--bg-elevated);border:1px solid var(--border);border-radius:10px;padding:8px 0;overflow:hidden}
+#tl svg{display:block}
+.tl-lane{fill:var(--bg-sunken)}
+.tl-label{fill:var(--text-body);font-size:12px}
+.tl-axis{fill:var(--text-muted);font-size:11px}
+.tl-day{stroke:var(--border-muted);stroke-width:1}
+.tl-hour{stroke:var(--border-subtle);stroke-width:1}
+.tl-guide{stroke:var(--text-muted);stroke-width:1;stroke-dasharray:2 3}
+.tl-now{stroke:var(--accent-text);stroke-width:2}
+.tl-now-label{fill:var(--accent-text);font-size:11px;font-weight:600}
+.tl-ok{fill:var(--status-good)}
+.tl-failed{fill:var(--status-bad)}
+.tl-timeout,.tl-interrupted{fill:var(--status-warn)}
+.tl-running{fill:var(--status-info)}
+.tl-empty{fill:var(--text-muted)}
+.tl-trial{fill-opacity:.55}
+.tl-sep{stroke:var(--bg-elevated);stroke-width:1}
+.tl-plan{fill:color-mix(in srgb,var(--text-muted) 10%,transparent);stroke:var(--text-muted);stroke-width:1;stroke-dasharray:4 3}
+.tl-mark{fill:var(--status-good);stroke:var(--bg-elevated);stroke-width:1}
+.tl-empty-note{fill:var(--text-muted);font-size:11px}
+/* 表（日中キュー・足跡） */
+.tbl-wrap{overflow-x:auto}
+.tbl{width:100%;border-collapse:collapse;background:var(--bg-elevated);border:1px solid var(--border);border-radius:10px;overflow:hidden;font-size:12px;color:var(--text-body)}
+.tbl th{background:var(--bg-sunken);color:var(--text-muted);font-size:11px;font-weight:400;letter-spacing:.4px;padding:9px 12px;text-align:left;white-space:nowrap}
+.tbl td{padding:8px 12px;border-top:1px solid var(--border-subtle);white-space:nowrap}
+.tbl td.num,.tbl th.num{text-align:right;font-variant-numeric:tabular-nums}
+.tbl td.wrap{white-space:normal}
+.q-notes{margin:10px 0 0 18px;font-size:12px;color:var(--text-secondary);line-height:1.7}
+.muted{font-size:11px;color:var(--text-muted)}
+code{font-family:Consolas,'Courier New',monospace;font-size:12px;background:var(--bg-sunken);padding:1px 5px;border-radius:4px}
+.gnav{display:flex;align-items:center;gap:2px;background:var(--bg-elevated);border-bottom:1px solid var(--border);padding:0 24px;flex-wrap:wrap}
+.gnav-link{padding:10px 14px;font-size:13px;color:var(--text-secondary);text-decoration:none;border-bottom:2px solid transparent;transition:color .15s,border-color .15s}
+.gnav-link:hover{color:var(--text)}
+.gnav-link.active{color:var(--text);border-bottom-color:var(--accent)}
+.gnav-ref{color:var(--text-muted)}
+.gnav-spacer{margin-left:auto}
+</style>
+</head>
+<body>
+
+<div class="header">
+  <div style="width:32px;height:32px;background:var(--accent-soft-bg);border-radius:8px;display:flex;align-items:center;justify-content:center">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent-text)" stroke-width="2"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4M7 13h5M7 17h9"/></svg>
+  </div>
+  <h1>バッチ</h1>
+  <span class="badge">読むだけ</span>
+  <a href="/guide#screen-batches" class="help-link">❓ この画面の見方</a>
+  <div class="api-status">
+    <span class="dot dot-amber" id="api-dot"></span>
+    <span id="api-label">読み込み中...</span>
+  </div>
+  <button id="theme-toggle" class="theme-toggle-btn" title="ライト/ダーク切替" aria-label="テーマ切替">🌙</button>
+</div>
+
+<nav class="gnav">
+  <a href="/" class="gnav-link">ホーム</a>
+  <a href="/morning" class="gnav-link">朝の推奨</a>
+  <a href="/analysis" class="gnav-link">分析</a>
+  <a href="/company" class="gnav-link">企業詳細</a>
+  <a href="/collection" class="gnav-link">収集</a>
+  <a href="/batches" class="gnav-link active" aria-current="page">バッチ</a>
+  <span class="gnav-spacer"></span>
+  <a href="/guide" class="gnav-link gnav-ref" style="color:var(--status-good-text)">やさしい解説</a>
+  <a href="/models" class="gnav-link gnav-ref" style="color:var(--accent-text)">モデル解説</a>
+  <a href="/db" class="gnav-link gnav-ref">DB</a>
+</nav>
+
+<div class="container">
+
+  <!-- Render の写しにはログもマーカーも無い（.logs は git 管理外）。足跡だけを出す -->
+  <div class="notice" id="remote-note" hidden>
+    この画面の実行の記録・日中キューは、バッチが走る PC（ローカル）でだけ見えます。ここは閲覧用の写しなので、<strong>足跡（最後にいつ走ったか）だけ</strong>を出しています。
+  </div>
+  <div class="notice notice-warn" id="error-note" role="status" hidden></div>
+
+  <section class="sect" aria-labelledby="now-title">
+    <h2 class="section-title" id="now-title">いま</h2>
+    <p class="lead">バッチごとの状態・前回の実行・次の予定です。開いている間は 1 分ごとに読み直します。</p>
+    <div class="now-grid" id="now-grid">
+      <div class="now-card"><span class="spinner"></span></div>
+    </div>
+  </section>
+
+  <section class="sect" id="tl-section" aria-labelledby="tl-title">
+    <h2 class="section-title" id="tl-title">タイムライン</h2>
+    <div class="tl-controls">
+      <div class="seg" role="group" aria-label="表示する期間">
+        <button type="button" data-range="3" aria-pressed="true">過去 3 日</button>
+        <button type="button" data-range="7" aria-pressed="false">過去 7 日</button>
+      </div>
+      <div class="tl-legend" aria-hidden="true">
+        <span><i class="sw sw-ok"></i>成功</span>
+        <span><i class="sw sw-bad"></i>失敗</span>
+        <span><i class="sw sw-warn"></i>打ち切り・途中で消えた</span>
+        <span><i class="sw sw-running"></i>実行中</span>
+        <span><i class="sw sw-plan"></i>予定（長さは窓＝打ち切りまでの上限）</span>
+        <span><i class="sw sw-now"></i>いま</span>
+      </div>
+    </div>
+    <p class="lead">帯にマウスを載せると、開始・終了・各ステップの結果が出ます。帯の中の細い切れ目がステップの区切りです。点線の縦線は毎日の夜間バッチの起動時刻です。</p>
+    <div class="tl-wrap"><div id="tl"></div></div>
+  </section>
+
+  <section class="sect" id="queue-section" aria-labelledby="queue-title">
+    <h2 class="section-title" id="queue-title">日中キュー</h2>
+    <p class="lead">平日の日中バッチが上から順に取り出す仕事です。「次に取り出す」に印がある仕事が、次の実走で回ります（<code>./run_daytime.ps1 -Queue</code> と同じ見込み）。</p>
+    <div id="queue-box"></div>
+  </section>
+
+  <section class="sect" aria-labelledby="fp-title">
+    <h2 class="section-title" id="fp-title">足跡と鮮度</h2>
+    <p class="lead">各バッチが DB に残した「最後に走った時刻」です。閾値（起動の間隔＋窓）を過ぎると、毎晩の watchdog が Issue を立てます。</p>
+    <div class="tbl-wrap">
+      <table class="tbl">
+        <thead><tr><th>バッチ</th><th>タスク名</th><th>最後に走った</th><th>最後に成功</th><th class="num">経過</th><th class="num">閾値</th><th>判定</th></tr></thead>
+        <tbody id="fp-body"><tr><td colspan="7" class="muted">読み込み中…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <p class="muted">この画面は読むだけです。バッチを起動・停止するボタンはありません。手で回すときのコマンドは <code>.claude/skills/batch-ops/SKILL.md</code> にあります。</p>
+
+</div>
+
+<script src="/static/js/common.js"></script>
+<script src="/static/js/batches.js"></script>
+</body>
+</html>

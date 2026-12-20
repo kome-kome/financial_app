@@ -254,15 +254,17 @@ function _errDetail(e) {
 (() => {
   const load = async () => {
     if (document.getElementById('batch-activity-banner')) return;
+    if (location.pathname === '/batches') return;   // バッチ画面は自分で全バッチの状態を出す
     try {
       const r = await fetch('/api/batch/activity', { credentials: 'same-origin' });
       if (!r.ok) return;      // ログイン前は 401
       const d = await r.json();
       if (!d || !d.message) return;
-      const el = document.createElement('div');
+      const el = document.createElement('a');
       el.id = 'batch-activity-badge';
-      el.setAttribute('role', 'status');
-      el.textContent = `⏳ ${d.message}`;
+      el.href = '/batches';   // role="status" は付けない（付けるとリンクとして読み上げられない）
+      el.title = 'バッチ画面で詳しく見る';
+      el.textContent = `⏳ ${d.message} →`;
       Object.assign(el.style, {
         position: 'fixed', left: '12px', bottom: '12px', zIndex: '9999',
         maxWidth: 'calc(100vw - 24px)', boxSizing: 'border-box',
@@ -271,7 +273,7 @@ function _errDetail(e) {
         color: 'var(--status-warn-text, #fef3c7)',
         border: '1px solid var(--status-warn, #f59e0b)',
         font: '600 12px/1.4 system-ui, sans-serif',
-        boxShadow: '0 2px 8px var(--shadow-color)', cursor: 'default',
+        boxShadow: '0 2px 8px var(--shadow-color)', textDecoration: 'none',
       });
       document.body.appendChild(el);
     } catch (_) { /* サーバー再起動中などは無視 */ }
