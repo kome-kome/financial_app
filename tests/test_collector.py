@@ -2100,3 +2100,80 @@ class TestIfrsDocumentDemotesJgaapDepreciation:
         # 旧来の読み方（--clear-nonconsolidated の差分の基準）は IFRS と判定しないので動かさない
         res = _parse(_E32549_IFRS_SINGLE_S100TI4B, nonconsolidated_fallback=True)
         assert res["pl"]["depreciation"] == 818000000.0
+
+
+# ── 売上の「同じ順位なら大きい方」が効かない場合（#1506）: 検体は 2026-12-20 に EDINET から取得した書類の行を写した ──
+def _xbrl_df_units(rows):
+    return pd.DataFrame(rows, columns=["要素ID", "コンテキストID", "ユニットID", "値"])
+
+
+# HOYA 2025年3月期（S100VW2P・IFRS）: 売上収益はセグメント合計（8,665.14億 − 調整 4.83億）と一致。収益はより広い合計
+_E01124_S100VW2P = [
+    ("jpcrp_cor:RevenueIFRSSummaryOfBusinessResults", "CurrentYearDuration", "JPY", "866032000000"),
+    ("jpcrp_cor:NetSalesSummaryOfBusinessResults", "CurrentYearDuration_NonConsolidatedMember", "JPY", "242671000000"),
+    ("jpigp_cor:RevenueIFRS", "CurrentYearDuration", "JPY", "866032000000"),
+    ("jpigp_cor:Revenue2IFRS", "CurrentYearDuration", "JPY", "885814000000"),
+]
+# クレディセゾン 2025年3月期（S100W4A7・IFRS）: 売上収益は経営指標等だけ。収益はセグメントの収益の合計
+_E03041_S100W4A7 = [
+    ("jpcrp_cor:RevenueIFRSSummaryOfBusinessResults", "CurrentYearDuration", "JPY", "422818000000"),
+    ("jpcrp_cor:OperatingRevenue1SummaryOfBusinessResults", "CurrentYearDuration_NonConsolidatedMember", "JPY", "310066000000"),
+    ("jpigp_cor:Revenue2IFRS", "CurrentYearDuration", "JPY", "492238000000"),
+]
+# マネックス 2024年3月期（S100TR45・IFRS）: 営業収益は独自拡張タグと経営指標等
+_E03815_S100TR45 = [
+    ("jpcrp_cor:RevenueIFRSSummaryOfBusinessResults", "CurrentYearDuration", "JPY", "66796000000"),
+    ("jpcrp_cor:OperatingRevenue1SummaryOfBusinessResults", "CurrentYearDuration_NonConsolidatedMember", "JPY", "7180000000"),
+    ("jpcrp030000-asr_E03815-000:OperatingRevenueIFRS", "CurrentYearDuration", "JPY", "66796000000"),
+    ("jpigp_cor:Revenue2IFRS", "CurrentYearDuration", "JPY", "84973000000"),
+]
+# 三井海洋開発 2024年6月中間期（S100U6YR・IFRS・米ドルで報告）: 経営指標等に USD と円換算を並べる
+_E01725_S100U6YR = [
+    ("jpcrp_cor:RevenueIFRSSummaryOfBusinessResults", "CurrentYTDDuration", "USD", "1877747000"),
+    ("jpcrp_cor:RevenueIFRSSummaryOfBusinessResults", "CurrentYTDDuration", "JPY", "302373000000"),
+    ("jpigp_cor:RevenueIFRS", "CurrentYTDDuration", "USD", "1877747000"),
+]
+# ビート HD 2024年6月中間期（S100U7Q4・米ドルで報告）: 全行に円換算がある
+_E05951_S100U7Q4 = [
+    ("jppfs_cor:NetSales", "CurrentYTDDuration", "USD", "1122000"),
+    ("jppfs_cor:NetSales", "CurrentYTDDuration", "JPY", "181000000"),
+]
+# モスフード 2026年9月中間期（S100ZGJA）: 営業収益のタグに営業利益 30.68億（#1497 で直した型・変えない）
+_E02675_S100ZGJA = [
+    ("jpcrp_cor:NetSalesSummaryOfBusinessResults", "InterimDuration", "JPY", "58682000000"),
+    ("jpcrp_cor:OperatingRevenue1SummaryOfBusinessResults", "InterimDuration", "JPY", "3068000000"),
+    ("jppfs_cor:NetSales", "InterimDuration", "JPY", "58682000000"),
+]
+# トレーディア 2025年3月期（S100W67G）: 損益計算書の円単位の値が、経営指標等の百万円に丸めた値より大きい
+_E04346_S100W67G = [
+    ("jpcrp_cor:OperatingRevenue2SummaryOfBusinessResults", "CurrentYearDuration", "JPY", "16646000000"),
+    ("jppfs_cor:OperatingRevenue2", "CurrentYearDuration", "JPY", "16646150000"),
+]
+
+
+class TestRevenueTiesRespectScopeAndUnit:
+    """同じ順位の売上の総額は大きい方を採る（#1497）が、IFRS の「収益」と単位の違う値には効かせない（#1506）。"""
+
+    @_ORDERS
+    @pytest.mark.parametrize("rows, expected", [
+        (_E01124_S100VW2P, 866032000000.0),   # 収益 8,858億ではない
+        (_E03041_S100W4A7, 422818000000.0),   # 収益 4,922億ではない
+        (_E03815_S100TR45, 66796000000.0),    # 収益 849億ではない
+        (_E01725_S100U6YR, 1877747000.0),     # 円換算 3,024億ではない（ほかの列と同じ USD）
+        (_E05951_S100U7Q4, 1122000.0),        # 円換算 1.81億ではない
+        (_E02675_S100ZGJA, 58682000000.0),    # #1497: 営業収益のタグの営業利益ではない
+        (_E04346_S100W67G, 16646150000.0),    # #1497: 同じ単位なら大きい方
+    ], ids=["hoya", "credit-saison", "monex", "modec-usd", "beat-usd", "mos", "tradia"])
+    def test_revenue(self, rows, expected, order):
+        rows = rows if order == "as_filed" else rows[::-1]
+        assert parse_xbrl_csv(_xbrl_df_units(rows), "E0", "")["pl"]["revenue"] == expected
+
+    def test_revenue2_ifrs_alone_is_still_read(self):
+        rows = [("jpigp_cor:Revenue2IFRS", "CurrentYearDuration", "JPY", "492238000000")]
+        assert parse_xbrl_csv(_xbrl_df_units(rows), "E0", "")["pl"]["revenue"] == 492238000000.0
+
+    def test_unit_column_is_detected(self):
+        from collector_financials import _detect_xbrl_columns
+        cols = ["要素ID", "項目名", "コンテキストID", "相対年度", "連結・個別", "期間・時点", "ユニットID", "単位", "値"]
+        cm = _detect_xbrl_columns(pd.DataFrame(columns=cols))
+        assert cm["unit"] == "ユニットID" and cm["value"] == "値" and cm["label"] == "項目名"
