@@ -244,17 +244,19 @@ class TestTrial:
         monkeypatch.setattr(bc, "run_batch", fake_run_batch)
         monkeypatch.setattr(bc, "record_footprint", boom)
         monkeypatch.setattr(bc, "notify", boom)
-        monkeypatch.setattr(rmb.batch_activity, "read_activity", lambda: {"running": [], "stale": []})
         assert rmb.main(["--trial"]) == 0
         assert seen["names"] == ["deps_smoke", rmb.TRIAL_STEP] and seen["argv"] == []
         assert seen["spec"].log_prefix == rmb.SPEC.log_prefix     # 画面の「バッチ実行中」の判定が効く
 
-    def test_does_not_start_while_another_batch_runs(self, monkeypatch, capsys):
-        monkeypatch.setattr(bc, "run_batch", lambda *a, **k: (_ for _ in ()).throw(AssertionError("始めた")))
-        monkeypatch.setattr(rmb.batch_activity, "read_activity",
-                            lambda: {"running": [{"label": "夜間バッチ"}], "stale": []})
-        assert rmb.main(["--trial"]) == rmb.EXIT_OTHER_BATCH_RUNNING
-        assert "夜間バッチ" in capsys.readouterr().out
+    def test_waits_at_the_gate_with_the_production_window(self):
+        """他のバッチが動いていても事前に拒否せず、`run_batch` の門で待つ（ADR-0090）。
+
+        待ち方は本番の SPEC と同じ窓・待ち上限で決まる（`TRIAL_SPEC` は `SPEC` の名前だけを替えた写し）。
+        """
+        assert not hasattr(rmb, "EXIT_OTHER_BATCH_RUNNING")
+        assert rmb.TRIAL_SPEC.window_min == rmb.WINDOW_MIN
+        assert rmb.TRIAL_SPEC.wait_max_min == rmb.WAIT_MAX_MIN
+        assert rmb.TRIAL_SPEC.log_prefix == rmb.SPEC.log_prefix
 
     def test_trial_and_force_do_not_mix(self):
         with pytest.raises(SystemExit):
@@ -294,7 +296,7 @@ class TestBudgetFitsTheWindow:
         text = self.INSTALLER.read_text(encoding="utf-8-sig")
         m = re.search(r"\[int\]\$Hours\s*=\s*(\d+)", text)
         assert m, "install_monthly_beta_task.ps1 から既定の -Hours を読めない（書式が変わった）"
-        assert int(m.group(1)) * 60 == rmb.WINDOW_MIN
+        assert int(m.group(1)) * 60 == rmb.WINDOW_MIN + rmb.WAIT_MAX_MIN   # 窓＋門の前の待ち（ADR-0090）
 
     def test_budget_covers_the_measured_duration(self):
         """実測 360分を**下回らない**こと。

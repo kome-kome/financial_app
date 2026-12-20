@@ -130,6 +130,12 @@ DEPS_SMOKE_WSL = "deps_smoke_wsl"
 # 既定と突き合わせる（#530）。窓を動かすときは予算も動かすこと。
 WINDOW_MIN = 16 * 60
 
+# 門の前で待ってよい長さ（分・ADR-0090）。01:20 を過ぎると窓が 17:20 までに収まらず、夜間バッチの後まで待つ。夜間の窓（6 時間）が
+# いっぱいまで延びた日も待ちきれる長さ。
+# タスクスケジューラの上限（`install_*_task.ps1` の `-Hours`）は **窓＋待ち** で、
+# `tests/test_run_monthly.py` が照合する。
+WAIT_MAX_MIN = 24 * 60
+
 # 起動日時（`install_monthly_task.ps1` の既定 `-Day 1` / `-Time 01:00`）。日中枠が
 # 「月次と時間が重なる日」を導くのに使う（#681）。`tests/test_run_daytime.py` が ps1 と照合する。
 TRIGGER_DAY = 1
@@ -209,6 +215,8 @@ SPEC = bc.BatchSpec(
     job_label="monthly-local",
     issue_title="[ops] ローカル月次バッチ失敗: {failed}",
     headline="ローカル月次バッチ（`scripts/run_monthly.py`）でステップが失敗した。",
+    window_min=WINDOW_MIN,
+    wait_max_min=WAIT_MAX_MIN,
 )
 
 

@@ -3,9 +3,10 @@
     平日日中バッチ（#618）を Windows タスクスケジューラへ登録する。
 
 .DESCRIPTION
-    平日 8:00 起動・上限8時間（16:00 まで）。夜間バッチ（17:20）まで 80分空ける。
-    窓を 9時間に広げると余裕が 20分になり、日中枠が長引いた日に夜間とメモリを取り合う。
-    両方の所要が延びて窓と予算を外れうるので広げない（#1388）。
+    平日 8:00 起動・窓8時間。門（scripts/batch_gate.py・ADR-0090）の前で最大1時間待つので、
+    タスクの上限は 9時間（窓＋待ち）。待っても 8:00＋1時間＋8時間＝17:00 で夜間バッチ（17:20）に届かない。
+    窓そのものは広げない——日中枠が長引いた日に夜間とメモリを取り合い、両方の所要が延びて
+    窓と予算を外れうる（#1388）。待ちきれない日は見送る（キューはそのまま）。
 
     トリガは -Weekly -DaysOfWeek Monday..Friday（install_backup_task.ps1 と同じ形）。
     New-ScheduledTaskTrigger に -Monthly が無いため月次側は XML を直接組んでいるが、
@@ -29,7 +30,7 @@ param(
     [string]$Time = "08:00",
     [string[]]$DaysOfWeek = @("Monday", "Tuesday", "Wednesday", "Thursday", "Friday"),
     [string]$TaskName = "financial_app-daytime",
-    [int]$Hours = 8,
+    [int]$Hours = 9,
     [switch]$Unregister
 )
 
@@ -78,7 +79,7 @@ $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" 
 #   落ちていた日の回が、人が帰宅して電源を入れた夜に走ると「触らない時間帯」の前提が
 #   崩れる。それでも付けるのは、外出が流れた日に丸1日ぶん進まないほうが痛いため。
 #   夜に走り出したことはログの開始時刻で分かる。
-# ExecutionTimeLimit: 窓は run_daytime.WINDOW_MIN と対で決める（ADR-0040）。
+# ExecutionTimeLimit: 窓（run_daytime.WINDOW_MIN）＋門の前の待ち（WAIT_MAX_MIN）で決める（ADR-0040・ADR-0090）。
 # MultipleInstances IgnoreNew: 前日ぶんが走っている間に次が重ならないようにする。
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable `
     -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries `

@@ -63,6 +63,14 @@ ISSUE_LABELS = bc.ISSUE_LABELS
 # 窓と予算はセットでしか意味を持たない（#530）。`tests/test_run_nightly.py` が照合する。
 WINDOW_MIN = 6 * 60
 
+# 門の前で待ってよい長さ（分・ADR-0090）。門は「夜間までに窓が収まるときだけ始める」ので、夜間がふつう待つことはない
+# （日中・月次・試し実行は 17:20 までに終わる）。待つのは手で叩いたバッチの後ろに並んだときだけ。
+# **2 時間にしない**: 閾値（`cadence + 窓 + 待ち`）が 32 時間になり、実測の 31.3 時間の空白
+# （`tests/test_check_batch_freshness.py::TestOneMissedNight`）を見逃す。
+# タスクスケジューラの上限（`install_*_task.ps1` の `-Hours`）は **窓＋待ち** で、
+# `tests/test_run_nightly.py` が照合する。
+WAIT_MAX_MIN = 60
+
 # 起動時刻（JST・`install_nightly_task.ps1` の既定 `-Time 17:20`）。暦の文言・次の予定・暦の図
 # （`batch_freshness.WATCHED`）がここを読む。`tests/test_batch_schedule.py` が ps1 と照合する。
 TRIGGER_TIME = "17:20"
@@ -91,6 +99,8 @@ SPEC = bc.BatchSpec(
     job_label="nightly-local",
     issue_title="[ops] ローカル夜間バッチ失敗: {failed}",
     headline="ローカル夜間バッチ（`scripts/run_nightly.py`）でステップが失敗した。",
+    window_min=WINDOW_MIN,
+    wait_max_min=WAIT_MAX_MIN,
 )
 
 

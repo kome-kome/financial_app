@@ -22,7 +22,10 @@ Storage から 17表を落として使い捨てクラスタへ復元し、行数
 遅れる——**バックアップは他が全部こけた日にこそ効く**ものなので、他の処理と運命を共有させない。
 月次にすると RPO も31日になり、起票時点の14日より悪くなる。
 
-時間帯は衝突しない（夜間バッチは 17:20 開始・実測約70分で 18:30 頃に終わる）。
+起動は日曜 17:30（2026-12-20 までは 21:00）。夜間バッチと Render 用の写しの同期が走っている間は
+門（`scripts/batch_gate.py`・ADR-0090）で待ち、終わった直後に始まる。待つのは「始まり」だけで、
+夜間が失敗しても成否は道連れにならない（別タスクにした理由はそのまま効く）。両方が窓いっぱいまで
+延びても（23:20＋1時間）待ち上限（`WAIT_MAX_MIN`・8時間）の内側。
 
 ## 1ステップしか無いのにバッチの骨格へ乗せる理由
 
@@ -58,10 +61,16 @@ ISSUE_LABELS = bc.ISSUE_LABELS
 # ps1 側の既定と突き合わせる。
 WINDOW_MIN = 2 * 60
 
+# 門の前で待ってよい長さ（分・ADR-0090）。夜間バッチ（窓 6 時間）と同期（窓 1 時間）の後ろで待ちきれる長さ＋余白。
+# タスクスケジューラの上限（`install_*_task.ps1` の `-Hours`）は **窓＋待ち** で、
+# `tests/test_run_backup.py` が照合する。
+WAIT_MAX_MIN = 8 * 60
+
 # 起動の曜日と時刻（JST・`install_backup_task.ps1` の既定 `-DayOfWeek` / `-Time`）。
 # `tests/test_batch_schedule.py` が照合する。
 TRIGGER_WEEKDAY = "Sunday"
-TRIGGER_TIME = "21:00"
+# 夜間バッチ・同期の直後に置き、門で順番を待つ（ADR-0090・以前は日曜 21:00）。
+TRIGGER_TIME = "17:30"
 
 # ステップごとの時間予算（分・ADR-0040）。**Σ + マージン ≤ WINDOW_MIN**。
 #
@@ -82,6 +91,8 @@ SPEC = bc.BatchSpec(
     job_label="backup-local",
     issue_title="[ops] ローカル週次バックアップ失敗: {failed}",
     headline="週次バックアップ（`scripts/run_backup.py`）でステップが失敗した。",
+    window_min=WINDOW_MIN,
+    wait_max_min=WAIT_MAX_MIN,
 )
 
 

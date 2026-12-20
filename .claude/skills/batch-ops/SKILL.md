@@ -37,6 +37,9 @@ python -m scripts.check_batch_freshness             # 判定（停止・夜間�
 python -m batch_status                              # 状態 md の中身を標準出力へ
 python -m batch_status --write                      # .logs/BATCH_STATUS.md を手で作り直す
 python -m batch_status --calendar                   # 暦の図（起動時刻や窓を動かしたら DEPLOYMENT.md のマーカーの間へ貼り直す）
+# バッチ同士は門で待ち合わせる（ADR-0090）。先に何か走っていれば待ち、終わった直後に始まる。待っている様子は /batches と状態 md に出る
+# 各 run_*.py の --dry-run は待たずに「門:」の行（空き／〇〇の終了待ち／夜間に間に合わないので後で）を出す
+# **手で叩いたバッチも門を通る**＝夜間の直前に長い仕事を手で始めると、夜間は待つ（夜間の待ち上限は1時間・超えたら見送りで起票）
 
 # 夜間 producer の診断値（選ばれた α・OOF 成績・業種別統計）を夜をまたいで読む（#726・ADR-0061）。読み取り専用
 # **DB を手で引かない**。no-context-change の夜は並び依存の「調べる候補」であって断定ではない
@@ -86,8 +89,9 @@ python -m scripts.macro_beta_gate_history --threshold 1.01  # strict 基準で�
 ./run_daytime.ps1 -Enqueue beta          # 積む（beta / tune:macro_gbdt / tune:macro_dlm / gate:interactions / gate:max-features / gate:macro / gate:ttm / gate:demean / gate:risk-axis / gate:risk-axis-m6 / gate:risk-axis-m2 / gate:risk-axis-m2-mu / gate:macro-m6 / gate:fin-nan / gate:de-exclude / gate:fin-fill / gate:size-neutral / gate:valid-split / gate:subsample / gate:inner-cv-purge / gate:inner-cv-score / gate:macro-demean / measure:de-exclusion / measure:index-event-a / measure:index-event-m / measure:index-event-b / measure:index-event-monitor / measure:index-event-monitor-add / oof:split-bias / bench:rhat-scale / bench:wsl-parity / bench:determinism / bench:mix-chains4 / bench:mix-draws1600 / interim / disclosures / refetch:financials）
 ./run_daytime.ps1 -DryRun                # 実行計画だけ（キューは減らさない）
 ./run_daytime.ps1 -Now                   # 枠を待たず次の回ぶん（休暇等）。**タスク経由＝セッション0で走る**
+#   門（ADR-0090）は「今＋窓8時間 ≦ 次の 17:20」のときだけ始める＝叩けるのは 09:20 まで（窓が夜間に届く）か、夜間の後（17:30〜）。その間に叩くと待たずに見送る（ログに「始められるのは … 以降」）
 ./run_daytime.ps1 -Now -Force            # 並走に敏感な仕事（beta / tune:* / gate:* / oof:*）も叩く。**叩いたら PC を触らない**。祝日は今日だけ見送りを外す
-./scripts/install_daytime_task.ps1       # 登録（平日 JST 08:00・上限8h）。**登録後に1回手動実行して足跡を入れる**
+./scripts/install_daytime_task.ps1       # 登録（平日 JST 08:00・上限9h＝窓8h＋門の待ち1h）。**登録後に1回手動実行して足跡を入れる**
 
 # WSL2 で回す仕事（Job.runner="wsl"・2026-12 から jax を使う仕事の全部＝M-7 の 2 本 / beta / bench:*・#1316・#1323・ADR-0080）
 # Windows の jaxlib が Smart App Control に止められても回る。依存の確認は deps_smoke_wsl。作り直しは GOTCHAS.md「ローカルバッチの実行環境」
@@ -96,21 +100,21 @@ wsl.exe -d Ubuntu-24.04 --exec env PYTENSOR_FLAGS=cxx= sh -c 'exec "$HOME/finapp
 # 依存の版を上げたら WSL の venv も入れ直す（同じ形で -m pip install -r requirements-inference.txt）。版のずれは同じ形で -m scripts.check_heavy_imports --pins requirements-inference.txt が出す（deps_smoke_wsl も照合する・#1324）
 ./run_daytime.ps1 -Enqueue check:wsl; ./run_daytime.ps1 -Now   # 日中枠のタスク（セッション0）から WSL が動くか。WSL・venv を作り直した後に
 
-# バックアップ（週次バッチ・毎週日曜 JST 21:00。Storage は 50MB/ファイル・1GB。実測 38.1MB/世代）
+# バックアップ（週次バッチ・毎週日曜 JST 17:30・夜間と同期の後に門で始まる。Storage は 50MB/ファイル・1GB。実測 38.1MB/世代）
 ./run_backup.ps1                                      # 手動で1回（ダンプ → Storage へ push）
 ./run_backup.ps1 -DryRun                              # 実行計画だけ
-./scripts/install_backup_task.ps1                     # タスクスケジューラへ登録（毎週日曜 JST 21:00・上限2h）。**登録後に1回手動実行して足跡を入れる**
+./scripts/install_backup_task.ps1                     # タスクスケジューラへ登録（毎週日曜 JST 17:30・上限10h＝窓2h＋門の待ち8h）。**登録後に1回手動実行して足跡を入れる**
 python -m scripts.backup_push --apply                 # ローカルに世代を作る
 python -m scripts.backup_push --apply --dest storage  # Storage へ push
 python -m scripts.backup_restore --apply --create-schema --dest-url <local-url>
 python -m scripts.backup_restore --source storage --apply --create-schema --dest-url <local-url>  # Storage から
 
-# Render 用の写しの同期（毎日 JST 21:30・#1329・ADR-0081）。本番の Supabase の Postgres へ書くのはこれだけ
+# Render 用の写しの同期（毎日 JST 17:25・夜間の後に門で始まる・#1329・ADR-0081・ADR-0090）。本番の Supabase の Postgres へ書くのはこれだけ
 # 書き先は .env の RENDER_SYNC_DATABASE_URL（同期専用ロール finapp_sync）。全置換なので何度流しても同じ結果
 python -m scripts.render_sync                         # ドライラン（送る行・容量の見込み。Supabase はカタログだけ読む）
 ./run_render_sync.ps1                                 # 手動で1回（足跡も入る）。初回は Usage のスクショを前後で撮って Egress を比べる
 ./run_render_sync.ps1 -DryRun                         # 実行計画だけ
-./scripts/install_render_sync_task.ps1                # 登録（毎日 JST 21:30・上限1h）。**初回の手動同期で Egress が増えないと確かめてから**
+./scripts/install_render_sync_task.ps1                # 登録（毎日 JST 17:25・上限9h＝窓1h＋門の待ち8h）。**初回の手動同期で Egress が増えないと確かめてから**
 
 python _pipeline_incremental.py         # 差分収集（XBRL＋マクロ＋株価）＝鮮度の担い手
 python collector.py --years 5           # 全件収集（5年分）

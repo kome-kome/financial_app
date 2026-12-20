@@ -7,9 +7,9 @@
     PC を入れ替えた時点でバックアップが黙って消える**——そして失敗が出ないので誰も気づかない。
     それは自動化する前の状態（手で思い出したときだけ取る）へ戻ることを意味する。
 
-    既定は毎週日曜 JST 21:00。根拠:
-      夜間バッチ 17:20 開始・実測約70分 → 18:30 頃に終わる（衝突しない）
-      21:00 は実測の電源オン窓（~17:40〜翌 ~08:00）の内側＝当日中に走る
+    既定は毎週日曜 JST 17:30（2026-12-20 までは 21:00）。根拠:
+      夜間バッチ 17:20・同期 17:25 の直後に起こし、門（scripts/batch_gate.py・ADR-0090）で
+      両方の終わりを待つ（優先は夜間 1・同期 2・バックアップ 3）。重ならないことは門が保証する
 
     実効 RPO の上限を 7日で確定させるのが目的なので、曜日は何曜でもよい。日曜にしたのは
     月次バッチ（毎月1・2・3日の深夜）と重なる確率が最も低い曜日ではないが、
@@ -30,7 +30,7 @@
     Register-ScheduledTask が HRESULT 0x80070005（Access is denied）で落ちる（#515）。
 
 .PARAMETER Time
-    起動時刻（既定 21:00）。
+    起動時刻（既定 17:30）。
 
 .PARAMETER DayOfWeek
     起動曜日（既定 Sunday）。
@@ -39,8 +39,8 @@
     タスク名（既定 financial_app-backup）。
 
 .PARAMETER Hours
-    ExecutionTimeLimit（時間・既定 2）。scripts/run_backup.py の WINDOW_MIN と対で、
-    tests/test_run_backup.py が両者を突き合わせる。
+    ExecutionTimeLimit（時間・既定 10）＝窓（scripts/run_backup.py の WINDOW_MIN・2時間）＋
+    門の前で待ってよい長さ（WAIT_MAX_MIN・8時間）。tests/test_run_backup.py が照合する。
 
 .PARAMETER Unregister
     登録を削除する。
@@ -52,10 +52,10 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Time = "21:00",
+    [string]$Time = "17:30",
     [string]$DayOfWeek = "Sunday",
     [string]$TaskName = "financial_app-backup",
-    [int]$Hours = 2,
+    [int]$Hours = 10,
     [switch]$Unregister
 )
 
@@ -102,10 +102,10 @@ $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek $DayOfWeek -At $Time
 $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" `
     -LogonType S4U -RunLevel Limited
 
-# StartWhenAvailable: 見逃した回を次の起動後に実行する。21:00 は電源オン窓の内側なので
+# StartWhenAvailable: 見逃した回を次の起動後に実行する。17:30 は電源オン窓の内側なので
 #   通常は素直に走るが、外出した日曜を落とさないために付ける。
 # DontStopIfGoingOnBatteries / AllowStartIfOnBatteries: ノートでも走らせる
-# ExecutionTimeLimit: 実測は数分規模だが、窓は run_backup.WINDOW_MIN と対で決める
+# ExecutionTimeLimit: 実測は数分規模だが、窓（run_backup.WINDOW_MIN）＋門の前の待ち（WAIT_MAX_MIN）で決める
 #   （ADR-0040・実測から逆算しない）。ハングした回が居座っても次の実行まで7日ある。
 # MultipleInstances IgnoreNew: 前回ぶんが走っている間に次が重ならないようにする
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable `

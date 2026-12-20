@@ -31,7 +31,7 @@ param(
     [string]$Time = "01:00",
     [int]$Day = 2,
     [string]$TaskName = "financial_app-monthly-beta",
-    [int]$Hours = 16,
+    [int]$Hours = 40,
     [switch]$Unregister
 )
 

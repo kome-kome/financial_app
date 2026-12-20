@@ -6,7 +6,7 @@
 
 ここで担保するのは:
 
-  - 閾値が**導出**であること（`cadence + 窓`）。窓を広げたのに閾値が古いまま、を不可能にする
+  - 閾値が**導出**であること（`cadence + 窓`。門を通るバッチは `+ 待ち`・ADR-0090）。窓を広げたのに閾値が古いまま、を不可能にする
   - 判定が watchdog 自身の起動時刻に依存しないこと（依存したら「20:00 に合わせて詰めた」＝逆算）
   - 実行中に鳴らないこと・1日飛べば必ず鳴ること（#515 の受け入れ条件）
   - 「一度も走っていない」と「止まった」を同じ顔にしないこと
@@ -131,8 +131,10 @@ class TestThresholdIsDerivedNotGuessed:
     """閾値は約束（cadence + 窓）から導出する。実測から逆算しない。"""
 
     def test_threshold_is_cadence_plus_window(self):
-        assert NIGHTLY.stale_h == 24 + run_nightly.WINDOW_MIN / 60.0        # 30h
-        assert MONTHLY.stale_h == 31 * 24 + run_monthly.WINDOW_MIN / 60.0   # 760h
+        # 門で待つバッチは `cadence + 窓 + 待ち`（ADR-0090）。watchdog 自身は門を通らない
+        assert NIGHTLY.stale_h == 24 + (run_nightly.WINDOW_MIN + run_nightly.WAIT_MAX_MIN) / 60.0   # 31h
+        assert MONTHLY.stale_h == 31 * 24 + (run_monthly.WINDOW_MIN
+                                             + run_monthly.WAIT_MAX_MIN) / 60.0               # 784h
         assert SELF.stale_h == 24 + cbf.SELF_WINDOW_MIN / 60.0              # 24.25h
 
     def test_widening_the_window_widens_the_threshold(self, monkeypatch):
@@ -635,7 +637,7 @@ class TestProducerThresholdIsDerived:
 
     def test_threshold_is_cadence_plus_window(self):
         for p in bf.PRODUCERS:
-            assert p.stale_h == p.cadence_h + p.window_min / 60.0
+            assert p.stale_h == p.cadence_h + (p.window_min + p.wait_min) / 60.0
 
     def test_windows_come_from_the_batch_modules(self):
         """書き写すと、窓を広げたときに閾値だけが古いまま残る。"""

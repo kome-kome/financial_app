@@ -389,8 +389,8 @@ class TestBatchBlock:
         assert not any("夜間バッチ" in r for r in f["reasons"])
 
     def test_a_skipped_night_degrades_the_verdict_with_a_reason(self, monkeypatch):
-        """閾値は 24h + 窓 6h = 30h（`cadence + 窓` の導出・watchdog と共有）。"""
-        f = self._freshness(monkeypatch, self._healthy(nightly_last_run=31.0))
+        """閾値は 24h + 窓 6h + 門の待ち 1h = 31h（`cadence + 窓 + 待ち` の導出・watchdog と共有・ADR-0090）。"""
+        f = self._freshness(monkeypatch, self._healthy(nightly_last_run=31.3))
         assert f["batch"]["level"] == "alert"
         assert f["overall_verdict"] == "alert"
         assert f["tradable"] is False

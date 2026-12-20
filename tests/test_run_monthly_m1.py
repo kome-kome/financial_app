@@ -116,7 +116,7 @@ class TestBudgetFitsTheWindow:
         text = self.INSTALLER.read_text(encoding="utf-8-sig")
         m = re.search(r"\[int\]\$Hours\s*=\s*(\d+)", text)
         assert m, "install_monthly_m1_task.ps1 から既定の -Hours を読めない（書式が変わった）"
-        assert int(m.group(1)) * 60 == rm1.WINDOW_MIN, (
+        assert int(m.group(1)) * 60 == rm1.WINDOW_MIN + rm1.WAIT_MAX_MIN, (   # 窓＋門の前の待ち（ADR-0090）
             f"ps1 の既定 {m.group(1)}時間 と run_monthly_m1.WINDOW_MIN {rm1.WINDOW_MIN}分 が食い違う"
         )
 

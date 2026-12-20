@@ -27,9 +27,11 @@ const OUTCOME = {
   timeout: ['打ち切り', 'st-warn'],
   interrupted: ['途中で消えた', 'st-warn'],
   empty: ['空振り', 'st-idle'],
+  gave_up: ['見送り（門）', 'st-warn'],
 };
 const STATE = {
   running: ['実行中', 'st-running'],
+  waiting: ['待機中', 'st-wait'],
   stale: ['残骸（異常終了）', 'st-bad'],
   idle: ['停止中', 'st-idle'],
 };
@@ -102,6 +104,13 @@ function nowCard(b, nowT) {
     const start = ms(b.started_at);
     lines.push(`<div class="now-line">ステップ <strong>${esc(b.step || '—')}</strong>・経過 ${fmtDur((nowT - start) / 6e4)}</div>`);
     lines.push(`<div class="now-sub">開始 <span class="nowrap">${fmtJst(start)}</span></div>`);
+    if (b.wait) lines.push('<div class="now-sub">同じバッチがもう 1 本、門の前で待っています（この回が終われば始まる）</div>');
+  } else if (b.state === 'waiting' && b.wait) {
+    // 門の前で待っている（ADR-0090）。先に走っているバッチが終われば始まる
+    cls = 'is-wait';
+    lines.push(`<div class="now-line">門の前で待機中・${fmtDur((b.wait.wait_sec || 0) / 60)}</div>`);
+    lines.push(`<div class="now-sub">${esc(b.wait.reason || '')}</div>`);
+    lines.push(`<div class="now-sub">待ちきれなければ <span class="nowrap">${fmtJst(ms(b.wait.give_up_at))}</span> に見送り</div>`);
   } else if (b.state === 'stale') {
     cls = 'is-bad';
     lines.push(`<div class="now-line">実行中の印が残ったまま更新が止まっています（最後のステップ ${esc(b.step || '—')}）。プロセスが途中で落ちた跡です。</div>`);
@@ -118,7 +127,7 @@ function nowCard(b, nowT) {
     const bad = failedSteps(prev);
     if (bad.length) lines.push(`<div class="now-sub">止まったステップ: ${esc(bad.map(stepLine).join('・'))}</div>`);
     if (!cls && !prev.trial && prev.outcome === 'failed') cls = 'is-bad';
-    if (!cls && !prev.trial && (prev.outcome === 'timeout' || prev.outcome === 'interrupted')) cls = 'is-warn';
+    if (!cls && !prev.trial && ['timeout', 'interrupted', 'gave_up'].includes(prev.outcome)) cls = 'is-warn';
   } else if (fp.last_run && b.state !== 'running') {
     // ログに実行の区切りを書かないもの（watchdog）と、ログの無い環境（Render の写し）
     lines.push(`<div class="now-line">前回（足跡） <span class="nowrap">${fmtJst(ms(fp.last_run))}</span></div>`);
@@ -156,6 +165,11 @@ function drawTimeline() {
   const lanesBottom = TL.top + lanes.length * TL.lane;
   const H = lanesBottom + TL.bottom;
   const out = [];
+  // 門の前で待った区間の斜線（色は CSS の .tl-hatch-*・ADR-0090）
+  out.push('<defs>'
+    + ['wait', 'gaveup'].map(k => `<pattern id="tl-hatch-${k}" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">`
+      + `<line class="tl-hatch-${k}" x1="0" y1="0" x2="0" y2="5"/></pattern>`).join('')
+    + '</defs>');
 
   // 日の境目（JST 0 時）・時刻の目盛り・毎日の夜間バッチの起動時刻
   const pxPerHour = (x1 - x0) / ((t1 - t0) / 3600e3);
@@ -202,6 +216,17 @@ function drawTimeline() {
       const xa = X(s), xb = Math.max(X(e), xa + 2);
       out.push(`<rect class="tl-plan" x="${xa.toFixed(1)}" y="${by}" width="${(xb - xa).toFixed(1)}" height="${TL.bar}" rx="3">`
         + `<title>${esc(`${b.label}：予定 ${fmtJst(s)}（${b.schedule || '—'}・窓 ${fmtDur(b.window_min)}）`)}</title></rect>`);
+    }
+    // 門の前で待った区間（終わった待ち・いまの待ち）。見送りの回は下の帯そのものが待った区間
+    const waits = (b.runs || []).filter(r => r.waited_from && r.outcome !== 'gave_up')
+      .map(r => [ms(r.waited_from), ms(r.start)]);
+    if (b.wait && b.wait.since) waits.push([ms(b.wait.since), nowT]);
+    for (const [ws, we] of waits) {
+      if (!(we >= t0 && ws <= t1)) continue;
+      drawn++;
+      const xa = X(ws), xb = Math.max(X(we), xa + 2);
+      out.push(`<rect class="tl-wait" x="${xa.toFixed(1)}" y="${by}" width="${(xb - xa).toFixed(1)}" height="${TL.bar}" rx="3">`
+        + `<title>${esc(`${b.label}：門の前で待機 ${fmtSpan(ws, we === nowT ? NaN : we)}（${fmtDur((we - ws) / 6e4)}）`)}</title></rect>`);
     }
     for (const r of b.runs || []) {
       const s = ms(r.start), e = runEnd(r, nowT);

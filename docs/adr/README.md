@@ -89,7 +89,7 @@
 | [0078](0078-portfolio-construction-stays-merged-equal-weight.md) | **保有の組み方は今のまま——2 モデルの上位の合算を等金額で持ち、業種・銘柄の上限は置かない** | #1227, #1223 | accepted（2026-11-19） |
 | [0079](0079-transformer-sequence-model-joins-as-comparison.md) | **時系列 Transformer（M-7）を比較用のモデルとして足し、事前登録の判定で処遇を決める** | #1317, #1316 | accepted（2026-11-23） |
 | [0080](0080-jax-jobs-run-in-wsl2-while-smart-app-control-stays-on.md) | **jax を使う M-7 の仕事は WSL2 で回し、Smart App Control はオンのままにする** | #1316 | accepted（2026-11-27） |
-| [0081](0081-render-replica-is-replaced-nightly-from-local.md) | **Render 用の写しを、毎晩ローカル正本から丸ごと入れ替える** | #1329 | accepted（2026-11-29） |
+| [0081](0081-render-replica-is-replaced-nightly-from-local.md) | **Render 用の写しを、毎晩ローカル正本から丸ごと入れ替える** | #1329 | accepted（2026-11-29）・**0090 で一部 superseded**（起動時刻と「busy なら翌晩」） |
 | [0082](0082-buy-side-stays-merged-after-unmeasurable-m2-check.md) | **買いは今のまま合算で持つ——M-2 単独への切り替えを測った計測は照合が通らず測定不能だったので、切り替えない** | #1380, #1404 | accepted（2026-12-09） |
 | [0083](0083-retired-models-return-through-a-ledger-and-two-gates.md) | **棄却・退役したモデルは、台帳に書いた条件を満たしたときだけ、2 つの関門を一段ずつ通って戻す** | #570, #572 | accepted（2026-12-12） |
 | [0084](0084-overlapping-oof-differences-are-tested-with-ewc.md) | **答えが重なる期別の差は、ブートストラップでなく EWC 検定で読む**——過去の判定は覆さず、次の事前登録から使う | #1157, #1416 | accepted（2026-12-12） |
@@ -98,6 +98,7 @@
 | [0087](0087-models-have-no-confirmed-edge-over-the-simple-baseline.md) | **買いの 2 本は、単純な基準線への上積みを過去の期で確かめられなかった**——買い方は変えず、基準線の上位 10 社を参考に出す | #1417, #1429 | accepted（2026-12-14） |
 | [0088](0088-sell-ranking-spares-current-buy-candidates.md) | **売り候補ランキングは、今も買い候補（M-6 か M-2 の上位 10 社）の社に「売却」を付けない**——仮想運用の売り方は変えない | #1419 | accepted（2026-12-14） |
 | [0089](0089-valuation-features-use-each-month-end-price.md) | **割安の指標は、学習でも各月末の株価で計算する**——悪化が見られなかったので採る | #1420, #1429 | accepted（2026-12-15・本番は同日に切り替え） |
+| [0090](0090-batches-wait-at-one-gate.md) | **バッチは1つの門で待ち合わせる**——先に走っているものがあれば待ち、終わった直後に始める（同期とバックアップを夜間の直後へ前倒し） | #1511 | accepted（2026-12-20） |
 
 ## 運用
 

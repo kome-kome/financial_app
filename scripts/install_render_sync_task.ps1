@@ -7,10 +7,10 @@
     PC を入れ替えた時点で同期が黙って止まり、Render の画面がまた古いまま残る（#1329 は
     112 日前のままだった）——しかも失敗が出ないので誰も気づかない。
 
-    既定は毎日 JST 21:30。根拠:
-      夜間バッチ 17:20 開始・実測約70分 → 18:30 頃に終わる（その成果を写す）
-      日曜の週次バックアップ 21:00（実測 1.6分）の後
-      21:30 は実測の電源オン窓（~17:40〜翌 ~08:00）の内側＝当日中に走る
+    既定は毎日 JST 17:25（2026-12-20 までは 21:30）。根拠:
+      夜間バッチ 17:20 の直後に起こし、門（scripts/batch_gate.py・ADR-0090）で夜間の終わりを待つ。
+      夜間が終わればすぐ写す（21:30 固定だと毎日約3時間20分空いていた）
+      日曜の週次バックアップより先に通る（門の優先 2・バックアップは 3）
 
     **初回は手で同期して Usage を確かめてから登録する**（#1329）。書き込みが Supabase の
     Egress に数えられないことを、同期の前後の Usage で確かめるまでは毎晩にしない。
@@ -22,14 +22,14 @@
     Register-ScheduledTask が HRESULT 0x80070005（Access is denied）で落ちる（#515）。
 
 .PARAMETER Time
-    起動時刻（既定 21:30）。
+    起動時刻（既定 17:25）。
 
 .PARAMETER TaskName
     タスク名（既定 financial_app-render-sync）。
 
 .PARAMETER Hours
-    ExecutionTimeLimit（時間・既定 1）。scripts/run_render_sync.py の WINDOW_MIN と対で、
-    tests/test_run_render_sync.py が両者を突き合わせる。
+    ExecutionTimeLimit（時間・既定 9）＝窓（scripts/run_render_sync.py の WINDOW_MIN・1時間）＋
+    門の前で待ってよい長さ（WAIT_MAX_MIN・8時間）。tests/test_run_render_sync.py が照合する。
 
 .PARAMETER Unregister
     登録を削除する（同期を止める。Supabase には最後に同期した中身が残る）。
@@ -40,9 +40,9 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Time = "21:30",
+    [string]$Time = "17:25",
     [string]$TaskName = "financial_app-render-sync",
-    [int]$Hours = 1,
+    [int]$Hours = 9,
     [switch]$Unregister
 )
 
@@ -91,7 +91,8 @@ $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" 
 
 # StartWhenAvailable: 見逃した回を次の起動後に実行する
 # DontStopIfGoingOnBatteries / AllowStartIfOnBatteries: ノートでも走らせる
-# ExecutionTimeLimit: 窓は run_render_sync.WINDOW_MIN と対で決める（ADR-0040・実測から逆算しない）
+# ExecutionTimeLimit: 窓（run_render_sync.WINDOW_MIN）＋門の前の待ち（WAIT_MAX_MIN）で決める
+#   （ADR-0040・ADR-0090・実測から逆算しない）
 # MultipleInstances IgnoreNew: 前回ぶんが走っている間に次が重ならないようにする
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable `
     -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries `

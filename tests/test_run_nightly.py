@@ -611,9 +611,10 @@ class TestBudgetFitsTheWindow:
         import re
         ps1 = (Path(__file__).resolve().parents[1]
                / "scripts" / "install_nightly_task.ps1").read_text(encoding="utf-8-sig")
-        m = re.search(r"-ExecutionTimeLimit\s*\(New-TimeSpan\s+-Hours\s+(\d+)\)", ps1)
-        assert m, "install_nightly_task.ps1 から ExecutionTimeLimit を読めない（書式が変わった）"
-        assert int(m.group(1)) * 60 == rn.WINDOW_MIN, (
+        m = re.search(r"\[int\]\$Hours\s*=\s*(\d+)", ps1)
+        assert m, "install_nightly_task.ps1 から既定の -Hours を読めない（書式が変わった）"
+        assert "-ExecutionTimeLimit (New-TimeSpan -Hours $Hours)" in ps1, "既定の -Hours が上限に使われていない"
+        assert int(m.group(1)) * 60 == rn.WINDOW_MIN + rn.WAIT_MAX_MIN, (   # 窓＋門の前の待ち（ADR-0090）
             f"ps1 の窓 {m.group(1)}時間 と run_nightly.WINDOW_MIN {rn.WINDOW_MIN}分 が食い違う"
         )
 
