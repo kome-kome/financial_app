@@ -178,7 +178,7 @@ class TestInferenceArgs:
 
 
 class TestTrial:
-    """`--trial`（#1355・ADR-0002 の #1355 節 決定 5）。本番の全銘柄で試し、予測の表・足跡・起票には触らない。"""
+    """`--trial`（#1355 / #1501・ADR-0002 決定 5・決定 10〜13）。本番の全銘柄で試し、予測の表・足跡・起票には触らない。"""
 
     @staticmethod
     def _flags(args):
@@ -194,15 +194,17 @@ class TestTrial:
     def _trial_args(self):
         return bc.python_args(next(s for s in rmb.trial_steps("py") if s.name == rmb.TRIAL_STEP))
 
-    def test_only_draws_differs_from_production(self):
-        """抽出の回数以外の違いが混ざると、本番で試したことにならない。"""
+    def test_only_the_sector_centered_flag_differs_from_production(self):
+        """置き方の旗以外の違い（抽出の回数を含む）が混ざると、どれが効いたか分けられず、12/2 の本番とも比べられない。"""
         prod = self._flags(bc.python_args(next(s for s in rmb.steps_for("py") if s.name == "macro_beta")))
         here = self._flags(self._trial_args())
         assert {k: here.get(k) for k in prod if here.get(k) != prod[k]} == {
-            "--draws": ("1600",), "--r-hat-threshold": None}      # 閾値は道具が同じ定数から読む
+            "--r-hat-threshold": None}                             # 閾値は道具が同じ定数から読む
         assert {k: v for k, v in here.items() if k not in prod} == {
-            "--mode": ("real",), "--n-stock": ("0",), "--probe-draws": ("0",),
-            "--label": ("trial-draws1600",), "--out": (rmb.TRIAL_OUT,)}
+            "--mode": ("real",), "--n-stock": ("0",), "--sector-centered": (), "--probe-draws": ("0",),
+            "--label": ("trial-sector-centered",), "--out": (rmb.TRIAL_OUT,)}
+        assert rmb.TRIAL_FLAG == "--sector-centered"
+        assert rmb.TRIAL_OUT == ".logs/bench_1501_centered.jsonl"  # #1355 の結果のファイルへ混ぜない
 
     def test_runs_the_read_only_benchmark_in_wsl(self):
         """DB へ書く本体（`macro_beta_inference.py`）を起動しない。"""

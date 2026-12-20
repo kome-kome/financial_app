@@ -685,6 +685,8 @@ def main() -> None:
     ap.add_argument("--max-tree-depth", default=None,
                     help="NUTS の軌道長上限（#540）。'8' で一律、'8,10' で warmup だけ 8。"
                          "未指定は numpyro 既定 10（＝現行本番と同一）")
+    ap.add_argument("--sector-centered", action="store_true",
+                    help="業種の層を centered に置く（#1501・ADR-0002 決定10）。未指定は本番と同じ non-centered")
     ap.add_argument("--no-ess", action="store_true",
                     help="ESS 診断を測らない（所要だけ見たいとき。既定は測る）")
     ap.add_argument("--panel-stamp", default=None,
@@ -740,7 +742,8 @@ def main() -> None:
     t0 = time.monotonic()
     model = build_hierarchical_model(
         panel["returns"], panel["macro"], panel["stock_idx"], panel["sector_idx"],
-        n_stock=panel["n_stock"], n_sector=panel["n_sector"], n_factor=panel["n_factor"])
+        n_stock=panel["n_stock"], n_sector=panel["n_sector"], n_factor=panel["n_factor"],
+        sector_centered=args.sector_centered)
     model_sec = time.monotonic() - t0
 
     # **コンパイルを先に払っておく**。JAX/XLA は同一 tune の実行で compile 済みカーネルを
@@ -801,7 +804,7 @@ def main() -> None:
                    "init": args.init, "chain_method": args.chain_method,
                    "force_devices": not args.no_force_devices, "threads": args.threads,
                    "seed": args.seed, "panel_seed": panel_seed,
-                   "max_tree_depth": max_tree_depth,
+                   "max_tree_depth": max_tree_depth, "sector_centered": args.sector_centered,
                    "panel_stamp": args.panel_stamp, "probe_draws": args.probe_draws},
         "probe": probe,
         "runs": runs,
