@@ -771,6 +771,23 @@ def calc_derived(rec: dict) -> dict:
     return rec
 
 
+def _fill_persisted_derived(rec) -> None:
+    """ORM の行の今の値から、実列へ保存する派生額のうち空欄のものだけを埋める（#1496）。
+
+    補完の経路（`_refill_records_from_xbrl`）は `parse_xbrl_csv` の結果を空欄の列へ書き写すだけで
+    `calc_derived` を通らない。そのままだと減価償却費だけが埋まって EBITDA が空欄に残る。
+    条件と丸めは `calc_derived` と同じ（両方が 0 でないときだけ・`round(…, 0)`）。既存値は上書きしない
+    （補完の経路は「空欄だけ書く」約束）。free_cf は CF 補完が自分で計算し直すのでここでは扱わない。
+    """
+    op = rec.pl_operating_profit
+    dep = rec.pl_depreciation
+    ord_p = rec.pl_ordinary_profit
+    if rec.pl_ebitda is None and op and dep:
+        rec.pl_ebitda = round(op + dep, 0)
+    if rec.pl_nonoperating_income is None and op and ord_p:
+        rec.pl_nonoperating_income = round(ord_p - op, 0)
+
+
 async def _refill_records_from_xbrl(db, target_q, field_updater, *, label: str,
                                     limit: Optional[int] = None,
                                     sleep_sec: float = RATE_SLEEP, order: str = "desc",
@@ -816,6 +833,8 @@ async def _refill_records_from_xbrl(db, target_q, field_updater, *, label: str,
                 period_end_str = pe.isoformat() if hasattr(pe, "isoformat") else str(pe) if pe else ""
                 parsed = parse_xbrl_csv(df, rec.edinet_code, period_end_str)
                 if field_updater(rec, parsed):
+                    # 書いた列から作る派生額も同じ行で埋める（骨組みで呼ぶので補完の関数ごとの書き忘れが起きない）
+                    _fill_persisted_derived(rec)
                     db.add(rec)
                     updated += 1
                 else:

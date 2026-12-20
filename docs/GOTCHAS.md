@@ -106,6 +106,7 @@ SSEエンドポイント（進捗のリアルタイム配信・全5本）: 収�
 - **bs_inventory バックフィルの運用**: `refill_pl_bs_from_xbrl`（`_pipeline_gh.py --refill-pl-bs` / GitHub Actions `refill-pl-bs.yml`）は `bs_inventory IS NULL AND doc_id IS NOT NULL` を駆動マーカーに、NULL の PL/BS 列を XBRL 再取得で補完する。
   - **原因はタグ漏れではなく時系列コホート**: パーサ修正（`_inventory_fallback`＝棚卸サブ項目合計）以降に収集した新しい年度（2023+）は null 率 ~3%（金融子会社等の正当な残差）まで下がっているが、修正前に収集した旧コホート（〜2022）が backfill 未実施で残存していた（2026-06-15 実測で旧年度 57〜94% null）。よって `XBRL_MAP` の追加は不要で、旧データの再取得で是正する。
   - **古い順（`order="asc"`）で処理**: NULL は旧コホートに集中するため、`_refill_records_from_xbrl` の `order` を `asc` にして古い年度から処理する。limit 付き／タイムアウト時も本命の旧年度に着実に前進・再開できる（新しい順だと直近の正当 NULL=金融等で limit を浪費し旧年度に届かない）。**全件バックフィルは limit 省略（None）で一括実行**するのが基本。
+  - **補完の経路は `calc_derived` を通らない**: `_refill_records_from_xbrl` は解析結果を空欄の列へ書き写すだけなので、実列へ保存する派生額（`pl_ebitda`・`pl_nonoperating_income`）は骨組みが呼ぶ `_fill_persisted_derived` が同じ行で埋める。これが無かったため、#1146 の後の `refill_c2` で減価償却費だけが埋まり、EBITDA の空欄が 538 行残った（#1496）。補完の関数を足すときもこの骨組みに載せる。
   - **金融等の正当 NULL は残る**: 銀行（~99%）・保険（~94%）・証券等は棚卸資産を持たないため何度実行しても埋まらず、永続的な少数残件として残る（無害）。`remaining` がこの水準で下げ止まったら完了とみなす。
 - **`edinet_ping.py` の日付**は自動計算（祝日は非対応、祝日前後は失敗する場合あり）。
 
