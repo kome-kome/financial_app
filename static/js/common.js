@@ -259,12 +259,17 @@ function _errDetail(e) {
       const r = await fetch('/api/batch/activity', { credentials: 'same-origin' });
       if (!r.ok) return;      // ログイン前は 401
       const d = await r.json();
-      if (!d || !d.message) return;
+      const waiting = (d && d.waiting) || [];
+      // 走っていれば実行中の文言（待ちは件数だけ添える）、待っているだけなら待ちの文言（ADR-0090）
+      const text = d && d.message
+        ? d.message + (waiting.length ? `（ほか ${waiting.length} 本が門の前で待機中）` : '')
+        : (d && d.waiting_message) || '';
+      if (!text) return;
       const el = document.createElement('a');
       el.id = 'batch-activity-badge';
       el.href = '/batches';   // role="status" は付けない（付けるとリンクとして読み上げられない）
       el.title = 'バッチ画面で詳しく見る';
-      el.textContent = `⏳ ${d.message} →`;
+      el.textContent = `⏳ ${text} →`;
       Object.assign(el.style, {
         position: 'fixed', left: '12px', bottom: '12px', zIndex: '9999',
         maxWidth: 'calc(100vw - 24px)', boxSizing: 'border-box',

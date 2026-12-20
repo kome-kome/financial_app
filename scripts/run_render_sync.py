@@ -8,9 +8,11 @@
 「夜間バッチが失敗した」と出る。写しはローカルの成否と運命を共有させない（週次バックアップ
 と同じ理由・`scripts/run_backup.py`）。
 
-時刻は 21:30。夜間バッチ（17:20 開始・実測約70分）の後で、電源オン窓（~17:40〜翌 ~08:00）の
-内側。日曜の週次バックアップ（21:00・実測 1.6分）とも重ならない。夜間バッチが長引いて
-まだ走っていれば、`render_sync` 自身が実行中マーカーを見て始めずに失敗する（翌晩に回る）。
+起動は 17:25（2026-12-20 までは 21:30）。夜間バッチ（17:20 開始・実測約50〜70分）の直後に起き、
+**門（`scripts/batch_gate.py`・ADR-0090）で夜間の終わりを待ってから始める**——夜間が終われば
+すぐ写すので、21:30 固定だった頃の毎日約3時間20分の空きが消える。夜間が窓いっぱい（23:20）まで
+延びても待ち上限（`WAIT_MAX_MIN`）の内側。`render_sync` 自身の「他のバッチが走っていれば中止」は
+手で叩いたときの守りとして残る（定時の実行は門を通るので、そこへは来ない）。
 
 ## 1ステップしか無いのにバッチの骨格へ乗せる理由
 
@@ -49,8 +51,14 @@ KEY_LAST_SUCCESS = "render_sync_last_success"
 # ps1 側の既定と突き合わせる。
 WINDOW_MIN = 60
 
+# 門の前で待ってよい長さ（分・ADR-0090）。夜間バッチ（窓 6 時間）が窓いっぱいまで延びても、その後ろで待ちきれる長さ＋余白。
+# タスクスケジューラの上限（`install_*_task.ps1` の `-Hours`）は **窓＋待ち** で、
+# `tests/test_run_render_sync.py` が照合する。
+WAIT_MAX_MIN = 8 * 60
+
 # 起動時刻（JST・`install_render_sync_task.ps1` の既定 `-Time`）。`tests/test_batch_schedule.py` が照合する。
-TRIGGER_TIME = "21:30"
+# 夜間バッチ（17:20）の直後に置き、門で夜間の終わりを待つ（ADR-0090・以前は 21:30 で約3時間20分空いていた）。
+TRIGGER_TIME = "17:25"
 
 # ステップごとの時間予算（分・ADR-0040）。**Σ + マージン ≤ WINDOW_MIN**。
 # 30分は窓から導出した値（60 − マージン30）で、実測から逆算したものではない。
@@ -69,6 +77,8 @@ SPEC = bc.BatchSpec(
     job_label="render-sync-local",
     issue_title="[ops] Render 用の写しの同期に失敗: {failed}",
     headline="Render 用の写しの同期（`scripts/run_render_sync.py`）でステップが失敗した。",
+    window_min=WINDOW_MIN,
+    wait_max_min=WAIT_MAX_MIN,
 )
 
 

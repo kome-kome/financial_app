@@ -8,8 +8,9 @@
     Render をローカルと同じ鮮度の写しにする。向きはローカル → Supabase の一方向だけで、
     Render からは今までどおり書かない（#733）。
 
-    起動は毎日 JST 21:30（scripts/install_render_sync_task.ps1）。夜間バッチ（17:20 開始・
-    実測約70分）の後で、日曜の週次バックアップ（21:00）とも重ならない。
+    起動は毎日 JST 17:25（scripts/install_render_sync_task.ps1・2026-12-20 までは 21:30）。
+    夜間バッチ（17:20 開始）が走っている間は門（scripts/batch_gate.py・ADR-0090）で待ち、
+    終わった直後に始まる。
 
     実体は scripts/run_render_sync.py → scripts/render_sync.py にある（骨格は
     scripts/batch_common.py と共有）。ここが薄い起動口に徹しているのは run_backup.ps1 と

@@ -558,7 +558,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return EXIT_REFUSED
         busy = other_batches_running()
         if busy:
-            print(f"中止: 他のバッチが走っています: {', '.join(busy)}（翌晩に回る）")
+            # 定時の実行は門（batch_gate・ADR-0090）で順番を待つのでここへは来ない。来るのは手で叩いたとき
+            print(f"中止: 他のバッチが走っています: {', '.join(busy)}（終わってから叩き直す）")
             return EXIT_BUSY
 
     src_eng = mc.make_engine(src)

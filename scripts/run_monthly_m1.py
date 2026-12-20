@@ -81,6 +81,11 @@ STRATEGY = "grid"
 # 意味を持たない**ので `tests/test_run_monthly_m1.py` が ps1 側の既定と突き合わせる。
 WINDOW_MIN = 16 * 60
 
+# 門の前で待ってよい長さ（分・ADR-0090）。月次バッチと同じ（`run_monthly.WAIT_MAX_MIN` の理由を参照）。
+# タスクスケジューラの上限（`install_*_task.ps1` の `-Hours`）は **窓＋待ち** で、
+# `tests/test_run_monthly_m1.py` が照合する。
+WAIT_MAX_MIN = 24 * 60
+
 # 起動日時（`install_monthly_m1_task.ps1` の既定 `-Day 3` / `-Time 01:00`）。日中枠が
 # 「月次と時間が重なる日」を導くのに使う（#681）。`tests/test_run_daytime.py` が ps1 と照合する。
 TRIGGER_DAY = 3
@@ -105,6 +110,8 @@ SPEC = bc.BatchSpec(
     job_label="monthly-m1-local",
     issue_title="[ops] ローカル月次バッチ（M-1 探索）失敗: {failed}",
     headline="ローカル月次バッチ（`scripts/run_monthly_m1.py`）でステップが失敗した。",
+    window_min=WINDOW_MIN,
+    wait_max_min=WAIT_MAX_MIN,
 )
 
 

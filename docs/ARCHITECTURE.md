@@ -30,7 +30,7 @@
 
 > ブラウザ・サーバー・DB・外部APIの全体像と接続関係を示します。
 > **正本はローカル PostgreSQL**（#503・[ADR-0038](adr/0038-local-postgres-is-the-primary.md)）。収集・重い計算・バックアップはローカルのバッチが回します。
-> Render は Supabase の写しを読む閲覧専用の窓です。写しは毎晩 21:30 に `scripts/render_sync.py` がローカルから丸ごと入れ替え（#1329・[ADR-0081](adr/0081-render-replica-is-replaced-nightly-from-local.md)）、Render からは書きません（#733）。Supabase はその写しと Storage のバックアップ置き場を兼ね、Supabase の Postgres へ書くのは `render_sync` の1本だけです。
+> Render は Supabase の写しを読む閲覧専用の窓です。写しは毎晩、夜間バッチの直後に `scripts/render_sync.py` がローカルから丸ごと入れ替え（#1329・[ADR-0081](adr/0081-render-replica-is-replaced-nightly-from-local.md)）、Render からは書きません（#733）。Supabase はその写しと Storage のバックアップ置き場を兼ね、Supabase の Postgres へ書くのは `render_sync` の1本だけです。
 > バッチの暦（起動日・時刻・窓・所要）は [DEPLOYMENT.md](DEPLOYMENT.md) が正本です。
 
 ```mermaid
@@ -63,7 +63,7 @@ graph LR
 
     subgraph SUPA["☁️ Supabase（Render 用の写し＋バックアップ置き場）"]
         direction TB
-        SNAP[("PostgreSQL の写し\n毎晩 21:30 に render_sync が入れ替え\nRender が読むだけ")]
+        SNAP[("PostgreSQL の写し\n毎晩 夜間の直後に render_sync が入れ替え\nRender が読むだけ")]
         STG[("Storage\n正本の週次バックアップ\nscripts/run_backup.py")]
     end
 
@@ -1435,7 +1435,7 @@ graph TB
 | [`run_local.ps1`](SCRIPTS_REFERENCE.md#run_localps1) | ユーティリティ | `launch.py` を**正本（ローカル PostgreSQL）**で起動する PowerShell ショートカット。 | launch.py, uvicorn |
 | [`scripts/run_nightly.py`](SCRIPTS_REFERENCE.md#scriptsrun_nightlypy) | ユーティリティ | **ローカル夜間バッチの実体**（#503 Phase 2・ADR-0038。骨格は `scripts/batch_common.py` と共有）。 | _pipeline_incremental.py, scripts/check_macro_health.py, nightly_scores.py, database |
 | [`run_nightly.ps1`](SCRIPTS_REFERENCE.md#run_nightlyps1) | ユーティリティ | `scripts/run_nightly.py` の薄い起動口（Windows タスクスケジューラから呼ばれる）。 | scripts/run_nightly.py |
-| [`scripts/install_nightly_task.ps1`](SCRIPTS_REFERENCE.md#scriptsinstall_nightly_taskps1) | ユーティリティ | 夜間バッチをタスクスケジューラへ登録する（毎日 JST 17:20・`StartWhenAvailable` で停止していた日は次回起動時に追いつく・上限6時間）。 | run_nightly.ps1 |
+| [`scripts/install_nightly_task.ps1`](SCRIPTS_REFERENCE.md#scriptsinstall_nightly_taskps1) | ユーティリティ | 夜間バッチをタスクスケジューラへ登録する（毎日 JST 17:20・`StartWhenAvailable` で停止していた日は次回起動時に追いつく・窓6時間・上限は窓＋門の待ち1時間）。 | run_nightly.ps1 |
 | `batch_activity.py` | ユーティリティ | ローカルバッチの「いま走っているか」（実行中マーカー）の唯一の源。書き手は `scripts/batch_common.run_batch` だけ。[詳細](MODULE_REFERENCE.md#batch_activitypy) | scripts/batch_common.py, routers/analysis.py |
 | `batch_history.py` | ユーティリティ | ローカルバッチの実行履歴を `.logs/<prefix>_YYYYMMDD.log` の骨格の行から読む（読むだけ）。[詳細](MODULE_REFERENCE.md#batch_historypy) | batch_activity.py |
 | `batch_status.py` | ユーティリティ | 全ローカルバッチの概観（`/api/batch/overview`）・状態 md（`.logs/BATCH_STATUS.md`）・暦の図（DEPLOYMENT.md）を1つの関数から作る。[詳細](MODULE_REFERENCE.md#batch_statuspy) | batch_activity.py, batch_history.py, batch_freshness.py, scripts/run_daytime.py |
@@ -1453,24 +1453,25 @@ graph TB
 | [`scripts/_textwidth.py`](SCRIPTS_REFERENCE.md#scripts_textwidthpy) | ユーティリティ | 端末の表示幅（`f"{s:<14}"` は文字数で数えるので全角混じりだと列が崩れる）。 | — |
 | [`run_watchdog.ps1`](SCRIPTS_REFERENCE.md#run_watchdogps1) | ユーティリティ | `scripts/check_batch_freshness.py` の薄い起動口（タスクスケジューラから呼ばれる）。 | scripts/check_batch_freshness.py |
 | [`scripts/install_watchdog_task.ps1`](SCRIPTS_REFERENCE.md#scriptsinstall_watchdog_taskps1) | ユーティリティ | watchdog をタスクスケジューラへ登録する（毎日 JST 20:00・上限15分・`LogonType S4U`）。 | run_watchdog.ps1 |
-| [`scripts/batch_common.py`](SCRIPTS_REFERENCE.md#scriptsbatch_commonpy) | ユーティリティ | **ローカル駆動バッチの共通骨格**（#504）。 | database, sysmem |
+| [`scripts/batch_common.py`](SCRIPTS_REFERENCE.md#scriptsbatch_commonpy) | ユーティリティ | **ローカル駆動バッチの共通骨格**（#504）。 | database, sysmem, batch_gate |
+| [`scripts/batch_gate.py`](SCRIPTS_REFERENCE.md#scriptsbatch_gatepy) | ユーティリティ | **バッチ同士の待ち合わせの門**（OS のファイルロック・優先・夜間を守る規則・待ち上限・ADR-0090）。先に走っているバッチがあれば待ち、終わった直後に始める。 | batch_activity |
 | [`scripts/check_heavy_imports.py`](SCRIPTS_REFERENCE.md#scriptscheck_heavy_importspy) | ユーティリティ | **重い依存が実際に import できるかの smoke**（`python -m scripts.check_heavy_imports`・月次の `deps_smoke` ステップ）。 | jax_import_guard |
 | [`scripts/run_monthly.py`](SCRIPTS_REFERENCE.md#scriptsrun_monthlypy) | ユーティリティ | **ローカル月次バッチの実体**（#504・親 #503）。 | scripts/batch_common.py, recommend_factor_premia, scripts/refresh_producer.py, hyperparameter_search |
 | [`scripts/run_monthly_beta.py`](SCRIPTS_REFERENCE.md#scriptsrun_monthly_betapy) | バッチ | **M-1 の入力 `macro_beta_loadings` を作る専用バッチ**（毎月2日 JST 01:00・窓16h・#579）。 | scripts/batch_common.py, macro_beta_inference.py |
 | [`scripts/run_monthly_m1.py`](SCRIPTS_REFERENCE.md#scriptsrun_monthly_m1py) | ユーティリティ | **M-1（macro_risk_return）探索の専用バッチ**（#584・[ADR-0046](adr/0046-steps-that-cannot-finish-get-their-own-task.md)）。 | scripts/batch_common.py, hyperparameter_search |
 | [`run_monthly.ps1`](SCRIPTS_REFERENCE.md#run_monthlyps1) | ユーティリティ | `scripts/run_monthly.py` の薄い起動口（タスクスケジューラから呼ばれる）。 | scripts/run_monthly.py |
-| [`scripts/install_monthly_task.ps1`](SCRIPTS_REFERENCE.md#scriptsinstall_monthly_taskps1) | ユーティリティ | 月次バッチをタスクスケジューラへ登録する（毎月1日 JST 01:00・上限16時間＝日次 17:20 までの窓の幅）。 | run_monthly.ps1 |
+| [`scripts/install_monthly_task.ps1`](SCRIPTS_REFERENCE.md#scriptsinstall_monthly_taskps1) | ユーティリティ | 月次バッチをタスクスケジューラへ登録する（毎月1日 JST 01:00・窓16時間＝日次 17:20 までの幅・上限は窓＋門の待ち24時間）。 | run_monthly.ps1 |
 | [`run_monthly_beta.ps1`](SCRIPTS_REFERENCE.md#run_monthly_betaps1) | ユーティリティ | `scripts/run_monthly_beta.py` の薄い起動口（タスクスケジューラから呼ばれる・毎月2日）。 | scripts/run_monthly_beta.py |
 | [`run_monthly_m1.ps1`](SCRIPTS_REFERENCE.md#run_monthly_m1ps1) | ユーティリティ | `scripts/run_monthly_m1.py` の薄い起動口（毎月3日）。 | scripts/run_monthly_m1.py |
 | [`scripts/install_monthly_beta_task.ps1`](SCRIPTS_REFERENCE.md#scriptsinstall_monthly_beta_taskps1) | ユーティリティ | macro_beta 専用タスクの登録（既定 毎月2日 JST 01:00・16時間）。 | scripts/install_monthly_task.ps1 |
 | [`scripts/install_monthly_m1_task.ps1`](SCRIPTS_REFERENCE.md#scriptsinstall_monthly_m1_taskps1) | ユーティリティ | M-1 探索専用タスクの登録（既定 毎月3日 JST 01:00・16時間）。 | scripts/install_monthly_task.ps1 |
 | [`scripts/run_backup.py`](SCRIPTS_REFERENCE.md#scriptsrun_backuppy) | バッチ | **週次バックアップの実体**（毎週日曜 JST 21:00・窓2h・#606。骨格は `scripts/batch_common.py` と共有）。 | scripts/batch_common.py, scripts/backup_push.py |
-| [`run_backup.ps1` / `scripts/install_backup_task.ps1`](SCRIPTS_REFERENCE.md#run_backupps1--scriptsinstall_backup_taskps1) | ユーティリティ | 薄い起動口と、タスクスケジューラへの登録（毎週日曜 21:00・上限2時間）。 | scripts/run_backup.py |
+| [`run_backup.ps1` / `scripts/install_backup_task.ps1`](SCRIPTS_REFERENCE.md#run_backupps1--scriptsinstall_backup_taskps1) | ユーティリティ | 薄い起動口と、タスクスケジューラへの登録（毎週日曜 17:30・上限は窓2時間＋門の待ち8時間）。 | scripts/run_backup.py |
 | [`scripts/render_sync.py`](SCRIPTS_REFERENCE.md#scriptsrender_syncpy) | ユーティリティ | **Render 用の写し（Supabase の Postgres）をローカル正本から丸ごと入れ替える**（#1329・ADR-0081）。本番の Postgres へ書くのはこの1本だけで、書き先は本番の Supabase かつ `finapp_sync` に限る。 | scripts/mirror_common.py, scripts/check_egress_health.py |
-| [`scripts/run_render_sync.py`](SCRIPTS_REFERENCE.md#scriptsrun_render_syncpy) | バッチ | **Render 用の写しの同期の実体**（毎日 JST 21:30・窓1h・#1329。骨格は `scripts/batch_common.py` と共有）。 | scripts/batch_common.py, scripts/render_sync.py |
-| [`run_render_sync.ps1` / `scripts/install_render_sync_task.ps1`](SCRIPTS_REFERENCE.md#run_render_syncps1--scriptsinstall_render_sync_taskps1) | ユーティリティ | 薄い起動口と、タスクスケジューラへの登録（毎日 21:30・上限1時間）。 | scripts/run_render_sync.py |
+| [`scripts/run_render_sync.py`](SCRIPTS_REFERENCE.md#scriptsrun_render_syncpy) | バッチ | **Render 用の写しの同期の実体**（毎日 JST 17:25・夜間の後に門で始まる・窓1h・#1329。骨格は `scripts/batch_common.py` と共有）。 | scripts/batch_common.py, scripts/render_sync.py |
+| [`run_render_sync.ps1` / `scripts/install_render_sync_task.ps1`](SCRIPTS_REFERENCE.md#run_render_syncps1--scriptsinstall_render_sync_taskps1) | ユーティリティ | 薄い起動口と、タスクスケジューラへの登録（毎日 17:25・上限は窓1時間＋門の待ち8時間）。 | scripts/run_render_sync.py |
 | [`scripts/run_daytime.py`](SCRIPTS_REFERENCE.md#scriptsrun_daytimepy) | バッチ | **平日日中の枠で重い計算をキューから窓に収まるだけ進める**（平日 JST 08:00・窓8h・#618・#707・[ADR-0060](adr/0060-the-daytime-window-takes-as-many-jobs-as-it-fits.md)）。キューの後ろの窓の残りで M-2 の探索の周回を回す（#1114）。jax を使う M-7 の仕事は WSL2 の venv で起動する（#1316・[ADR-0080](adr/0080-jax-jobs-run-in-wsl2-while-smart-app-control-stays-on.md)）。 | scripts/batch_common.py, macro_beta_inference.py, hyperparameter_search.py, tuning_cycle.py |
-| [`run_daytime.ps1` / `scripts/install_daytime_task.ps1`](SCRIPTS_REFERENCE.md#run_daytimeps1--scriptsinstall_daytime_taskps1) | ユーティリティ | 薄い起動口と、タスクスケジューラへの登録（平日 08:00・上限8時間・`-Weekly -DaysOfWeek Monday..Friday`）。 | scripts/run_daytime.py |
+| [`run_daytime.ps1` / `scripts/install_daytime_task.ps1`](SCRIPTS_REFERENCE.md#run_daytimeps1--scriptsinstall_daytime_taskps1) | ユーティリティ | 薄い起動口と、タスクスケジューラへの登録（平日 08:00・上限は窓8時間＋門の待ち1時間・`-Weekly -DaysOfWeek Monday..Friday`）。 | scripts/run_daytime.py |
 | [`scripts/backup_push.py`](SCRIPTS_REFERENCE.md#scriptsbackup_pushpy) | ユーティリティ | 正本を表ごとに `pg_dump --compress=9` して Supabase Storage へ置く（#503 Phase 3）。 | scripts/mirror_common.py, httpx |
 | [`scripts/backup_restore.py`](SCRIPTS_REFERENCE.md#scriptsbackup_restorepy) | ユーティリティ | バックアップ世代からローカルへ復元する（#503 Phase 3）。 | scripts/backup_push.py, scripts/mirror_common.py |
 | `macro_beta_inference.py` | ローカル月次バッチ | M-1（per-stock 階層マクロβ・ADR-0002）の推論バッチ。収束ゲートに落ちた run は `status=quarantined` で保全する。[詳細](MODULE_REFERENCE.md#macro_beta_inferencepy) | database.py, plugins/macro_snapshots.py, plugins/macro_risk_return.py |

@@ -330,18 +330,26 @@ def _heavy_entry(name: str) -> Optional[dict]:
 
 @router.get("/api/batch/activity")
 async def batch_activity_status():
-    """いま走っているローカルバッチ（`running`）と、期限切れで残ったマーカー（`stale`）。
+    """いま走っているローカルバッチ（`running`）、期限切れで残ったマーカー（`stale`）、
+    門の前で待っているバッチ（`waiting`・ADR-0090）。
 
     分析画面が読み込み時に読み、走っていれば heavy のボタンを止めて帯で理由を出す。
-    時刻は画面用に JST へ整形して返す。
+    時刻は画面用に JST へ整形して返す。**`message` は走っているときだけ**——分析画面はこれの有無で
+    heavy を止めるので、待っているだけのバッチでは止めない（待ちは `waiting_message` で別に出す）。
     """
     act = batch_activity.read_activity()
     for key in ("running", "stale"):
         for r in act[key]:
             r["started_at_jst"] = _jst(r.get("started_at"))
             r["heartbeat_at_jst"] = _jst(r.get("heartbeat_at"))
+    for w in act.get("waiting", []):
+        w["since_jst"] = _jst(w.get("since"))
+        w["give_up_at_jst"] = _jst(w.get("give_up_at"))
     if act["running"]:
         act["message"] = _batch_running_message(act["running"])
+    if act.get("waiting"):
+        act["waiting_message"] = "門の前で待っているバッチ: " + "、".join(
+            f"{w['label']}（{w.get('reason') or '待機中'}）" for w in act["waiting"])
     return act
 
 

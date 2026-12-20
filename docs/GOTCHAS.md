@@ -493,6 +493,12 @@ TTM 合成（`ttm_composite.py`）の実装で実測して分かったこと。*
   - **それでも重い計算の裏で並走させない**（`parallel_sensitive` の値と「PC を触らない」の依頼は据え置き・ユーザー判断 2026-12-11）。理由は 3 つ: (1) 所要が延びる（上の seed 0 は 1.56 倍）＝窓と予算（`WINDOW_MIN`・`Step.budget_min`）を外れうるうえ、所要で採否を決める計測（#1355 の `bench:mix-*`）が汚れる。(2) 決定性を測っていない仕事が残る。(3) 正本 DB を同時に読み書きすると、計算の入力そのものが変わる（画面のバッチ中ガード・`batch_activity.py`）。
   - **確かめ方**: 同じ `--seed`・`--panel-seed`・設定の `bench_macro_beta` を別の出力ファイルへ回し、`runs[0]` を JSON の値の完全一致で比べる（日中枠 `bench:determinism`・#1389）。
 
+- **門（`scripts/batch_gate.py`・[ADR-0090](adr/0090-batches-wait-at-one-gate.md)・2026-12-20〜）の待ち印は「実行中」ではない**: 門の前で待っているバッチは `.logs/<prefix>.waiting.json` を書き、`batch_activity.read_activity()` は `running` と別の `waiting` に返す。
+  - **並走の判定を新しく書くときは `running` だけを見る**。待ち印まで数えると、`render_sync` の「他のバッチが走っていれば中止」と待ち手が互いに譲り合って止まり、画面の重いボタンも無用に止まる
+  - **日中バッチはキューの `take` より前に門を取る**。逆にすると待っている間に取り出した仕事が宙に浮き、見送った日にキューへ戻す経路が要る。見送った日はキューに触れず `record_footprint({})` だけで終わる
+  - **タスクスケジューラの上限（`ExecutionTimeLimit`）は窓＋待ち上限**。古い版のインストーラで登録し直すと上限が窓だけに戻り、待った分だけ窓が食われて打ち切られる（打ち切りは failure として現れず、watchdog の起票で分かる）
+  - **ロックファイル `.logs/batch.gate.lock` は消さなくてよい**（中身は空で、持ち主のプロセスが死ねば OS が外す）。詰まって見えるときは `/batches` か `.logs/BATCH_STATUS.md` の「待機中（理由）」と、`python -m scripts.run_<名前> --dry-run` の「門:」行を見る
+
 ## 認証・セキュリティ実装メモ
 
 - **【実装済み（Tier3-3）】** 認証を HttpOnly Cookie 方式へ移行（`localStorage` 廃止＝XSS によるトークン盗難を防止）。`auth_token`（HttpOnly）＋`csrf_token`（JS可読）の2 Cookie、`SameSite=Lax`、本番は `COOKIE_SECURE=true` で Secure 属性。`Authorization: Bearer` は廃止。

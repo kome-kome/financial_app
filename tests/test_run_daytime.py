@@ -1124,7 +1124,7 @@ class TestBudgetFitsTheWindow:
         text = self.INSTALLER.read_text(encoding="utf-8-sig")
         m = re.search(r"\[int\]\$Hours\s*=\s*(\d+)", text)
         assert m, "install_daytime_task.ps1 から既定の -Hours を読めない（書式が変わった）"
-        assert int(m.group(1)) * 60 == rd.WINDOW_MIN
+        assert int(m.group(1)) * 60 == rd.WINDOW_MIN + rd.WAIT_MAX_MIN   # 窓＋門の前の待ち（ADR-0090）
 
     def test_every_offered_job_actually_fits(self):
         """`JOBS` に置いた時点で窓に入ることを縛る（積むときの検査より前に落とす）。"""
@@ -1133,13 +1133,20 @@ class TestBudgetFitsTheWindow:
         assert not too_big, f"窓に入らない仕事が JOBS にある: {too_big}"
 
     def test_window_leaves_room_before_the_nightly_batch(self):
-        """夜間バッチ（17:20）との間隔。窓を広げてメモリを取り合わせない。"""
+        """夜間バッチとの間隔。門で待ちきった日も、窓が夜間の起動へ食い込まない（ADR-0090）。
+
+        窓を広げてメモリを取り合わせない（#1388）。待ちを足しても届かないことは、門の「夜間までに
+        窓が収まるときだけ始める」規則でも守るが、それに頼ると毎日見送りになる——起動・待ち・窓の
+        約束そのものが夜間の手前で終わっていることをここで縛る。
+        """
+        from scripts import run_nightly
         text = self.INSTALLER.read_text(encoding="utf-8-sig")
         m = re.search(r'\[string\]\$Time\s*=\s*"(\d+):(\d+)"', text)
         assert m, "installer から既定の -Time を読めない"
         start_min = int(m.group(1)) * 60 + int(m.group(2))
-        assert start_min + rd.WINDOW_MIN <= 17 * 60 + 20, (
-            "日中枠の窓が夜間バッチ（17:20）へ食い込む＝メモリを取り合う")
+        hh, mm = (int(x) for x in run_nightly.TRIGGER_TIME.split(":"))
+        assert start_min + rd.WAIT_MAX_MIN + rd.WINDOW_MIN <= hh * 60 + mm, (
+            "日中枠の起動＋待ち＋窓が夜間バッチの起動へ食い込む＝メモリを取り合う")
 
 
 class TestWatchedByTheFreshnessCheck:

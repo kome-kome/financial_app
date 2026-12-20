@@ -35,6 +35,9 @@ _RUN_END = re.compile(rf"^\[{_ISO}\] (.+?)終了$")
 _STEP_START = re.compile(rf"^\[{_ISO}\] START (\S+?): ")
 _STEP_END = re.compile(rf"^\[{_ISO}\] END\s+(\S+?): exit=(-?\d+) \(([\d.]+)分\)")
 _STEP_SKIP = re.compile(rf"^\[{_ISO}\] SKIP\s+(\S+?): ")
+# 門（`scripts/batch_gate.py`・ADR-0090）の行。開始の行より**前**に書かれる。
+_WAIT_START = re.compile(rf"^\[{_ISO}\] 待機開始（(.+?)）: ")
+_WAIT_GAVE_UP = re.compile(rf"^\[{_ISO}\] 見送り（(.+?)）: ")
 _FILE_DATE = re.compile(r"_(\d{8})\.log$")
 
 # `batch_common.TIMEOUT_EXIT`。ここで scripts を import しない（API から読むため）ので値を置き、
@@ -67,14 +70,21 @@ class Run:
     end: Optional[datetime] = None
     file: str = ""
     steps: list[StepRun] = field(default_factory=list)
+    # 門の前で待ち始めた時刻（待たずに通れた回は None）。待った区間は `waited_from`〜`start`。
+    waited_from: Optional[datetime] = None
+    # 門の前で待ちきれずに見送った回（ステップは 1 つも走っていない・`start`〜`end` が待った区間）。
+    gave_up: bool = False
 
     def outcome(self, running: bool = False) -> str:
-        """`running` / `ok` / `failed` / `timeout` / `interrupted` / `empty` のどれか。
+        """`running` / `ok` / `failed` / `timeout` / `interrupted` / `empty` / `gave_up` のどれか。
 
+        - `gave_up`: 門の前で待ちきれずに見送った（ADR-0090）
         - `interrupted`: 終了の行が無く、いま走ってもいない＝プロセスごと消えた（窓の打ち切り・電源断）
         - `empty`: 終わったがステップが1つも走らなかった（日中枠の見送りの日など）
         - `timeout`: 予算で打ち切られたステップがあり、それ以外の失敗は無い
         """
+        if self.gave_up:
+            return "gave_up"
         if self.end is None:
             return "running" if running else "interrupted"
         done = [s for s in self.steps if s.exit is not None]
@@ -92,6 +102,7 @@ class Run:
                 # 試し実行（`run_monthly_beta --trial`）は同じログに並ぶが、足跡を残さない別物
                 "trial": self.name.startswith("試し実行"),
                 "start": _iso(self.start), "end": _iso(self.end), "file": self.file,
+                "waited_from": _iso(self.waited_from),
                 "outcome": self.outcome(running),
                 "steps": [s.to_dict() for s in self.steps]}
 
@@ -109,19 +120,34 @@ def parse_lines(lines: Iterable[str], log_prefix: str, file: str = "") -> list[R
 
     開始の行より前の行（日中枠の `[calendar]` 注記など）は捨てる。開始の行が来るたびに新しい実行を始め、
     前の実行に終了の行が無ければ終わりは不明のまま残す（＝途中で消えた、または走っている）。
+    門の「待機開始」の行は次の開始の行へ待った区間として付け、「見送り」の行はそれだけで 1 回の
+    実行（`gave_up`）にする。
     """
     runs: list[Run] = []
     cur: Optional[Run] = None
     open_steps: dict[str, StepRun] = {}
+    waited_from: Optional[datetime] = None
     for raw in lines:
         line = raw.rstrip("\r\n")
         if not line.startswith("[20"):
             continue
+        m = _WAIT_START.match(line)
+        if m:
+            waited_from = _ts(m.group(1))
+            continue
+        m = _WAIT_GAVE_UP.match(line)
+        if m:
+            at = _ts(m.group(1))
+            runs.append(Run(log_prefix=log_prefix, name=m.group(2), start=waited_from or at,
+                            end=at, file=file, waited_from=waited_from or at, gave_up=True))
+            cur, open_steps, waited_from = None, {}, None
+            continue
         m = _RUN_START.match(line)
         if m:
-            cur = Run(log_prefix=log_prefix, name=m.group(2), start=_ts(m.group(1)), file=file)
+            cur = Run(log_prefix=log_prefix, name=m.group(2), start=_ts(m.group(1)), file=file,
+                      waited_from=waited_from)
             runs.append(cur)
-            open_steps = {}
+            open_steps, waited_from = {}, None
             continue
         if cur is None:
             continue

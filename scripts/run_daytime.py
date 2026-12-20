@@ -121,6 +121,7 @@ from typing import Callable, Optional, Sequence
 
 import tuning_cycle
 from scripts import batch_common as bc
+from scripts import batch_gate
 from scripts import run_monthly, run_monthly_beta, run_monthly_m1
 from scripts.batch_common import LOG_DIR, ROOT, Runner, Step  # noqa: F401 （既存 import 互換）
 
@@ -148,6 +149,12 @@ ISSUE_LABELS = bc.ISSUE_LABELS
 # （2026-09-07 の発散 0 → 344 は並走のせいと読んだが、今の WSL の経路では #1388 で再現しなかった。
 # 250 銘柄の macro_beta で並走が変えたのは所要だけ）。
 WINDOW_MIN = 8 * 60
+
+# 門の前で待ってよい長さ（分・ADR-0090）。起動（08:00）＋待ち＋窓（8 時間）が夜間バッチ（17:20）に届かない長さ＝1 時間。
+# 待ちきれなければその日は見送る（キューはそのまま・起票しない）。
+# タスクスケジューラの上限（`install_*_task.ps1` の `-Hours`）は **窓＋待ち** で、
+# `tests/test_run_daytime.py` が照合する。
+WAIT_MAX_MIN = 60
 
 # 起動時刻（`install_daytime_task.ps1` の既定 `-Time 08:00`）。月次と重なる日の導出に使う
 # （#681）。`tests/test_run_daytime.py` が ps1 側の既定と突き合わせる。
@@ -1423,6 +1430,8 @@ SPEC = bc.BatchSpec(
     job_label="daytime-local",
     issue_title="[ops] ローカル日中バッチ失敗: {failed}",
     headline="ローカル日中バッチ（`scripts/run_daytime.py`）でステップが失敗した。",
+    window_min=WINDOW_MIN,
+    wait_max_min=WAIT_MAX_MIN,
 )
 
 
@@ -2497,9 +2506,34 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"積んだ: {', '.join(names)} / キューは {len(items)}件")
         return 0
 
-    dry = ns.dry_run
+    if ns.dry_run:
+        # ドライランは門を取らない（`run_batch` が門の見込みを 1 行で出す）。
+        return _run_today(ns, args, dry=True)
+    # 門（`scripts/batch_gate.py`・ADR-0090）。**回収とキューの take より前に取る**——後で取ると、
+    # 待ちきれずに見送った回に、取り出した仕事がキューから消えたまま走らない。見送った日は
+    # キューにも in-flight の印にも触れず、足跡だけ残して終える（月次と重なる日など、見送りが
+    # 正常な日があるので起票しない）。後ろの `run_batch` は同じプロセスの再入で素通りする。
+    gate = _take_gate()
+    if gate.gave_up:
+        record_footprint({})
+        return 0
+    try:
+        return _run_today(ns, args, dry=False)
+    finally:
+        gate.release()
+
+
+def _take_gate() -> batch_gate.Gate:
+    with bc.Runner(log_path()) as runner:
+        return batch_gate.acquire(SPEC.log_prefix, SPEC.name, window_min=SPEC.window_min,
+                                  wait_max_min=SPEC.wait_max_min, log=runner.write)
+
+
+def _run_today(ns, args: list, dry: bool) -> int:
+    """実走（とドライラン）の本体。門を取った後に呼ぶ（`main`）。"""
     today = _today()
-    # 窓の始まり。探索の周回の締切（窓の終わり）はここから数える（#1114）。
+    # 窓の始まり。探索の周回の締切（窓の終わり）はここから数える（#1114）。門で待った分は
+    # 窓に数えない（門を取った後に測る）。
     started = datetime.now(timezone.utc)
 
     # **キューを読む前に回収する**（#639）。戻した仕事がそのまま今日の1件になる。

@@ -16,6 +16,10 @@
   開始時に書き、ステップの開始と heartbeat ごとに更新し、終了時に消す（`RunningMarker`）。
   手で `python -m scripts.run_*` を叩いた分も同じ経路を通るので拾える。
 - 読み手は API（`routers/analysis.py`）。`batch_freshness.WATCHED` の `log_prefix` を回して読む。
+- **待っている印**（`<prefix>.waiting.json`・`WaitingMarker`）は門（`scripts/batch_gate.py`・ADR-0090）
+  だけが書く。実行中マーカーとは別のファイルで、`read_activity` の `waiting` に入る。**`running` には
+  数えない**——数えると、待っている側を見た `render_sync` の中止判定や画面の 409 が「走っている」と
+  誤って止まり、待ち合わせ同士が互いに譲って誰も始めない。
 
 ## 残骸の扱い
 
@@ -59,8 +63,21 @@ def marker_path(log_prefix: str, log_dir: Optional[Path] = None) -> Path:
     return (log_dir or LOG_DIR) / f"{log_prefix}.running.json"
 
 
+def waiting_path(log_prefix: str, log_dir: Optional[Path] = None) -> Path:
+    """`.logs/<log_prefix>.waiting.json`（門の前で待っている印）。置き場所の規則は `marker_path` と同じ。"""
+    return (log_dir or LOG_DIR) / f"{log_prefix}.waiting.json"
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _atomic_write(path: Path, data: dict) -> None:
+    """読み手が書きかけを読まないよう、一時ファイルへ書いてから置き換える。失敗は `OSError`。"""
+    tmp = path.with_name(path.name + ".tmp")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 class RunningMarker:
@@ -80,11 +97,8 @@ class RunningMarker:
         self._warned = False
 
     def _write(self) -> None:
-        tmp = self.path.with_name(self.path.name + ".tmp")
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(json.dumps(self._data, ensure_ascii=False), encoding="utf-8")
-            os.replace(tmp, self.path)       # 読み手が書きかけを読まないよう置き換えで書く
+            _atomic_write(self.path, self._data)
         except OSError as e:
             if not self._warned and self.warn is not None:
                 self._warned = True
@@ -112,6 +126,54 @@ class RunningMarker:
                 self.warn(f"実行中マーカーを消せない（{self.heartbeat_sec * 2:.0f}秒強で残骸扱いになる）: {e}")
 
 
+class WaitingMarker:
+    """門の前で待っている印（書き手は `scripts/batch_gate.py` だけ）。例外は外へ出さない。
+
+    `heartbeat_sec` は門の見直しの間隔。期限は実行中マーカーと同じ規則
+    （`2 × heartbeat_sec + STALE_GRACE_SEC`）で、待っている側が死ねば期限切れで消えたものと扱う。
+    """
+
+    def __init__(self, path: Path, heartbeat_sec: float,
+                 warn: Optional[Callable[[str], None]] = None):
+        self.path = path
+        self.heartbeat_sec = heartbeat_sec
+        self.warn = warn
+        self._warned = False
+
+    def write(self, *, since: datetime, label: str, priority: int, eligible: bool,
+              waiting_for: list, reason: str, give_up_at: datetime) -> None:
+        data = {"pid": os.getpid(), "label": label,
+                "since": since.astimezone(timezone.utc).isoformat(timespec="seconds"),
+                "heartbeat_at": _now_iso(), "heartbeat_sec": self.heartbeat_sec,
+                "priority": priority, "eligible": eligible, "waiting_for": list(waiting_for),
+                "reason": reason,
+                "give_up_at": give_up_at.astimezone(timezone.utc).isoformat(timespec="seconds")}
+        try:
+            _atomic_write(self.path, data)
+        except OSError as e:
+            if not self._warned and self.warn is not None:
+                self._warned = True
+                self.warn(f"待っている印を書けない（順番と画面に出ない）: {e}")
+
+    def clear(self) -> None:
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError as e:
+            if self.warn is not None:
+                self.warn(f"待っている印を消せない（期限切れで無視される）: {e}")
+
+
+def _fresh(data: dict, now: datetime) -> tuple[Optional[float], bool]:
+    """(heartbeat からの経過秒, 期限内か)。"""
+    beat = _parse(data.get("heartbeat_at"))
+    try:
+        hb_sec = float(data.get("heartbeat_sec") or 0)
+    except (TypeError, ValueError):
+        hb_sec = 0.0
+    age = (now - beat).total_seconds() if beat else None
+    return age, (age is not None and hb_sec > 0 and age <= 2 * hb_sec + STALE_GRACE_SEC)
+
+
 def _parse(ts) -> Optional[datetime]:
     try:
         dt = datetime.fromisoformat(ts)
@@ -121,18 +183,34 @@ def _parse(ts) -> Optional[datetime]:
 
 
 def read_activity(now: Optional[datetime] = None, log_dir: Optional[Path] = None) -> dict:
-    """いま走っているローカルバッチ（`running`）と、期限切れで残ったマーカー（`stale`）。
+    """いま走っているローカルバッチ（`running`）、期限切れで残ったマーカー（`stale`）、
+    門の前で待っているバッチ（`waiting`）。
 
-    各要素は `label` / `log_prefix` / `started_at` / `heartbeat_at` / `step` / `age_sec`（ISO は UTC）。
-    **読めないマーカーは `stale` へ入れる**（実行中とは言えないが、黙って捨てると壊れた
-    書き手に気づけない）。
+    `running` / `stale` の各要素は `label` / `log_prefix` / `started_at` / `heartbeat_at` / `step` /
+    `age_sec`（ISO は UTC）。**読めないマーカーは `stale` へ入れる**（実行中とは言えないが、黙って
+    捨てると壊れた書き手に気づけない）。`waiting` は `label` / `log_prefix` / `pid` / `since` /
+    `priority` / `eligible` / `waiting_for` / `reason` / `give_up_at` / `wait_sec`。期限切れの待ち印
+    （待っていた側が死んだ）と読めない待ち印は**捨てる**——誰も止めず、門の順番にも数えない。
     """
     from batch_freshness import WATCHED            # 遅延 import（モジュール冒頭で scripts を引かない）
 
     now = now or datetime.now(timezone.utc)
     running: list[dict] = []
     stale: list[dict] = []
+    waiting: list[dict] = []
     for w in WATCHED:
+        try:
+            wd = json.loads(waiting_path(w.log_prefix, log_dir).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            wd = None
+        if isinstance(wd, dict) and _fresh(wd, now)[1]:
+            since = _parse(wd.get("since"))
+            waiting.append({"label": w.label, "log_prefix": w.log_prefix, "pid": wd.get("pid"),
+                            "since": wd.get("since"), "priority": wd.get("priority"),
+                            "eligible": bool(wd.get("eligible")),
+                            "waiting_for": wd.get("waiting_for") or [],
+                            "reason": wd.get("reason"), "give_up_at": wd.get("give_up_at"),
+                            "wait_sec": None if since is None else round((now - since).total_seconds())})
         path = marker_path(w.log_prefix, log_dir)
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
@@ -143,17 +221,12 @@ def read_activity(now: Optional[datetime] = None, log_dir: Optional[Path] = None
                           "heartbeat_at": None, "step": None, "age_sec": None,
                           "note": "マーカーを読めない"})
             continue
-        beat = _parse(data.get("heartbeat_at"))
-        try:
-            hb_sec = float(data.get("heartbeat_sec") or 0)
-        except (TypeError, ValueError):
-            hb_sec = 0.0
-        age = (now - beat).total_seconds() if beat else None
+        age, alive = _fresh(data, now)
         entry = {"label": w.label, "log_prefix": w.log_prefix,
                  "started_at": data.get("started_at"), "heartbeat_at": data.get("heartbeat_at"),
                  "step": data.get("step"), "age_sec": None if age is None else round(age)}
-        if age is not None and hb_sec > 0 and age <= 2 * hb_sec + STALE_GRACE_SEC:
+        if alive:
             running.append(entry)
         else:
             stale.append(entry)
-    return {"running": running, "stale": stale}
+    return {"running": running, "stale": stale, "waiting": waiting}

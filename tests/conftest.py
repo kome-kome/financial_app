@@ -150,6 +150,19 @@ def batch_activity_sandbox(tmp_path, monkeypatch):
     # 日中キューを読みに DB へ繋ぐので、`run_batch` を呼ぶテストが本物の DB に触れないよう止めておく。
     # md 自体を確かめるテストは `batch_status.render_markdown` / `build_overview` を直接呼ぶ。
     monkeypatch.setattr(batch_status, "write_status_md", lambda *a, **k: None)
+    # 門（`scripts/batch_gate.py`・ADR-0090）のロックと待ち印は `batch_activity.LOG_DIR` に置かれるので
+    # 上の差し替えで一時フォルダへ行く。整列の猶予（本番 15 秒）だけは全テストで止める——`run_batch`
+    # を呼ぶテストが 1 本ごとに 15 秒眠る。待ち合わせを確かめるテストは自分で値を入れる。
+    # 夜間を守る規則（「今＋窓 ≦ 次の夜間の起動」）は**回した時刻で答えが変わる**——本物の SPEC
+    # （月次は窓 16 時間）で `main` を呼ぶテストが、昼に回すと最大 24 時間待って止まる。次の夜間を
+    # 1 年先に置いて時刻に依存させない（規則そのものは `tests/test_batch_gate.py` が時刻を入れて確かめる）。
+    # 門を持ったまま抜けたテストの持ち越し（再入の判定）も毎回戻す。
+    from datetime import timedelta
+
+    from scripts import batch_gate
+    monkeypatch.setattr(batch_gate, "SETTLE_SEC", 0.0)
+    monkeypatch.setattr(batch_gate, "next_protected_start", lambda now: now + timedelta(days=365))
+    monkeypatch.setattr(batch_gate, "_HELD", None)
 
 
 @pytest.fixture

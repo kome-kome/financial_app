@@ -52,8 +52,8 @@ MD_PAST_DAYS = 3
 LAST_RUN_LOOKBACK_DAYS = 40
 
 OUTCOME_JA = {"running": "実行中", "ok": "成功", "failed": "失敗", "timeout": "打ち切り",
-              "interrupted": "途中で消えた", "empty": "空振り"}
-STATE_JA = {"running": "実行中", "stale": "残骸（異常終了）", "idle": "停止中"}
+              "interrupted": "途中で消えた", "empty": "空振り", "gave_up": "見送り（門）"}
+STATE_JA = {"running": "実行中", "waiting": "待機中", "stale": "残骸（異常終了）", "idle": "停止中"}
 LEVEL_JA = {"fresh": "新しい", "warn": "注意", "alert": "古い", "unknown": "不明"}
 
 
@@ -163,7 +163,7 @@ def build_overview(db=None, now: Optional[datetime] = None, past_days: int = VIE
     if err:
         errors.append(err)
 
-    activity = {"running": [], "stale": []}
+    activity = {"running": [], "stale": [], "waiting": []}
     if local:
         try:
             activity = batch_activity.read_activity(now=now, log_dir=directory)
@@ -171,6 +171,7 @@ def build_overview(db=None, now: Optional[datetime] = None, past_days: int = VIE
             errors.append(f"実行中マーカーを読めない: {e}")
     running = {r["log_prefix"]: r for r in activity.get("running", [])}
     stale = {r["log_prefix"]: r for r in activity.get("stale", [])}
+    waiting = {r["log_prefix"]: r for r in activity.get("waiting", [])}
 
     since = now - timedelta(days=past_days)
     until = now + timedelta(days=future_days)
@@ -192,6 +193,8 @@ def build_overview(db=None, now: Optional[datetime] = None, past_days: int = VIE
             last = dicts[-1] if dicts else None
         if w.log_prefix in running:
             state, mark = "running", running[w.log_prefix]
+        elif w.log_prefix in waiting:
+            state, mark = "waiting", {}
         elif w.log_prefix in stale:
             state, mark = "stale", stale[w.log_prefix]
         else:
@@ -210,6 +213,10 @@ def build_overview(db=None, now: Optional[datetime] = None, past_days: int = VIE
             "step": mark.get("step"),
             "started_at": mark.get("started_at"),
             "heartbeat_at": mark.get("heartbeat_at"),
+            # 門の前で待っている（ADR-0090）。同じバッチを手で 2 本目に叩いたときは実行中と並ぶ。
+            "wait": None if w.log_prefix not in waiting else {
+                k: waiting[w.log_prefix].get(k) for k in ("since", "reason", "waiting_for",
+                                                         "give_up_at", "eligible", "wait_sec")},
             "footprint": None if fp is None else {
                 k: fp.get(k) for k in ("status", "level", "last_run", "last_success",
                                        "age_h", "stale_h")},
@@ -244,6 +251,11 @@ def _dur(minutes: float) -> str:
     return f"{m // 60}時間" if m % 60 == 0 else f"{m}分"
 
 
+def _md_cell(text: str) -> str:
+    """表のセルに入れる文字列（`|` と改行を外す）。"""
+    return text.replace("|", "／").replace("\n", " ")
+
+
 def _gantt_tag(outcome: str) -> str:
     return {"ok": "done", "running": "active", "empty": "done"}.get(outcome, "crit")
 
@@ -267,6 +279,8 @@ def render_markdown(ov: dict) -> str:
         state = STATE_JA.get(b["state"], b["state"])
         if b["state"] == "running" and b.get("step"):
             state += f"（{b['step']}）"
+        elif b["state"] == "waiting" and b.get("wait"):
+            state += f"（{_md_cell(b['wait'].get('reason') or '')}）"
         last = b.get("last")
         fp = b.get("footprint") or {}
         if last:
@@ -290,6 +304,18 @@ def render_markdown(ov: dict) -> str:
     n = 0
     for b in ov["batches"]:
         rows = []
+        waits = [(_parse(r.get("waited_from")), _parse(r["start"])) for r in b.get("runs", [])
+                 if r.get("waited_from") and r.get("outcome") != "gave_up"]
+        if b.get("wait") and b["wait"].get("since"):
+            waits.append((_parse(b["wait"]["since"]), now))
+        for w_from, w_to in waits:
+            if w_from is None or w_to is None or w_to < since:
+                continue
+            n += 1
+            w_to = max(w_to, w_from + timedelta(minutes=1))
+            label = _mermaid_label(f"門の前で待機 {_jst(w_from, '%d日%H:%M')}")
+            rows.append(f"  {label} :w{n}, {_jst(w_from, '%Y-%m-%d %H:%M')}, "
+                        f"{_jst(w_to, '%Y-%m-%d %H:%M')}")
         for r in b.get("runs", []):
             start = _parse(r["start"])
             end = _parse(r["end"]) or now
@@ -368,14 +394,14 @@ def calendar_mermaid() -> str:
     """
     daily = [w for w in WATCHED if w.trigger and w.trigger.kind != "monthly"]
     monthly = [w for w in WATCHED if w.trigger and w.trigger.kind == "monthly"]
-    out = ["```mermaid", "gantt", "  title 毎日・毎週のバッチ（JST・帯の長さは窓）",
+    out = ["```mermaid", "gantt", "  title 毎日・毎週のバッチ（JST・帯は起動から窓の長さ。重なる帯は門で順に始まる）",
            "  dateFormat YYYY-MM-DD HH:mm", "  axisFormat %H:%M"]
     for w in sorted(daily, key=lambda w: w.trigger.minutes):
         out.append(f"  section {_mermaid_label(w.label)}")
         out.append(_bar(f"{w.trigger.text()}・窓{_dur(w.window_min)}", "active",
                         _at(1, w.trigger), w.window_min))
     out += ["```", "", "```mermaid", "gantt",
-            "  title 月初の3日間（JST・帯の長さは窓）",
+            "  title 月初の3日間（JST・帯は起動から窓の長さ。重なる帯は門で順に始まる）",
             "  dateFormat YYYY-MM-DD HH:mm", "  axisFormat %d日 %H:%M"]
     last_day = max((d for w in monthly for d in w.trigger.days), default=1)
     for w in monthly:

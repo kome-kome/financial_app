@@ -3,6 +3,7 @@
 ## Status
 
 **accepted（2026-11-29）**。Issue #1329。利用者の選択（2026-11-29・頻度は毎晩／書き込みは同期専用ロール／売買の記録は写さない）。
+**[ADR-0090](0090-batches-wait-at-one-gate.md) で一部 superseded（2026-12-20）**: 決定4の起動時刻 21:30 と「他のバッチが走っていれば始めずに翌晩へ回す」。同期は 17:25 に起き、門で夜間の終わりを待ってから始まる。
 
 [ADR-0038](0038-local-postgres-is-the-primary.md) の決定4（「Supabase の Postgres は 2026-08-07 の断面で凍結し、書き戻す経路は作らない」）と、
 [ADR-0035](0035-mirror-endpoints-are-parameterized.md) の「ローカルから本番 DB へ書く経路をコードとして持たない」を、**この ADR の範囲で改める**。

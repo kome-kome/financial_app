@@ -70,7 +70,6 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Optional, Sequence
 
-import batch_activity
 from scripts import batch_common as bc
 from scripts.batch_common import LOG_DIR, ROOT, Runner, Step  # noqa: F401 （既存 import 互換）
 
@@ -83,6 +82,11 @@ ISSUE_LABELS = bc.ISSUE_LABELS
 # 同じ幅で起動日だけずらす。**この値と下の予算はセットでしか意味を持たない**ので
 # `tests/test_run_monthly_beta.py` が ps1 側の既定と突き合わせる。
 WINDOW_MIN = 16 * 60
+
+# 門の前で待ってよい長さ（分・ADR-0090）。月次バッチと同じ（`run_monthly.WAIT_MAX_MIN` の理由を参照）。
+# タスクスケジューラの上限（`install_*_task.ps1` の `-Hours`）は **窓＋待ち** で、
+# `tests/test_run_monthly_beta.py` が照合する。
+WAIT_MAX_MIN = 24 * 60
 
 # 起動日時（`install_monthly_beta_task.ps1` の既定 `-Day 2` / `-Time 01:00`）。日中枠が
 # 「月次と時間が重なる日」を導くのに使う（#681）。`tests/test_run_daytime.py` が ps1 と照合する。
@@ -108,6 +112,8 @@ SPEC = bc.BatchSpec(
     job_label="monthly-beta-local",
     issue_title="[ops] ローカル月次バッチ（macro_beta）失敗: {failed}",
     headline="ローカル月次バッチ（`scripts/run_monthly_beta.py`）でステップが失敗した。",
+    window_min=WINDOW_MIN,
+    wait_max_min=WAIT_MAX_MIN,
 )
 
 
@@ -118,7 +124,6 @@ TRIAL_STEP = "macro_beta_trial"
 TRIAL_FLAG = "--sector-centered"            # 本番との差はこの旗だけ（#1501・ADR-0002 決定10）
 TRIAL_LABEL = "trial-sector-centered"
 TRIAL_OUT = ".logs/bench_1501_centered.jsonl"
-EXIT_OTHER_BATCH_RUNNING = 2
 
 
 def steps_for(python: str, force: bool = False) -> tuple[Step, ...]:
@@ -236,14 +241,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 def run_trial(args: Sequence[str]) -> int:
     """試し実行（#1355 / #1501）。**足跡も起票も残さない**（理由は冒頭の「試し実行」）。
 
-    ほかのローカルバッチが動いていたら始めない。並走は所要を延ばし、予算（900分）に収まるかという判定を汚す。
+    ほかのローカルバッチと並走させない（所要を延ばし、予算（900分）に収まるかという判定を汚す）。
+    以前はここで「動いていたら中止」していたが、今は `run_batch` の門（ADR-0090）が終わるまで待つ。
+    待ちきれずに見送っても、フックが空なので足跡も起票も残らない（ログに「見送り」の行が残る）。
     """
-    if "--dry-run" not in args:
-        running = batch_activity.read_activity()["running"]
-        if running:
-            names = "・".join(str(r["label"]) for r in running)
-            print(f"中止: ほかのバッチが動いている（{names}）。終わってから叩き直すこと。何も始めていない。")
-            return EXIT_OTHER_BATCH_RUNNING
     hooks = bc.Hooks(log_path=log_path, record_footprint=lambda results: None,
                      notify=lambda results, log: None)
     return bc.run_batch(TRIAL_SPEC, trial_steps(sys.executable), hooks, args)

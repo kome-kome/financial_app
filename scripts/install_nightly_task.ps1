@@ -30,6 +30,10 @@
 .PARAMETER Time
     起動時刻（既定 17:20）。
 
+.PARAMETER Hours
+    ExecutionTimeLimit（時間・既定 7）＝窓（scripts/run_nightly.py の WINDOW_MIN・6時間）＋
+    門の前で待ってよい長さ（WAIT_MAX_MIN・1時間・ADR-0090）。tests/test_run_nightly.py が照合する。
+
 .PARAMETER TaskName
     タスク名（既定 financial_app-nightly）。
 
@@ -44,6 +48,7 @@
 [CmdletBinding()]
 param(
     [string]$Time = "17:20",
+    [int]$Hours = 7,
     [string]$TaskName = "financial_app-nightly",
     [switch]$Unregister
 )
@@ -96,11 +101,12 @@ $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" 
 #   複数日ぶん見逃しても追いつきは1回に畳まれる（収集側が gap-fill で埋めるので問題ない）。
 # DontStopIfGoingOnBatteries / AllowStartIfOnBatteries: ノートでも走らせる
 #   （この PC はバッテリ無しのデスクトップなので実際には効いていないが、移設先で効く）
-# ExecutionTimeLimit: 差分収集は実測 2h11m 級。6時間で打ち切る（GHA の timeout と同じ考え方）
+# ExecutionTimeLimit: 窓（run_nightly.WINDOW_MIN・6時間）＋門の前の待ち（WAIT_MAX_MIN・ADR-0090）。
+#   ステップの予算は窓の中に収まる（ADR-0040）ので、待ちを足しても走る長さは延びない
 # MultipleInstances IgnoreNew: 前夜のぶんが走っている間に次が重ならないようにする
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable `
     -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries `
-    -ExecutionTimeLimit (New-TimeSpan -Hours 6) `
+    -ExecutionTimeLimit (New-TimeSpan -Hours $Hours) `
     -MultipleInstances IgnoreNew
 
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger `
@@ -122,12 +128,14 @@ $swa   = $check.Task.Settings.StartWhenAvailable
 # リポジトリがユーザー書き込み可能な場所にあるため、HighestAvailable になると
 # 「誰でも書き換えられるスクリプトが毎晩 admin で走る」形になるから。
 $runlevel = $check.Task.Principals.Principal.RunLevel
+$limit = $check.Task.Settings.ExecutionTimeLimit
 if ($null -eq $info.NextRunTime)      { Write-Host "登録されたが次回実行時刻が無い（トリガ不正）" -ForegroundColor Red; exit 1 }
 if ($logon -ne "S4U")                 { Write-Host "LogonType が $logon（期待 S4U）＝対話コンソールに巻き込まれる形のまま" -ForegroundColor Red; exit 1 }
 if ($swa -ne "true")                  { Write-Host "StartWhenAvailable が乗っていない＝見逃した日を追いつけない" -ForegroundColor Red; exit 1 }
 if ($runlevel -eq "HighestAvailable") { Write-Host "RunLevel が HighestAvailable＝夜間バッチが管理者権限で走る形になっている" -ForegroundColor Red; exit 1 }
+if ($limit -ne "PT${Hours}H")         { Write-Host "ExecutionTimeLimit が $limit（期待 PT${Hours}H）＝窓＋待ちと食い違う" -ForegroundColor Red; exit 1 }
 
-Write-Host "登録しました: $TaskName（毎日 $Time・LogonType=S4U）" -ForegroundColor Green
+Write-Host "登録しました: $TaskName（毎日 $Time・LogonType=S4U・上限 ${Hours}h）" -ForegroundColor Green
 Write-Host "  次回  : $($info.NextRunTime)" -ForegroundColor Cyan
 Write-Host "  確認  : Get-ScheduledTask -TaskName $TaskName" -ForegroundColor Cyan
 Write-Host "  即実行: Start-ScheduledTask -TaskName $TaskName" -ForegroundColor Cyan

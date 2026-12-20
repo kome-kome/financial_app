@@ -43,6 +43,7 @@ LOG_DIR = ROOT / ".logs"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 import batch_activity  # noqa: E402
+from scripts import batch_gate  # noqa: E402
 
 # 失敗を起票するときのラベル（GHA の notify-failure と同じ運用に載せる）。
 ISSUE_LABELS = ("ops", "priority:high")
@@ -425,6 +426,11 @@ class BatchSpec:
     job_label: str       # FINAPP_JOB（Egress 台帳の帰属ラベル・#478）
     issue_title: str     # 失敗時の Issue 件名。"{failed}" を含めること
     headline: str        # Issue 本文の1行目
+    # 門（`batch_gate`・ADR-0090）に渡す窓と待ち上限（分）。本番の SPEC は各 `run_*.py` の
+    # `WINDOW_MIN` / `WAIT_MAX_MIN` を渡す（`tests/test_batch_gate.py` が照合する）。既定は
+    # 「窓を持たない・待たない」＝テストが作る仮のバッチ用。
+    window_min: Optional[float] = None
+    wait_max_min: float = 0.0
 
 
 def utc_now_iso() -> str:
@@ -907,6 +913,7 @@ def run_batch(spec: BatchSpec, steps: Sequence[Step], hooks: Hooks,
         # 実走前に接続先とセッションを確認できる（本番へ向いていないかを叩く前に見る）。
         for line in env_lines():
             print(line)
+        print(batch_gate.describe(spec.log_prefix, spec.window_min))
         for s in selected:
             if s.budget_min is not None:
                 budget = f"[予算 {s.budget_min:.0f}分] "
@@ -927,6 +934,12 @@ def run_batch(spec: BatchSpec, steps: Sequence[Step], hooks: Hooks,
         batch_activity.marker_path(spec.log_prefix), HEARTBEAT_SEC)
     with Runner(log, on_beat=marker.beat) as runner:
         marker.warn = lambda msg: runner.write(f"[warn] {msg}")
+        # 門（ADR-0090）。先に走っているバッチがあれば終わるまで待つ。日中バッチのように呼び出し側が
+        # 先に取っていれば再入で素通りする。見送ったら何も始めず、失敗として足跡と起票の経路に乗せる。
+        gate = batch_gate.acquire(spec.log_prefix, spec.name, window_min=spec.window_min,
+                                  wait_max_min=spec.wait_max_min, log=runner.write)
+        if gate.gave_up:
+            return _gave_up(spec, hooks, runner, log, args.no_issue)
         marker.start()
         _refresh_status_md(runner)
         try:
@@ -955,9 +968,28 @@ def run_batch(spec: BatchSpec, steps: Sequence[Step], hooks: Hooks,
         finally:
             # 例外で抜けても消す（残ると期限切れまで画面の重い分析を止め続ける）
             marker.clear()
+            gate.release()
             _refresh_status_md(runner)
 
     return sum(1 for c in results.values() if c != 0)
+
+
+def _gave_up(spec: BatchSpec, hooks: Hooks, runner: "Runner", log: Path, no_issue: bool) -> int:
+    """門の前で待ちきれなかった回。**走らなかったことを即座に出す**——黙って終えると、翌朝の
+    watchdog まで誰も気づかない。擬似ステップ `gate_wait` の失敗として足跡と起票の経路に乗せる
+    （日中バッチはここへ来ない: 見送りが正常な日があるので、`run_daytime.main` が先に門を取る）。
+    """
+    results = {batch_gate.GAVE_UP_STEP: batch_gate.GAVE_UP_EXIT}
+    runner.write(summary_line(batch_gate.GAVE_UP_STEP, batch_gate.GAVE_UP_EXIT, None))
+    note = hooks.record_footprint(results)
+    if note:
+        runner.write(f"[warn] 足跡を残せなかった: {note}")
+    if not no_issue:
+        note = hooks.notify(results, log)
+        if note:
+            runner.write(f"[warn] 通知できなかった: {note}")
+    _refresh_status_md(runner)
+    return 1
 
 
 def _refresh_status_md(runner: "Runner") -> None:

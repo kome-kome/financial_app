@@ -23,6 +23,8 @@ Render（prod）の接続先設定を書き換えかねない**——接続先�
 経過が取りうる上限はそのまま **`cadence + 窓`**。両項ともリポジトリに定数として在るので、
 **窓を広げれば閾値も自動で広がる**。副産物として「実行中は鳴らない」が構造的に成立し、
 判定が観測時刻に依存しない（実起動は名目 17:20 から +31分〜+1h41m ずれる・#551）。
+門（`scripts/batch_gate.py`・ADR-0090）で待つバッチは、約束が「起動から待ち上限までに始め、
+そこから窓の中で足跡を書く」に広がるので、上限は **`cadence + 窓 + 待ち`**（`wait_min`）。
 
 ## 測るのは2軸ある: 「走ったか」と「値が前進したか」
 
@@ -104,7 +106,7 @@ class Trigger:
         return int(h) * 60 + int(m)
 
     def text(self) -> str:
-        """「毎日 17:20」「平日 08:00」「毎週日曜 21:00」「毎月1日 01:00」。"""
+        """「毎日 17:20」「平日 08:00」「毎週日曜 17:30」「毎月1日 01:00」。"""
         if self.kind == "daily":
             return f"毎日 {self.time}"
         if self.kind == "monthly":
@@ -161,10 +163,13 @@ class Watched:
     # 起動の暦（`Trigger`）。次の予定・暦の図に使う。判定（閾値）には使わない——閾値は観測時刻に
     # 依存しない `cadence + 窓` の導出のまま（ADR-0042）。
     trigger: Optional[Trigger] = None
+    # 門の前で待ってよい長さ（分・`run_*.WAIT_MAX_MIN`・ADR-0090）。待った分だけ足跡は遅れて書かれる
+    # ので、閾値は `cadence + 窓 + 待ち`。足さないと、門で待った正常な回を「走っていない」と誤って鳴らす。
+    wait_min: float = 0.0
 
     @property
     def stale_h(self) -> float:
-        return self.cadence_h + self.window_min / 60.0
+        return self.cadence_h + (self.window_min + self.wait_min) / 60.0
 
 
 # cadence の根拠:
@@ -184,6 +189,7 @@ WATCHED: tuple[Watched, ...] = (
         key_success=run_nightly.KEY_LAST_SUCCESS,
         cadence_h=24.0,
         window_min=run_nightly.WINDOW_MIN,
+        wait_min=run_nightly.WAIT_MAX_MIN,
         issue_title="[ops] ローカル夜間バッチが走っていない",
         task_name="financial_app-nightly",
         log_prefix="nightly",
@@ -195,6 +201,7 @@ WATCHED: tuple[Watched, ...] = (
         key_success=run_monthly.KEY_LAST_SUCCESS,
         cadence_h=31 * 24.0,
         window_min=run_monthly.WINDOW_MIN,
+        wait_min=run_monthly.WAIT_MAX_MIN,
         issue_title="[ops] ローカル月次バッチが走っていない",
         task_name="financial_app-monthly",
         log_prefix="monthly",
@@ -206,6 +213,7 @@ WATCHED: tuple[Watched, ...] = (
         key_success=run_monthly_beta.KEY_LAST_SUCCESS,
         cadence_h=31 * 24.0,
         window_min=run_monthly_beta.WINDOW_MIN,
+        wait_min=run_monthly_beta.WAIT_MAX_MIN,
         # 走らないと M-1 の入力（`macro_beta_loadings`）が固着する——それが #579 の症状
         # そのもので、2026-08-01 から5週間気づけなかった。
         issue_title="[ops] ローカルのマクロ・ベータ推論バッチが走っていない",
@@ -219,6 +227,7 @@ WATCHED: tuple[Watched, ...] = (
         key_success=run_monthly_m1.KEY_LAST_SUCCESS,
         cadence_h=31 * 24.0,
         window_min=run_monthly_m1.WINDOW_MIN,
+        wait_min=run_monthly_m1.WAIT_MAX_MIN,
         # **タイトルに数字を入れない**（`tests/...::test_title_has_no_date_or_count`）。
         # 「M-1」と書きたくなるが、固定値か日付かをテストは区別できないので一律で禁じてある。
         issue_title="[ops] ローカルのマクロ×リスク-リターン探索バッチが走っていない",
@@ -232,6 +241,7 @@ WATCHED: tuple[Watched, ...] = (
         key_success=run_backup.KEY_LAST_SUCCESS,
         cadence_h=7 * 24.0,
         window_min=run_backup.WINDOW_MIN,
+        wait_min=run_backup.WAIT_MAX_MIN,
         # 走らないと、#503 で通した復元経路があっても**戻せるのは最後に人が手で叩いた日まで**
         # になる。取り忘れは失敗として現れないので、ここに載せる以外に現す手段が無い（#606）。
         issue_title="[ops] ローカルのバックアップバッチが走っていない",
@@ -248,6 +258,7 @@ WATCHED: tuple[Watched, ...] = (
         # 「走っていない」と鳴り、鳴りっぱなしの警告は読まれなくなる。
         cadence_h=run_daytime.CADENCE_H,
         window_min=run_daytime.WINDOW_MIN,
+        wait_min=run_daytime.WAIT_MAX_MIN,
         # 走らないと、重い計算を進める場所そのものが消える。キューが空の日も足跡は残るので、
         # ここが鳴るのは「タスクが起動しなかった」ときだけ（空振りとは区別できる）。
         issue_title="[ops] ローカル日中バッチが走っていない",
@@ -261,6 +272,7 @@ WATCHED: tuple[Watched, ...] = (
         key_success=run_render_sync.KEY_LAST_SUCCESS,
         cadence_h=24.0,
         window_min=run_render_sync.WINDOW_MIN,
+        wait_min=run_render_sync.WAIT_MAX_MIN,
         # 走らないと Render の画面が黙って古くなる（#1329 は 112 日前のままだった）。Render 側の
         # 「最終同期」の表示は見に行った人にしか見えないので、止まったことはここで現す。
         issue_title="[ops] ローカルの Render 用の写しの同期バッチが走っていない",
@@ -434,10 +446,12 @@ class Produced:
     task_name: str          # 確認コマンド用
     source: str             # どこを読んだか（テーブルと条件）
     read: object            # (db) -> Optional[datetime]
+    # 更新するバッチが門の前で待ってよい長さ（分・`Watched.wait_min` と同じ理由・ADR-0090）。
+    wait_min: float = 0.0
 
     @property
     def stale_h(self) -> float:
-        return self.cadence_h + self.window_min / 60.0
+        return self.cadence_h + (self.window_min + self.wait_min) / 60.0
 
 
 def _tuned_at(plugin_name: str):
@@ -563,6 +577,7 @@ PRODUCERS: tuple[Produced, ...] = (
         issue_title="[ops] マクロ×リスク-リターン探索の結果が更新されていない",
         cadence_h=31 * 24.0,
         window_min=run_monthly_m1.WINDOW_MIN,
+        wait_min=run_monthly_m1.WAIT_MAX_MIN,
         batch_label="月次バッチ（M-1 探索）",
         task_name="financial_app-monthly-m1",
         source="plugin_tuned_params.tuned_at (plugin_name='macro_risk_return')",
@@ -576,6 +591,7 @@ PRODUCERS: tuple[Produced, ...] = (
         issue_title="[ops] 動的線形モデル探索の結果が更新されていない",
         cadence_h=31 * 24.0,
         window_min=run_monthly.WINDOW_MIN,
+        wait_min=run_monthly.WAIT_MAX_MIN,
         batch_label="月次バッチ",
         task_name="financial_app-monthly",
         source="plugin_tuned_params.tuned_at (plugin_name='macro_dlm')",
@@ -586,6 +602,7 @@ PRODUCERS: tuple[Produced, ...] = (
         issue_title="[ops] マクロ・ベータの推論結果が live で更新されていない",
         cadence_h=31 * 24.0,
         window_min=run_monthly_beta.WINDOW_MIN,
+        wait_min=run_monthly_beta.WAIT_MAX_MIN,
         batch_label="月次バッチ（マクロ・ベータ）",
         task_name="financial_app-monthly-beta",
         source="macro_beta_meta.created_at (status=live)",
@@ -596,6 +613,7 @@ PRODUCERS: tuple[Produced, ...] = (
         issue_title="[ops] ファクタープレミアムの重みが更新されていない",
         cadence_h=31 * 24.0,
         window_min=run_monthly.WINDOW_MIN,
+        wait_min=run_monthly.WAIT_MAX_MIN,
         batch_label="月次バッチ",
         task_name="financial_app-monthly",
         source="max(recommend_factor_premia.computed_at)",
@@ -608,6 +626,7 @@ PRODUCERS: tuple[Produced, ...] = (
         issue_title="[ops] 時系列 Transformer の保存済みの予測が更新されていない",
         cadence_h=31 * 24.0,
         window_min=run_monthly.WINDOW_MIN,
+        wait_min=run_monthly.WAIT_MAX_MIN,
         batch_label="月次バッチ（WSL2）",
         task_name="financial_app-monthly",
         source="max(macro_transformer_scores.created_at)",
@@ -622,6 +641,7 @@ PRODUCERS: tuple[Produced, ...] = (
         issue_title="[ops] JPX 業種マスタが更新されていない",
         cadence_h=24.0,
         window_min=run_nightly.WINDOW_MIN,
+        wait_min=run_nightly.WAIT_MAX_MIN,
         batch_label="夜間バッチ",
         task_name="financial_app-nightly",
         source="app_settings.jpx_industry_last_success",
@@ -634,6 +654,7 @@ PRODUCERS: tuple[Produced, ...] = (
         issue_title="[ops] EDINET コードリストで業種を補完できていない",
         cadence_h=24.0,
         window_min=run_nightly.WINDOW_MIN,
+        wait_min=run_nightly.WAIT_MAX_MIN,
         batch_label="夜間バッチ",
         task_name="financial_app-nightly",
         source="app_settings.edinet_codelist_last_success",
@@ -646,6 +667,7 @@ PRODUCERS: tuple[Produced, ...] = (
         issue_title="[ops] 上場銘柄一覧の月次断面を記録できていない",
         cadence_h=24.0,
         window_min=run_nightly.WINDOW_MIN,
+        wait_min=run_nightly.WAIT_MAX_MIN,
         batch_label="夜間バッチ（Phase 5 の業種補完と同じダウンロード）",
         task_name="financial_app-nightly",
         source="max(jpx_listing_snapshots.last_seen_at)",
@@ -658,6 +680,7 @@ PRODUCERS: tuple[Produced, ...] = (
         issue_title="[ops] 上場銘柄一覧の月次断面の時点が前進していない",
         cadence_h=(31 + JPX_LISTING_PUBLICATION_LAG_DAYS) * 24.0,
         window_min=run_nightly.WINDOW_MIN,
+        wait_min=run_nightly.WAIT_MAX_MIN,
         batch_label="夜間バッチ（Phase 5 の業種補完と同じダウンロード）",
         task_name="financial_app-nightly",
         source="max(jpx_listing_snapshots.as_of_date)",
@@ -670,6 +693,7 @@ PRODUCERS: tuple[Produced, ...] = (
         issue_title="[ops] 本番予測の月次の写しが前進していない",
         cadence_h=31 * 24.0,
         window_min=run_nightly.WINDOW_MIN,
+        wait_min=run_nightly.WAIT_MAX_MIN,
         batch_label="夜間バッチ（当月分が無い源だけ写す）",
         task_name="financial_app-nightly",
         source="min over source of max(prediction_snapshots.created_at)",
@@ -685,6 +709,7 @@ PRODUCERS: tuple[Produced, ...] = (
         issue_title="[ops] 半期財務の収集が前進していない",
         cadence_h=run_daytime.SCHEDULE_CADENCE_H,
         window_min=run_daytime.WINDOW_MIN,
+        wait_min=run_daytime.WAIT_MAX_MIN,
         batch_label="日中バッチ（暦が毎月 interim を積む）",
         task_name="financial_app-daytime",
         source=_scheduled("interim").source,
@@ -695,6 +720,7 @@ PRODUCERS: tuple[Produced, ...] = (
         issue_title="[ops] 会社予想の収集が前進していない",
         cadence_h=run_daytime.SCHEDULE_CADENCE_H,
         window_min=run_daytime.WINDOW_MIN,
+        wait_min=run_daytime.WAIT_MAX_MIN,
         batch_label="日中バッチ（暦が毎月 disclosures を積む）",
         task_name="financial_app-daytime",
         source=_scheduled("disclosures").source,

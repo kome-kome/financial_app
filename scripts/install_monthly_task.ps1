@@ -41,7 +41,8 @@
     `-Script run_monthly_m1.ps1 -Day 2 -TaskName financial_app-monthly-m1` で登録する。
 
 .PARAMETER Hours
-    ExecutionTimeLimit の時間数（既定 16）。
+    ExecutionTimeLimit の時間数（既定 40）＝窓（WINDOW_MIN・16時間）＋門の前で待ってよい長さ
+    （WAIT_MAX_MIN・24時間・ADR-0090）。tests/test_run_monthly.py が照合する。
 
 .PARAMETER Unregister
     登録を削除する。
@@ -58,7 +59,7 @@ param(
     [int]$Day = 1,
     [string]$TaskName = "financial_app-monthly",
     [string]$Script = "run_monthly.ps1",
-    [int]$Hours = 16,
+    [int]$Hours = 40,
     [switch]$Unregister
 )
 
@@ -122,7 +123,8 @@ $monthsXml = ($months | ForEach-Object { "          <$_ />" }) -join "`n"
 
 # StartWhenAvailable: 見逃した回を次の起動後に実行する（スリープ・停止していた月の追いつき）。
 #   月次は1か月に1度しか機会が無いので、ここが無いと丸ごと1か月固着する。
-# ExecutionTimeLimit: 日次の開始（翌 17:20）に食い込まないための窓（既定16時間）。
+# ExecutionTimeLimit: 窓（16時間）＋門の前の待ち（24時間）。夜間（17:20）に食い込まないことは
+#   門が「窓が 17:20 までに収まるときだけ始める」で守る（ADR-0090）。
 # MultipleInstancesPolicy IgnoreNew: 前回ぶんが走っている間に次が重ならないようにする。
 # LogonType S4U: 既定の InteractiveToken だと対話セッションに紐づくため、対話コンソール側の
 #   CTRL_C 相当に巻き込まれて 0xC000013A（STATUS_CONTROL_C_EXIT）で即死しうる（#515）。

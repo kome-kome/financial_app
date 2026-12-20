@@ -497,7 +497,7 @@ NUTS 軌道長（`max_tree_depth`）× `target_accept` の格子ドライバ（I
 
 ## `scripts/install_nightly_task.ps1`
 
-夜間バッチをタスクスケジューラへ登録する（毎日 JST 17:20・`StartWhenAvailable` で停止していた日は次回起動時に追いつく・上限6時間）。手順を人の記憶に置かないための再現用。`-Unregister` で削除。**`LogonType S4U`**（#515）＝既定の InteractiveToken は対話コンソールの CTRL_C 相当に巻き込まれ `0xC000013A` で即死しうる。登録には昇格が要り、登録後は `Export-ScheduledTask` で実物を読み戻して検証する（cmdlet は失敗しても非終了エラーで返す＝確認しないと「登録しました」と嘘をつく）
+夜間バッチをタスクスケジューラへ登録する（毎日 JST 17:20・`StartWhenAvailable` で停止していた日は次回起動時に追いつく・窓6時間・上限は窓＋門の待ち1時間＝7時間（`-Hours`）・ADR-0090）。手順を人の記憶に置かないための再現用。`-Unregister` で削除。**`LogonType S4U`**（#515）＝既定の InteractiveToken は対話コンソールの CTRL_C 相当に巻き込まれ `0xC000013A` で即死しうる。登録には昇格が要り、登録後は `Export-ScheduledTask` で実物を読み戻して検証する（cmdlet は失敗しても非終了エラーで返す＝確認しないと「登録しました」と嘘をつく）
 
 種別: ユーティリティ ／ 依存先: run_nightly.ps1
 
@@ -628,6 +628,23 @@ watchdog をタスクスケジューラへ登録する（毎日 JST 20:00・上�
 
 種別: ユーティリティ ／ 依存先: database, sysmem
 
+## `scripts/batch_gate.py`
+
+**バッチ同士の待ち合わせの門**（[ADR-0090](adr/0090-batches-wait-at-one-gate.md)・2026-12-20）。起動時刻での振り分けに代えて、先に走っているバッチがあれば後のバッチは待ち、終わった直後に始まる。`run_batch()` が開始の前に `acquire()` を呼び、`run_daytime` はキューの `take` の前に呼ぶ（取った門は `run_batch` が再入で使い回す）。
+
+- **排他は OS のファイルロック**（`batch_activity.LOG_DIR/batch.gate.lock`・Windows は `msvcrt.locking`、POSIX は `fcntl.flock`）。持ち主のプロセスが死ねば OS が外すので残骸にならない。ハンドルは子へ継承しない（PEP 446）。置き場所は呼ぶたびに `LOG_DIR` から解決する（テストの autouse fixture が一時フォルダへ向ける）
+- **待っている間は待ち印 `.logs/<prefix>.waiting.json`** を書く（`batch_activity.WaitingMarker`・heartbeat 付き）。実行中マーカーとは別ファイルで、**`read_activity()["running"]` に数えない**（数えると `render_sync` の中止判定と譲り合って止まる）
+- **順番は `PRIORITY`**（夜間 1 → 同期 2 → バックアップ 3 → 日中 4 → 月次 5・β 6・M-1 7）。自分より優先の高い待ち手がいる間はロックを取りに行かない。同時に起きたバッチが互いの待ち印を見られるよう、最初の試行の前に `SETTLE_SEC`（15秒）置く
+- **夜間を守る規則**: 夜間（`PROTECTED`）以外は「今＋自分の窓 ≦ 次の `run_nightly.TRIGGER_TIME`」のときだけ始める（`eligible()`）。判定は実測ではなく窓（約束）。17:20 から `PROTECT_GRACE_MIN`（10分）は夜間以外を始めない——17:20 ちょうどに「次の夜間」が翌日へ替わり、起動して import 中の夜間（まだ待ち印が無い）を月次が追い越しうるため
+- **待ち上限は各 `run_*.py` の `WAIT_MAX_MIN`**（`BatchSpec.wait_max_min`）。超えたら見送り（`Gate.gave_up`）。`run_batch` は擬似ステップ `gate_wait`（exit 75）の失敗として足跡と起票の経路に乗せる。日中は見送りが正常な日があるので `record_footprint({})` だけで終わり、キューに触れない
+- **タスクスケジューラの上限は窓＋待ち上限**。`install_*_task.ps1` の既定 `-Hours` がそれで、`tests/test_run_*.py` が照合する。watchdog の閾値も `cadence + 窓 + 待ち`（`batch_freshness.Watched.wait_min`）
+- **ロックを開けないときは開けて通す（fail-open）**: 警告1行を出して待ち合わせずに走る。止めて足跡も残らないより、門の無かった頃と同じ動きの方がましだから
+- ログには `待機開始（<名前>）: <理由>`・`待機終了（<名前>）: N分待った`・`見送り（<名前>）: …` を書き、`batch_history` がそれを読んで画面 `/batches` に待った区間を描く。書式を変えるときは `tests/test_batch_gate.py::TestLogLinesRoundTrip` を通す
+- `--dry-run` は待たずに `describe()` の判定（空き／〇〇の終了待ち／夜間に間に合わないので後で）だけを出す
+- **バッチを足したら `PRIORITY` へ1行**（`tests/test_batch_gate.py::TestPriorityRegistry` が `BatchSpec` と照合する）
+
+種別: ユーティリティ ／ 依存先: batch_activity, scripts.run_nightly（遅延 import）, batch_status（遅延 import）
+
 ## `scripts/check_heavy_imports.py`
 
 **重い依存が実際に import できるかの smoke**（`python -m scripts.check_heavy_imports`・月次の `deps_smoke` ステップ）。numpy/scipy/pandas/sklearn/statsmodels と pymc/pytensor/arviz/jax/numpyro を**1つずつ**読み、`jax.devices()` まで踏み込む。**未導入（`ModuleNotFoundError`）は skip、導入済みで import 失敗は error**——同一視すると Smart App Control のブロックが「入っていないだけ」に見えて黙って通る（`ModuleNotFoundError` は `ImportError` のサブクラスなので捕捉順が効く）。2026-09-01 の初実走で SAC が 8/21 の jaxlib 更新で入った未評価の `_ifrt_proxy.pyd` を初回ロードでブロックし `macro_beta` が exit=1／1か月ぶんの `macro_beta_loadings` が固着した。**未評価 DLL の初回ロードをここが引き受ける**ので本番ステップは通り、それでも落ちるなら数百分の予算を待たず起票される。SAC は OFF にしない（OFF の間は全部のソフトで評判の判定が外れる。2026-04 以降は ON へ戻せるので「不可逆」は理由にしない・#1371・ADR-0080）。**本番の推論と同じ条件で測るため冒頭で `jax_import_guard.install()` を呼び、拡張を代替したら `[warn ]` 行で残す（失敗に数えない・#782）**——判定の反転は CodeIntegrity ログ（約4時間で上書き）に残らず、このログが唯一の時系列になる。**`--profile base` は基盤5つと M-1・月次本体が読む子モジュールだけ（jax 系を import しないバッチ）、既定の `inference` は推論系＋`jax.devices()` まで（月次 beta・日中枠の beta / bench）**——M-1 が使わない `jaxlib/cpu/_sparse.pyd` の遮断で M-1 が失敗扱いになった（#789）。**子モジュールまで読む（#1350）**: 最上位パッケージは拡張部品をほとんど読まない（statsmodels は 1 つも読まない）ので、最上位だけでは本番が初めて読む子モジュールの部品が素通りする。**本番が import する scipy / sklearn / statsmodels の子モジュールは `BASE_IMPORTS` か `NOT_IN_BASE`（`exempt:` 理由付き＝M-1・月次が通らない部品・#789 の誤報を避ける）のどちらかに必ず載る**（`tests/test_check_heavy_imports.py::TestSubmodulesAreProbed`）。子モジュールの行の版は親パッケージの `__version__`。`BASE_IMPORTS` の statsmodels の行は、本番コードが statsmodels から import してよい許可表の唯一の源も兼ねる（`tests/test_statsmodels_imports.py`・#1348）。**`inference` は `pytensor.function` まで compile する（#1352）**: C のコンパイル（lazylinker）は import では起きず関数の compile で初めて起きるので、import だけでは 2026-12-02 の月次（WSL で C 拡張のリンクが落ちた）を素通りした。pymc が初期点に使う `FAST_COMPILE` で小さな関数を compile・実行し、行に `cxx` の値を出す（失敗の詳細は `ld` の末尾の行を1行に畳む）
@@ -663,7 +680,7 @@ watchdog をタスクスケジューラへ登録する（毎日 JST 20:00・上�
 
 ## `scripts/install_monthly_task.ps1`
 
-月次バッチをタスクスケジューラへ登録する（毎月1日 JST 01:00・上限16時間＝日次 17:20 までの窓の幅）。**タスク定義 XML を直接渡す**——`New-ScheduledTaskTrigger` に `-Monthly` は無く、CIM の `MSFT_TaskMonthlyTrigger` も `schtasks` 産のトリガの渡し直しも `Register`/`Set-ScheduledTask` が "The parameter is incorrect" で弾く（実測）。しかも**非終了エラーで「登録しました」と嘘が出る**ため、登録後に `Export-ScheduledTask` で日・上限・`StartWhenAvailable` を読み直して検証する。**既定 `-Hours 16` は `run_monthly.WINDOW_MIN` と CI で照合される**（#530・窓と予算はセットでしか意味を持たず、片方だけ動かしても失敗として現れない）。`-Unregister` で削除
+月次バッチをタスクスケジューラへ登録する（毎月1日 JST 01:00・窓16時間＝日次 17:20 までの幅・上限は窓＋門の待ち24時間＝40時間・ADR-0090）。**タスク定義 XML を直接渡す**——`New-ScheduledTaskTrigger` に `-Monthly` は無く、CIM の `MSFT_TaskMonthlyTrigger` も `schtasks` 産のトリガの渡し直しも `Register`/`Set-ScheduledTask` が "The parameter is incorrect" で弾く（実測）。しかも**非終了エラーで「登録しました」と嘘が出る**ため、登録後に `Export-ScheduledTask` で日・上限・`StartWhenAvailable` を読み直して検証する。**既定 `-Hours 16` は `run_monthly.WINDOW_MIN` と CI で照合される**（#530・窓と予算はセットでしか意味を持たず、片方だけ動かしても失敗として現れない）。`-Unregister` で削除
 
 種別: ユーティリティ ／ 依存先: run_monthly.ps1
 
@@ -699,7 +716,7 @@ M-1 探索専用タスクの登録（既定 毎月3日 JST 01:00・16時間）�
 
 ## `run_backup.ps1` / `scripts/install_backup_task.ps1`
 
-薄い起動口と、タスクスケジューラへの登録（毎週日曜 21:00・上限2時間）。**登録ロジックを `install_monthly_task.ps1` へ委譲できない**——あちらは月次専用のタスク XML を組み立て `-Day` を 1..28 に制限しているため。週次は cmdlet で表現できる（`-Weekly -DaysOfWeek`）ので `install_nightly_task.ps1` の形を写した。nightly 側をパラメータ化して共有しないのは、あちらがトリガ種別も実行時間上限も引数に持たず、共有化が毎晩動いている本番経路の書き換えになるため。代わりに**登録後の検証4項目が nightly と同じであること**を `tests/test_run_backup.py` が照合する
+薄い起動口と、タスクスケジューラへの登録（毎週日曜 17:30・上限は窓2時間＋門の待ち8時間＝10時間・ADR-0090）。**登録ロジックを `install_monthly_task.ps1` へ委譲できない**——あちらは月次専用のタスク XML を組み立て `-Day` を 1..28 に制限しているため。週次は cmdlet で表現できる（`-Weekly -DaysOfWeek`）ので `install_nightly_task.ps1` の形を写した。nightly 側をパラメータ化して共有しないのは、あちらがトリガ種別も実行時間上限も引数に持たず、共有化が毎晩動いている本番経路の書き換えになるため。代わりに**登録後の検証4項目が nightly と同じであること**を `tests/test_run_backup.py` が照合する
 
 種別: ユーティリティ ／ 依存先: scripts/run_backup.py
 
@@ -715,13 +732,13 @@ M-1 探索専用タスクの登録（既定 毎月3日 JST 01:00・16時間）�
 
 ## `scripts/run_render_sync.py`
 
-**Render 用の写しの同期の実体**（毎日 JST 21:30・窓1h・#1329。骨格は `scripts/batch_common.py` と共有）。`scripts/render_sync.py --apply` を1本回す。夜間バッチの最後のステップにしないのは、Supabase 側の失敗でローカルの `nightly_last_success` が進まなくなるから（`run_backup` を独立タスクにしたのと同じ理由）。`--apply` が無いとドライランで exit 0＝写しが更新されないことが失敗として現れないので、`tests/test_run_render_sync.py` が argv を固定する。`WINDOW_MIN`(60分) と `BUDGET_MIN`（sync 30）は窓から導出（ADR-0040）。**`render_sync` を import しない**（`batch_freshness` が API からこのモジュールを読むので、同期の本体まで本番の画面に読み込ませない・`LOG_PREFIX` はこちらが持つ）
+**Render 用の写しの同期の実体**（毎日 JST 17:25・夜間の後に門で始まる・窓1h・#1329・ADR-0090。骨格は `scripts/batch_common.py` と共有）。`scripts/render_sync.py --apply` を1本回す。夜間バッチの最後のステップにしないのは、Supabase 側の失敗でローカルの `nightly_last_success` が進まなくなるから（`run_backup` を独立タスクにしたのと同じ理由）。`--apply` が無いとドライランで exit 0＝写しが更新されないことが失敗として現れないので、`tests/test_run_render_sync.py` が argv を固定する。`WINDOW_MIN`(60分) と `BUDGET_MIN`（sync 30）は窓から導出（ADR-0040）。**`render_sync` を import しない**（`batch_freshness` が API からこのモジュールを読むので、同期の本体まで本番の画面に読み込ませない・`LOG_PREFIX` はこちらが持つ）
 
 種別: バッチ ／ 依存先: scripts/batch_common.py, scripts/render_sync.py
 
 ## `run_render_sync.ps1` / `scripts/install_render_sync_task.ps1`
 
-薄い起動口と、タスクスケジューラへの登録（毎日 21:30・上限1時間・`-Daily`）。形は `install_backup_task.ps1` を写してトリガだけ差し替えた。登録後の検証4項目が nightly と同じであることは `tests/test_run_render_sync.py` が照合する。**登録は初回の手動同期で Supabase の Usage の Egress が増えないと確かめてから**（#1329）。止めるときは `-Unregister`（Supabase には最後に同期した中身が残る）
+薄い起動口と、タスクスケジューラへの登録（毎日 17:25・上限は窓1時間＋門の待ち8時間＝9時間・`-Daily`）。形は `install_backup_task.ps1` を写してトリガだけ差し替えた。登録後の検証4項目が nightly と同じであることは `tests/test_run_render_sync.py` が照合する。**登録は初回の手動同期で Supabase の Usage の Egress が増えないと確かめてから**（#1329）。止めるときは `-Unregister`（Supabase には最後に同期した中身が残る）
 
 種別: ユーティリティ ／ 依存先: scripts/run_render_sync.py
 
@@ -774,7 +791,7 @@ M-1 探索専用タスクの登録（既定 毎月3日 JST 01:00・16時間）�
 
 ## `run_daytime.ps1` / `scripts/install_daytime_task.ps1`
 
-薄い起動口と、タスクスケジューラへの登録（平日 08:00・上限8時間・`-Weekly -DaysOfWeek Monday..Friday`）。窓を9時間に広げないのは、夜間バッチ（17:20）まで20分しか残らず**日中枠が長引いた日にメモリを取り合う**ため——それは上記の発散を招いた条件そのもの。`StartWhenAvailable` は諸刃で、PC が落ちていた日の回が夜に走ると「触らない時間帯」の前提が崩れるが、外出が流れた日に丸1日進まない方が痛いので付けている（夜に走ったことはログの開始時刻で分かる）。**`-Now` は平日8時の枠を待たずに次の回ぶん（窓に収まるだけ・#707）を消化する**（休暇などで平日昼に PC を触れる日用）——実体は `Start-ScheduledTask` で**登録済みタスクを叩く**形で、`run_daytime.ps1` を対話ターミナルで直に走らせない。直だとプロセスがその端末の子孫になり、ターミナルや IDE を閉じた瞬間に死ぬ（#515 と同型）。タスク経由ならセッション0・`ExecutionTimeLimit` 8時間・`MultipleInstances IgnoreNew` がそのまま効く。**次に取り出す仕事に `parallel_sensitive=True` が1件でもあれば `-Force` 無しでは起動しない**（複数件を取り出す日は安全側へ倒す・#707。キューの後ろに探索の周回が付く日も同じ・#1114）——手動キックは人が PC を触っている時間帯に叩かれるのが前提で、それはこのバッチが避けるために作られた条件そのもの。判定は `--peek`（キューを減らさない機械可読口）が返す JSON で行い、**JOBS に定義が無い名前は敏感側へ倒す**（判断材料が無いときに黙って走らせない）。走行中に叩いた場合は起動せず開始時刻を出して終わる（IgnoreNew は無視したことを戻り値に出さない）。起動後は State が `Running` になったことを確かめてから成功を出す（`Start-ScheduledTask` は起動しなくても例外を投げない）
+薄い起動口と、タスクスケジューラへの登録（平日 08:00・上限は窓8時間＋門の待ち1時間＝9時間・`-Weekly -DaysOfWeek Monday..Friday`）。窓を9時間に広げないのは、夜間バッチ（17:20）まで20分しか残らず**日中枠が長引いた日にメモリを取り合う**ため——それは上記の発散を招いた条件そのもの。上限の9時間は窓ではなく門の待ちの分で、門は「今＋窓 ≦ 17:20」のときだけ始めるので、待って始まりが遅れても終わりは 17:20 より前（ADR-0090）。`StartWhenAvailable` は諸刃で、PC が落ちていた日の回が夜に走ると「触らない時間帯」の前提が崩れるが、外出が流れた日に丸1日進まない方が痛いので付けている（夜に走ったことはログの開始時刻で分かる）。**`-Now` は平日8時の枠を待たずに次の回ぶん（窓に収まるだけ・#707）を消化する**（休暇などで平日昼に PC を触れる日用）——実体は `Start-ScheduledTask` で**登録済みタスクを叩く**形で、`run_daytime.ps1` を対話ターミナルで直に走らせない。直だとプロセスがその端末の子孫になり、ターミナルや IDE を閉じた瞬間に死ぬ（#515 と同型）。タスク経由ならセッション0・`ExecutionTimeLimit` 8時間・`MultipleInstances IgnoreNew` がそのまま効く。**次に取り出す仕事に `parallel_sensitive=True` が1件でもあれば `-Force` 無しでは起動しない**（複数件を取り出す日は安全側へ倒す・#707。キューの後ろに探索の周回が付く日も同じ・#1114）——手動キックは人が PC を触っている時間帯に叩かれるのが前提で、それはこのバッチが避けるために作られた条件そのもの。判定は `--peek`（キューを減らさない機械可読口）が返す JSON で行い、**JOBS に定義が無い名前は敏感側へ倒す**（判断材料が無いときに黙って走らせない）。走行中に叩いた場合は起動せず開始時刻を出して終わる（IgnoreNew は無視したことを戻り値に出さない）。起動後は State が `Running` になったことを確かめてから成功を出す（`Start-ScheduledTask` は起動しなくても例外を投げない）
 
 種別: ユーティリティ ／ 依存先: scripts/run_daytime.py
 

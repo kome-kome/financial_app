@@ -62,7 +62,7 @@ class TestBudgetFitsTheWindow:
         text = self.INSTALLER.read_text(encoding="utf-8-sig")
         m = re.search(r"\[int\]\$Hours\s*=\s*(\d+)", text)
         assert m, "install_render_sync_task.ps1 から既定の -Hours を読めない"
-        assert int(m.group(1)) * 60 == rrs.WINDOW_MIN
+        assert int(m.group(1)) * 60 == rrs.WINDOW_MIN + rrs.WAIT_MAX_MIN   # 窓＋門の前の待ち（ADR-0090）
 
 
 class TestWatched:
@@ -77,7 +77,7 @@ class TestWatched:
         w = next(w for w in bf.WATCHED if w.key_run == rrs.KEY_LAST_RUN)
         assert w.window_min == rrs.WINDOW_MIN
         assert w.cadence_h == 24.0
-        assert w.stale_h == 24.0 + rrs.WINDOW_MIN / 60.0
+        assert w.stale_h == 24.0 + (rrs.WINDOW_MIN + rrs.WAIT_MAX_MIN) / 60.0   # 待ちも足す（ADR-0090）
         assert w.log_prefix == rrs.SPEC.log_prefix == rrs.LOG_PREFIX
         assert w.task_name == "financial_app-render-sync"
 
