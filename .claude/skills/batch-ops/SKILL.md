@@ -55,7 +55,7 @@ python -m scripts.check_nightly_collect --nights 5
 ./run_monthly_beta.ps1                   # 手動で1回
 ./run_monthly_beta.ps1 -DryRun           # 実行計画だけ
 ./run_monthly_beta.ps1 -Force            # 収束ゲートを無視して live で persist（人手で精査した1回だけ）
-./run_monthly_beta.ps1 -Trial            # 抽出を増やした設定を本番の全銘柄で試す（予測の表へ書かない・約12時間・#1355）。利用者がスタートメニューの PowerShell から起動し、終わるまで PC を触らない
+./run_monthly_beta.ps1 -Trial            # 業種の層を centered にしたモデルを本番の全銘柄で試す（予測の表へ書かない・約7時間・最悪15時間・#1501）。利用者がスタートメニューの PowerShell から起動し、終わるまで PC を触らない
 ./scripts/install_monthly_beta_task.ps1  # 登録（毎月2日 JST 01:00・上限16h）。**登録後に1回手動実行して足跡を入れる**
 
 # macro_beta の収束ゲートの余裕を run 横断で読む（#612）。読み取り専用・DB へ書かない

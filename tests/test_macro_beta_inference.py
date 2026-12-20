@@ -281,6 +281,85 @@ class TestBuildHierarchicalModel:
         assert idata.posterior["beta_raw"].shape[-2:] == (n_stock, n_factor)
 
 
+def _tiny_panel(seed=0, n_stock=12, n_sector=3, n_factor=2, n_obs=600):
+    """業種ごとに感応度がずれた小さい合成パネル（#1501 の置き方の比較用）。"""
+    rng = np.random.default_rng(seed)
+    sector_idx = np.arange(n_stock) % n_sector
+    stock_idx = rng.integers(0, n_stock, size=n_obs)
+    macro = rng.normal(size=(n_obs, n_factor))
+    mu_sector = np.array([0.3, -0.2]) + rng.normal(scale=0.3, size=(n_sector, n_factor))
+    beta = mu_sector[sector_idx] + rng.normal(scale=0.1, size=(n_stock, n_factor))
+    returns = (beta[stock_idx] * macro).sum(axis=1) + rng.normal(scale=0.1, size=n_obs)
+    return dict(returns=returns, macro=macro, stock_idx=stock_idx, sector_idx=sector_idx,
+                n_stock=n_stock, n_sector=n_sector, n_factor=n_factor)
+
+
+class TestSectorCentered:
+    """業種の層の置き方の旗（#1501・ADR-0002 決定 10〜13）。既定は本番のモデルを1文字も変えない。"""
+
+    @staticmethod
+    def _free_rv_names(**kw):
+        pytest.importorskip("pymc")
+        from macro_beta_inference import build_hierarchical_model
+        panel = _tiny_panel()
+        model = build_hierarchical_model(
+            panel["returns"], panel["macro"], panel["stock_idx"], panel["sector_idx"],
+            n_stock=panel["n_stock"], n_sector=panel["n_sector"], n_factor=panel["n_factor"], **kw)
+        return {rv.name for rv in model.free_RVs}, {d.name for d in model.deterministics}
+
+    def test_default_keeps_the_production_free_rvs(self):
+        """既定の自由 RV が変わると、本番の posterior と組み直しの前提が静かに変わる。"""
+        free, det = self._free_rv_names()
+        assert free == {"mu_universe", "sigma_sector", "mu_sector_raw", "sigma_stock", "beta_raw",
+                        "alpha", "sigma_obs"}
+        assert det == set()
+
+    def test_centered_puts_mu_sector_as_a_free_rv(self):
+        """centered では mu_sector が自由 RV で、raw は無い。Deterministic は増やさない（#541）。"""
+        free, det = self._free_rv_names(sector_centered=True)
+        assert free == {"mu_universe", "sigma_sector", "mu_sector", "sigma_stock", "beta_raw",
+                        "alpha", "sigma_obs"}
+        assert det == set()
+
+    def test_reconstruct_returns_the_centered_mu_sector_as_is(self):
+        """centered の posterior から beta を組み直すとき、mu_sector は posterior の値そのもの。"""
+        az = pytest.importorskip("arviz")
+        idata, sector_idx = _raw_idata(az)
+        post = idata.posterior
+        mu_sector = mbi._reconstruct_mu_sector(post)            # non-centered で組んだ値
+        centered = post.drop_vars("mu_sector_raw").assign(
+            mu_sector=(("chain", "draw", "sector", "factor"), mu_sector))
+        np.testing.assert_array_equal(mbi._reconstruct_mu_sector(centered), mu_sector)
+        n_stock = post.sizes["stock"]
+        np.testing.assert_allclose(mbi._reconstruct_beta_chunk(centered, sector_idx, 0, n_stock),
+                                   _naive_beta(post, sector_idx), rtol=1e-12, atol=0)
+
+    @_REAL_MCMC
+    def test_centered_and_non_centered_agree_on_posterior_means(self):
+        """置き方を変えても確率モデルは同じ＝事後平均はモンテカルロ誤差の内で一致する。"""
+        pymc = pytest.importorskip("pymc")
+        from macro_beta_inference import build_hierarchical_model
+        panel = _tiny_panel()
+        out = {}
+        for centered in (False, True):
+            model = build_hierarchical_model(
+                panel["returns"], panel["macro"], panel["stock_idx"], panel["sector_idx"],
+                n_stock=panel["n_stock"], n_sector=panel["n_sector"], n_factor=panel["n_factor"],
+                sector_centered=centered)
+            with model:
+                idata = pymc.sample(draws=400, tune=400, chains=2, target_accept=0.9,
+                                    random_seed=1, progressbar=False)
+            post = idata.posterior
+            beta = mbi._reconstruct_beta_chunk(post, panel["sector_idx"], 0, panel["n_stock"])
+            out[centered] = {"beta": (beta.mean(axis=(0, 1)), beta.std(axis=(0, 1))),
+                             "mu_universe": (post["mu_universe"].values.mean(axis=(0, 1)),
+                                             post["mu_universe"].values.std(axis=(0, 1)))}
+        for name in ("beta", "mu_universe"):
+            (m0, s0), (m1, s1) = out[False][name], out[True][name]
+            # 許容幅は事後の標準偏差の 0.4 倍（有効標本 数百なら差の標準誤差は sd の 1/10 前後）
+            assert np.all(np.abs(m0 - m1) <= 0.4 * np.maximum(s0, s1)), (name, m0, m1, s0, s1)
+
+
 class TestRunInferenceEndToEnd:
 
     @_REAL_MCMC

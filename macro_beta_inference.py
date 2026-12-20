@@ -359,7 +359,8 @@ def select_shared_factors(macro: np.ndarray, returns: np.ndarray,
 
 def build_hierarchical_model(returns: np.ndarray, macro: np.ndarray,
                              stock_idx: np.ndarray, sector_idx: np.ndarray,
-                             n_stock: int, n_sector: int, n_factor: int):
+                             n_stock: int, n_sector: int, n_factor: int,
+                             sector_centered: bool = False):
     """全体→セクター→銘柄の二層階層モデルを構築して返す（pm.Model）。
 
     階層（ADR-0002 §1 で確定した二層 partial pooling。non-centered パラメータ化で実装）::
@@ -383,6 +384,14 @@ def build_hierarchical_model(returns: np.ndarray, macro: np.ndarray,
     させていた。両者は自由 RV（mu_universe / mu_sector_raw / sigma_sector / beta_raw /
     sigma_stock）から一意に再構成できるので、posterior には載せず必要時に組み直す
     （`_reconstruct_beta_chunk`）。**確率構造は変わっていない**＝統計的な変更ではない。
+
+    `sector_centered=True`（#1501・ADR-0002 決定10〜13）は**業種の層だけ** centered にする::
+
+        mu_sector[s, f]     ~ Normal(mu_universe[f], sigma_sector[f])            # 自由 RV（mu_sector_raw は無い）
+
+    確率モデルは同じで、置き方（サンプラーが歩く座標）だけが変わる。本番は1業種あたり約113銘柄あり、データが
+    多い層では non-centered が事後分布を細長くしうる。**既定は False＝本番のモデルは1文字も変わらない**。
+    銘柄の層は non-centered のまま（1回に変えるのは1つだけ）。組み直しは `_reconstruct_mu_sector` が両方を扱う。
     """
     import pymc as pm  # 遅延 import（本番ランタイムからの誤 import 事故を防ぐ）
 
@@ -394,9 +403,13 @@ def build_hierarchical_model(returns: np.ndarray, macro: np.ndarray,
     with pm.Model(coords=coords) as model:
         mu_universe = pm.Normal("mu_universe", 0.0, 1.0, dims="factor")
         sigma_sector = pm.HalfNormal("sigma_sector", 1.0, dims="factor")
-        mu_sector_raw = pm.Normal("mu_sector_raw", 0.0, 1.0, dims=("sector", "factor"))
-        # 素の式（Deterministic にしない）。ここを Deterministic に戻すと #541 の常駐が復活する。
-        mu_sector = mu_universe + mu_sector_raw * sigma_sector
+        if sector_centered:
+            # 自由 RV として直接置く（#1501）。trace に載るのは sector×factor だけで小さい（#541 の対象外）。
+            mu_sector = pm.Normal("mu_sector", mu_universe, sigma_sector, dims=("sector", "factor"))
+        else:
+            mu_sector_raw = pm.Normal("mu_sector_raw", 0.0, 1.0, dims=("sector", "factor"))
+            # 素の式（Deterministic にしない）。ここを Deterministic に戻すと #541 の常駐が復活する。
+            mu_sector = mu_universe + mu_sector_raw * sigma_sector
 
         sigma_stock = pm.HalfNormal("sigma_stock", 1.0, dims="factor")
         beta_raw = pm.Normal("beta_raw", 0.0, 1.0, dims=("stock", "factor"))
@@ -521,7 +534,12 @@ def _reconstruct_mu_sector(post) -> np.ndarray:
 
     実体は 2×800×34×25×8B ≒ 11MB と小さいので銘柄チャンクの外で1度だけ作る
     （チャンクごとに作り直すと同じ計算を n_stock/256 回繰り返すことになる）。
+
+    業種の層を centered にしたモデル（`sector_centered=True`・#1501）では `mu_sector` が自由 RV として
+    posterior にあるので、それをそのまま返す。
     """
+    if "mu_sector" in post:
+        return post["mu_sector"].values               # (chain, draw, sector, factor)
     mu_universe = post["mu_universe"].values          # (chain, draw, factor)
     mu_sector_raw = post["mu_sector_raw"].values      # (chain, draw, sector, factor)
     sigma_sector = post["sigma_sector"].values        # (chain, draw, factor)
