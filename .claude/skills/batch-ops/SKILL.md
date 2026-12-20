@@ -57,14 +57,14 @@ python -m scripts.check_nightly_collect --nights 5
 ./run_monthly.ps1                        # 手動で1回
 ./run_monthly.ps1 -DryRun                # 実行計画だけ
 ./run_monthly.ps1 -Steps factor_premia   # 一部だけ
-./scripts/install_monthly_task.ps1       # タスクスケジューラへ登録（毎月1日 JST 01:00・上限16h）
+./scripts/install_monthly_task.ps1       # タスクスケジューラへ登録（毎月1日 JST 01:00・上限40h＝窓16h＋門の待ち24h）
 
 # macro_beta は別タスク（毎月2日 JST 01:00）。実測 360〜419分で月次本体の窓に入らない（#579）
 ./run_monthly_beta.ps1                   # 手動で1回
 ./run_monthly_beta.ps1 -DryRun           # 実行計画だけ
 ./run_monthly_beta.ps1 -Force            # 収束ゲートを無視して live で persist（人手で精査した1回だけ）
 ./run_monthly_beta.ps1 -Trial            # 業種の層を centered にしたモデルを本番の全銘柄で試す（予測の表へ書かない・約7時間・最悪15時間・#1501）。利用者がスタートメニューの PowerShell から起動し、終わるまで PC を触らない
-./scripts/install_monthly_beta_task.ps1  # 登録（毎月2日 JST 01:00・上限16h）。**登録後に1回手動実行して足跡を入れる**
+./scripts/install_monthly_beta_task.ps1  # 登録（毎月2日 JST 01:00・上限40h＝窓16h＋門の待ち24h）。**登録後に1回手動実行して足跡を入れる**
 
 # macro_beta の収束ゲートの余裕を run 横断で読む（#612）。読み取り専用・DB へ書かない
 # **DB を手で引かない**（判定は本番の gate_verdict と共有される）。div=N / old-gate の印が付いた run は推移へ混ぜない
@@ -75,7 +75,7 @@ python -m scripts.macro_beta_gate_history --threshold 1.01  # strict 基準で�
 # M-1 探索も別タスク（毎月3日 JST 01:00）。実測 約752分で月次本体の窓に入らない（#584・ADR-0046）
 ./run_monthly_m1.ps1                     # 手動で1回
 ./run_monthly_m1.ps1 -DryRun             # 実行計画だけ
-./scripts/install_monthly_m1_task.ps1    # 登録（毎月3日 JST 01:00・上限16h）。**登録後に1回手動実行して足跡を入れる**
+./scripts/install_monthly_m1_task.ps1    # 登録（毎月3日 JST 01:00・上限40h＝窓16h＋門の待ち24h）。**登録後に1回手動実行して足跡を入れる**
 
 # 平日日中バッチ（重い計算をキューから**窓に収まるだけ**）。#618・平日 JST 08:00・窓8h
 # **1回の実走で何件進むかは -Queue の [today] 行に出る**（#707・ADR-0060）。短い仕事が並ぶ日は複数件まとめて走る

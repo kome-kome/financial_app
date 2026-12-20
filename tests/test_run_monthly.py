@@ -362,6 +362,31 @@ class TestTaskInstaller:
         text = self.INSTALLER.read_text(encoding="utf-8-sig")
         assert "-gt 28" in text, "Day の上限チェックが無い"
 
+    def test_every_installer_compares_the_limit_as_a_duration(self):
+        """登録後の上限の照合は、文字列でなく時間の長さで行う。
+
+        Windows はタスクを保存するときに `ExecutionTimeLimit` の表記を正規化し、24 時間以上は
+        日を含めた形で返す（40 時間 → `P1DT16H`）。`$limit -ne "PT${Hours}H"` と文字列で比べて
+        いたため、#1513 で上限を 40 時間にした月次・β・M-1 を登録し直した 2026-12-21 に、
+        正しく登録できていたのに 3 本とも「ExecutionTimeLimit が P1DT16H（期待 PT40H）」で
+        exit 1 になった（実物の値と、新しい照合がそれを通すことはローカルで確かめた）。
+        CI（Linux）ではタスクを登録できないので、書き方で縛る。
+        """
+        import re
+        checked = []
+        for path in sorted((ROOT / "scripts").glob("install_*_task.ps1")):
+            text = path.read_text(encoding="utf-8-sig")
+            if "$limit" not in text:
+                continue   # β・M-1 は install_monthly_task.ps1 へ委譲していて自分では照合しない
+            checked.append(path.name)
+            assert not re.search(r'\$limit\s+-(?:ne|eq)\s+"P', text), (
+                f"{path.name}: 上限を文字列で比べている（24時間以上や60分以上で正しい登録を弾く）"
+            )
+            assert "[System.Xml.XmlConvert]::ToTimeSpan($limit)" in text, (
+                f"{path.name}: 上限を時間の長さで比べていない"
+            )
+        assert len(checked) >= 6, f"上限を照合するインストーラが減った（照合が無意味になる）: {checked}"
+
 
 # ── ステップの時間予算（Issue #530）──────────────────────────────────────────
 #
