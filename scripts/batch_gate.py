@@ -35,7 +35,9 @@
 - **待ち上限**は各 `run_*.py` の `WAIT_MAX_MIN`（`BatchSpec.wait_max_min`）。超えたら見送る。
 - **壊れたら開けて通す**: ロックファイルを開けない・ロックの呼び出しが「使用中」以外で失敗する
   ときは、警告 1 行を出して待ち合わせずに走る。止めて走らない（足跡も残らない）より、今と同じ
-  状態の方がましだから。
+  状態の方がましだから。この回も「門を済ませた」と記録し、離すまで同じプロセスでは取り直さない
+  （#1518）——日中バッチは門の後にキューから仕事を取り出すので、`run_batch` が門を取り直して見送ると、
+  取り出した仕事が走らないままキューからも消える。
 - **再入**: 同じプロセスが既に門を持っていれば何もしない（日中バッチはキューを触る前に門を取り、
   その後の `run_batch` は再入になる）。
 
@@ -248,7 +250,7 @@ class Gate:
         return self.outcome == "gave_up"
 
     def release(self) -> None:
-        """持っていれば外す。何度呼んでもよい。再入・開けて通した回は何もしない。"""
+        """持っていれば外し、「済ませた」記録も消す。何度呼んでもよい。再入の側は何もしない。"""
         global _HELD
         if self._lock is not None:
             self._lock.close()
@@ -257,11 +259,18 @@ class Gate:
             _HELD = None
 
 
-# このプロセスがいま持っている門（再入の判定）。
+# このプロセスが済ませた門（再入の判定）。開けて通した回はロックを持たないが、ここには入る（#1518）。
 _HELD: Optional[Gate] = None
 
 
 def held() -> Optional[Gate]:
+    return _HELD
+
+
+def _fail_open(log_prefix: str) -> Gate:
+    """ロックを使えないので開けて通す。**済ませた門として記録する**（後の `acquire` は再入になる）。"""
+    global _HELD
+    _HELD = Gate(log_prefix, "failopen")
     return _HELD
 
 
@@ -315,7 +324,7 @@ def acquire(log_prefix: str, name: str, *, window_min: Optional[float], wait_max
         lock = _Lock(lock_path(log_dir))
     except OSError as e:
         log(f"[warn] 門のロックを開けない（待ち合わせずに走る）: {e}")
-        return Gate(log_prefix, "failopen")
+        return _fail_open(log_prefix)
 
     mine = priority_of(log_prefix)
     since = now()
@@ -350,7 +359,7 @@ def acquire(log_prefix: str, name: str, *, window_min: Optional[float], wait_max
                     marker.clear()
                     lock.close()
                     log(f"[warn] 門のロックを取れない（待ち合わせずに走る）: {e}")
-                    return Gate(log_prefix, "failopen")
+                    return _fail_open(log_prefix)
                 if got:
                     marker.clear()
                     waited = (t - since).total_seconds() / 60.0

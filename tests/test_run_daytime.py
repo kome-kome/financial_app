@@ -1518,6 +1518,45 @@ class TestInflightLifecycleInMain:
             rd.main([])
         assert rd.read_inflight(db=db) is None
 
+    def test_a_fail_open_gate_does_not_lose_the_taken_job(self, db, monkeypatch):
+        """門を開けて通した回も、取り出した仕事を最後まで走らせる（#1518）。
+
+        `run_batch` が門を取り直すと、別のバッチが使用中なら見送りになり、仕事はキューから消えたまま
+        走らず `gate_wait` の失敗として起票される。
+        """
+        from scripts import batch_gate
+        real_lock, real_acquire = batch_gate._Lock, batch_gate.acquire
+        holder = real_lock(batch_gate.lock_path())
+        assert holder.try_acquire()                   # 別のバッチが門を使っている
+        opened = []
+
+        def flaky(path):
+            opened.append(path)
+            if len(opened) == 1:
+                raise PermissionError("denied")       # 1 回目だけ開けない
+            return real_lock(path)
+
+        monkeypatch.setattr(batch_gate, "_Lock", flaky)
+        # 取り直したら待たずに見送りになるようにする（本番の上限 60 分を実際に待たない）
+        monkeypatch.setattr(batch_gate, "acquire",
+                            lambda *a, **k: real_acquire(*a, **{**k, "wait_max_min": 0}))
+        monkeypatch.setattr(rd, "_today", lambda: date(2026, 12, 22))      # 月次とも祝日とも重ならない平日
+        monkeypatch.setattr(rd, "apply_schedule", lambda *a, **k: (["interim"], []))
+        monkeypatch.setattr(rd, "cycle_planned", lambda *a, **k: (False, None))
+        monkeypatch.setattr(rd, "steps_for_many", lambda *a, **k: (
+            (rd.Step("job", (sys.executable, "-c", "pass"), why="t"),), {"job": "interim"}))
+        seen = {}
+        monkeypatch.setattr(rd, "record_footprint", lambda r: seen.setdefault("footprint", dict(r)) and None)
+        monkeypatch.setattr(rd, "notify", lambda r, log: seen.setdefault("notify", dict(r)) and None)
+        rd.write_queue(["interim"], db=db)
+        try:
+            assert rd.main([]) == 0
+        finally:
+            holder.close()
+        assert seen == {"footprint": {"job": 0}, "notify": {"job": 0}}, "取り出した仕事が走っていない"
+        assert rd.read_queue(db=db) == [] and rd.read_inflight(db=db) is None
+        assert batch_gate.held() is None, "終わったのに門を済ませた記録が残っている"
+
     def test_dry_run_touches_neither_queue_nor_marker(self, db, monkeypatch):
         monkeypatch.setattr(rd.bc, "run_batch", lambda *a, **k: 0)
         rd.write_queue(["interim"], db=db)
