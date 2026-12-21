@@ -297,7 +297,7 @@ def _tiny_panel(seed=0, n_stock=12, n_sector=3, n_factor=2, n_obs=600):
 
 
 class TestSectorCentered:
-    """業種の層の置き方の旗（#1501・ADR-0002 決定 10〜13）。既定は本番のモデルを1文字も変えない。"""
+    """業種の層の置き方の旗（#1501・ADR-0002 決定 10〜17）。本番は旗を付け、付けない形は過去の記録と比べる格子が使う。"""
 
     @staticmethod
     def _free_rv_names(**kw):
@@ -309,15 +309,15 @@ class TestSectorCentered:
             n_stock=panel["n_stock"], n_sector=panel["n_sector"], n_factor=panel["n_factor"], **kw)
         return {rv.name for rv in model.free_RVs}, {d.name for d in model.deterministics}
 
-    def test_default_keeps_the_production_free_rvs(self):
-        """既定の自由 RV が変わると、本番の posterior と組み直しの前提が静かに変わる。"""
+    def test_default_keeps_the_non_centered_free_rvs(self):
+        """既定の自由 RV が変わると、格子が比べる過去の記録と、組み直しの前提が静かに変わる。"""
         free, det = self._free_rv_names()
         assert free == {"mu_universe", "sigma_sector", "mu_sector_raw", "sigma_stock", "beta_raw",
                         "alpha", "sigma_obs"}
         assert det == set()
 
     def test_centered_puts_mu_sector_as_a_free_rv(self):
-        """centered では mu_sector が自由 RV で、raw は無い。Deterministic は増やさない（#541）。"""
+        """centered（本番）では mu_sector が自由 RV で、raw は無い。Deterministic は増やさない（#541）。"""
         free, det = self._free_rv_names(sector_centered=True)
         assert free == {"mu_universe", "sigma_sector", "mu_sector", "sigma_stock", "beta_raw",
                         "alpha", "sigma_obs"}
@@ -418,9 +418,10 @@ class TestRunInferenceEndToEnd:
         assert result.diagnostics["r_hat_max"] is not None
         # 完全一致で縛る（hyperparams はそのまま macro_beta_meta へ入る＝「どの設定の run か」の
         # 記録そのもの）。max_tree_depth は #540 で足した枠で、**既定は None＝サンプラー既定**。
+        # sector_centered は #1501 で足した枠（業種の層の置き方。本番は True）。
         assert result.hyperparams == {"draws": 50, "tune": 50, "target_accept": 0.9, "seed": 0,
                                       "chains": 2, "nuts_sampler": "pymc", "init": None,
-                                      "max_tree_depth": None}
+                                      "max_tree_depth": None, "sector_centered": False}
 
     @_REAL_MCMC
     def test_commits_before_mcmc_sampling(self, monkeypatch):
@@ -452,6 +453,70 @@ class TestRunInferenceEndToEnd:
                           macro_names=MACRO_TEST_NAMES, chains=2)
 
         assert committed_before_sample == [True]
+
+
+class TestSectorCenteredWiring:
+    """#1501: 置き方の旗が、本番の引数から **モデルを組む関数と記録まで** 届くこと。
+
+    途中で渡し忘れても例外は出ず、前の置き方で約 6 時間走って、もっともらしい結果が残る。CI は pymc を
+    入れないので、推定の部品は代役に替えて経路だけを通す（モデルの中身は TestSectorCentered が見る）。
+    """
+
+    @staticmethod
+    def _run_cli(monkeypatch, argv):
+        """`main()` を argv で通し、(モデルを組む関数へ渡った引数, persist へ渡った結果) を返す。"""
+        import sys
+        from contextlib import nullcontext
+
+        import database
+
+        built, saved = {}, []
+
+        def fake_build_model(*args, **kwargs):
+            built.update(kwargs)
+            return nullcontext()
+
+        n = 4
+        panel = (np.zeros(n), np.zeros((n, 1)), np.array([0, 0, 1, 1]), np.array([0, 0]),
+                 ["f0"], ["E00001", "E00002"], ["製造業"], None)
+        monkeypatch.setitem(sys.modules, "pymc", SimpleNamespace(sample=lambda **kw: object()))
+        monkeypatch.setitem(sys.modules, "numpyro", SimpleNamespace(set_host_device_count=lambda k: None))
+        monkeypatch.setenv("XLA_FLAGS", "")        # run_inference が環境変数を足しても、テストの後に残さない
+        monkeypatch.setattr(database, "SessionLocal", MagicMock)
+        monkeypatch.setattr(mbi, "assert_persist_schema", lambda db: None)
+        monkeypatch.setattr(mbi, "build_panel", lambda *a, **k: panel)
+        monkeypatch.setattr(mbi, "_panel_data_asof", lambda *a: None)
+        monkeypatch.setattr(mbi, "select_shared_factors", lambda *a, **k: [0])
+        monkeypatch.setattr(mbi, "build_hierarchical_model", fake_build_model)
+        monkeypatch.setattr(mbi, "summarize_diagnostics", lambda *a, **k: {})
+        monkeypatch.setattr(mbi, "summarize", lambda *a, **k: mbi.InferenceResult(
+            run_id="mb_test", snapshot_date="2027-01-02", selected_factors=["f0"], loadings={},
+            alpha={}, mu_pred={}, factor_cov=[[1.0]]))
+        monkeypatch.setattr(mbi, "log_gate_report", lambda *a: None)
+        monkeypatch.setattr(mbi, "persist_allowed", lambda *a: True)
+        monkeypatch.setattr(mbi, "persist", lambda db, result, **kw: saved.append(result))
+        monkeypatch.setattr(sys, "argv", ["macro_beta_inference.py", *argv])
+        mbi.main()
+        assert len(saved) == 1
+        return built, saved[0]
+
+    def test_the_production_arguments_build_the_centered_model(self, monkeypatch):
+        """月次が実際に渡す引数をそのまま通す（日中枠の `beta` は同じ引数・`tests/test_run_daytime.py`）。"""
+        from scripts import batch_common as bc
+        from scripts import run_monthly_beta as rmb
+
+        step = next(s for s in rmb.steps_for("py") if s.name == "macro_beta")
+        script, *argv = bc.python_args(step)
+        assert script == "macro_beta_inference.py"
+        built, result = self._run_cli(monkeypatch, argv)
+        assert built["sector_centered"] is True
+        assert result.hyperparams["sector_centered"] is True      # `macro_beta_meta` へそのまま入る
+
+    def test_without_the_flag_it_stays_non_centered(self, monkeypatch):
+        """旗を外せば前の置き方へ戻る（戻し方・ADR-0002 決定15）。"""
+        built, result = self._run_cli(monkeypatch, [])
+        assert built["sector_centered"] is False
+        assert result.hyperparams["sector_centered"] is False
 
 
 class TestMaxTreeDepthWiring:

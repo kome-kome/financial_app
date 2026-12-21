@@ -686,7 +686,7 @@ def main() -> None:
                     help="NUTS の軌道長上限（#540）。'8' で一律、'8,10' で warmup だけ 8。"
                          "未指定は numpyro 既定 10（＝現行本番と同一）")
     ap.add_argument("--sector-centered", action="store_true",
-                    help="業種の層を centered に置く（#1501・ADR-0002 決定10）。未指定は本番と同じ non-centered")
+                    help="業種の層を centered に置く（#1501）。**本番は 2027-01 からこれを付けて回す**。未指定は前の non-centered")
     ap.add_argument("--no-ess", action="store_true",
                     help="ESS 診断を測らない（所要だけ見たいとき。既定は測る）")
     ap.add_argument("--panel-stamp", default=None,

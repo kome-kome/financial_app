@@ -397,6 +397,9 @@ class TestRhatScaleSamplesLikeProduction:
     測りたいのは本番の収束ゲートの余裕が規模で縮むか。tune・draws・軌道長・target_accept の
     どれかが違えば `r_hat` の分布そのものが変わり、本番のゲートの話ではなくなる——しかも
     例外は出ず、もっともらしい p99 が並ぶ。旗の名前はドライバ側で違うので値で突き合わせる。
+
+    **業種の層の置き方だけは揃えない**（#1501・ADR-0002 決定16）: 格子は過去の記録と比べる仕事なので、本番が
+    centered へ移った後も前の置き方のまま。
     """
 
     GRIDS = ("bench:rhat-scale", "bench:wsl-parity")

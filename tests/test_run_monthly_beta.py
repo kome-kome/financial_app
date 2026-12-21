@@ -149,6 +149,13 @@ class TestInferenceArgs:
         argv = _argv("macro_beta")
         assert argv[argv.index("--max-tree-depth") + 1] == "8,10"
 
+    def test_puts_the_sector_layer_centered(self):
+        """業種の層は centered（#1501・ADR-0002 決定14）。外れても例外は出ず、前の置き方で完走する。
+
+        前の置き方へ戻すときはこの1本も一緒に直す（日中枠の `beta` との一致は `tests/test_run_daytime.py`）。
+        """
+        assert _argv("macro_beta").count("--sector-centered") == 1
+
     def test_force_is_opt_in_only(self):
         """`--force` は人手で精査したときの経路。**タスクからは渡らない**（#609）。
 
@@ -178,7 +185,7 @@ class TestInferenceArgs:
 
 
 class TestTrial:
-    """`--trial`（#1355 / #1501・ADR-0002 決定 5・決定 10〜13）。本番の全銘柄で試し、予測の表・足跡・起票には触らない。"""
+    """`--trial`（#1355 / #1501・ADR-0002 決定 5・決定 17）。本番の全銘柄で試し、予測の表・足跡・起票には触らない。"""
 
     @staticmethod
     def _flags(args):
@@ -194,17 +201,27 @@ class TestTrial:
     def _trial_args(self):
         return bc.python_args(next(s for s in rmb.trial_steps("py") if s.name == rmb.TRIAL_STEP))
 
-    def test_only_the_sector_centered_flag_differs_from_production(self):
-        """置き方の旗以外の違い（抽出の回数を含む）が混ざると、どれが効いたか分けられず、12/2 の本番とも比べられない。"""
+    @pytest.mark.parametrize("flags", [None, ("--some-new-idea",)])
+    def test_only_the_trial_flags_differ_from_production(self, monkeypatch, flags):
+        """案の旗以外の違い（抽出の回数を含む）が混ざると、どれが効いたか分けられず、本番の記録とも比べられない。
+
+        今は案が無く空（None＝実際の値）。案を入れたときに、その旗だけが足されることも見る。
+        """
+        if flags is not None:
+            monkeypatch.setattr(rmb, "TRIAL_FLAGS", flags)
         prod = self._flags(bc.python_args(next(s for s in rmb.steps_for("py") if s.name == "macro_beta")))
         here = self._flags(self._trial_args())
         assert {k: here.get(k) for k in prod if here.get(k) != prod[k]} == {
             "--r-hat-threshold": None}                             # 閾値は道具が同じ定数から読む
         assert {k: v for k, v in here.items() if k not in prod} == {
-            "--mode": ("real",), "--n-stock": ("0",), "--sector-centered": (), "--probe-draws": ("0",),
-            "--label": ("trial-sector-centered",), "--out": (rmb.TRIAL_OUT,)}
-        assert rmb.TRIAL_FLAG == "--sector-centered"
-        assert rmb.TRIAL_OUT == ".logs/bench_1501_centered.jsonl"  # #1355 の結果のファイルへ混ぜない
+            "--mode": ("real",), "--n-stock": ("0",), "--probe-draws": ("0",),
+            "--label": (rmb.TRIAL_LABEL,), "--out": (rmb.TRIAL_OUT,), **{f: () for f in rmb.TRIAL_FLAGS}}
+
+    def test_an_adopted_flag_is_not_left_as_a_trial(self):
+        """本番へ採った旗を案に残すと、「案を試した」つもりで本番と同じものを約7時間回す（ADR-0002 決定17）。"""
+        assert not set(rmb.TRIAL_FLAGS) & set(_argv("macro_beta"))
+        # 過去の案の結果（#1355・#1501）のファイルへ混ぜない
+        assert rmb.TRIAL_OUT not in (".logs/bench_1355_draws1600.jsonl", ".logs/bench_1501_centered.jsonl")
 
     def test_runs_the_read_only_benchmark_in_wsl(self):
         """DB へ書く本体（`macro_beta_inference.py`）を起動しない。"""

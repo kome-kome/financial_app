@@ -41,11 +41,11 @@ producer からは見えないまま保全される。2026-09-03 は 6時間か�
 ## 試し実行（`--trial`・#1355 / #1501）
 
 本番の全銘柄で、モデルの案を 1 回試すための経路。#1355 で抽出 1,600 回を試して不合格（ADR-0002 決定 8）、
-今は #1501 の「業種の層を centered にする」案（ADR-0002 決定 10〜13）を試す。**予測の表へ何も
+#1501 で「業種の層を centered にする」案を試して合格し、本番へ入れた（同 決定 14〜17）。**予測の表へ何も
 書かず、足跡も残さず、起票もしない**——足跡を残すと「今月の `macro_beta` は済んだ」に化け、月次が走らなくても
 watchdog が気づけない。計算は `scripts.bench_macro_beta --mode real`（本番と同じパネル・同じ因子の選び方・同じ
-モデル・同じ合否の関数）で、引数は本番のステップから組み立てる＝違うのは `--sector-centered` だけ。結果は `TRIAL_OUT` の
-1 行と、このバッチのログに残る。**起動は利用者が行い、終わるまで PC を触らない。**
+モデル・同じ合否の関数）で、引数は本番のステップから組み立てる＝違うのは `TRIAL_FLAGS` だけ。**今は試す案が無く空**なので、
+本番と同じ設定を予測の表へ書かずに回す。結果は `TRIAL_OUT` の 1 行と、このバッチのログに残る。**起動は利用者が行い、終わるまで PC を触らない。**
 
 ## 走らなかったことの検知
 
@@ -58,7 +58,7 @@ watchdog が気づけない。計算は `scripts.bench_macro_beta --mode real`�
     python -m scripts.run_monthly_beta                # 通常（ゲート判定あり）
     python -m scripts.run_monthly_beta --dry-run      # 実行計画だけ出す
     python -m scripts.run_monthly_beta --force        # ゲートを無視して live で persist
-    python -m scripts.run_monthly_beta --trial        # 本番の全銘柄で試す（予測の表へ書かない・#1501）
+    python -m scripts.run_monthly_beta --trial        # 本番の全銘柄で試す（予測の表へ書かない・#1355）
 
 出力は ASCII 記号のみ（Windows cp932 リダイレクト対策）。
 """
@@ -119,11 +119,13 @@ SPEC = bc.BatchSpec(
 
 # 試し実行（`--trial`・#1355 / #1501）。実行中マーカーとログは本番と同じ `log_prefix` を使う＝画面の「バッチ実行中」の
 # 判定（`batch_freshness.WATCHED`）がそのまま効く。足跡と起票は `main` がフックごと外す。
-TRIAL_SPEC = replace(SPEC, name="試し実行（macro_beta・予測の表へ書かない・#1501）")
+TRIAL_SPEC = replace(SPEC, name="試し実行（macro_beta・予測の表へ書かない）")
 TRIAL_STEP = "macro_beta_trial"
-TRIAL_FLAG = "--sector-centered"            # 本番との差はこの旗だけ（#1501・ADR-0002 決定10）
-TRIAL_LABEL = "trial-sector-centered"
-TRIAL_OUT = ".logs/bench_1501_centered.jsonl"
+# 本番の引数へ足す旗。**1 回に 1 案だけ**入れ、本番へ採ったら空へ戻す（ADR-0002 決定10・決定17）。案を入れるときは
+# `TRIAL_LABEL` と `TRIAL_OUT` も案の名前にする（前の案の結果のファイルへ混ぜない）。
+TRIAL_FLAGS: tuple[str, ...] = ()
+TRIAL_LABEL = "trial-production"
+TRIAL_OUT = ".logs/bench_macro_beta_trial.jsonl"
 
 
 def steps_for(python: str, force: bool = False) -> tuple[Step, ...]:
@@ -150,6 +152,9 @@ def steps_for(python: str, force: bool = False) -> tuple[Step, ...]:
         # 一律キャップ（`--max-tree-depth 8` 等）は ESS/歩 では最良に見えるのに
         # ess_bulk_min が 3.55 まで落ち r_hat が 1.63 になる＝**採ってはいけない**。
         "--max-tree-depth", "8,10",
+        # 業種の層を centered で置く（#1501・ADR-0002 決定14）。本番規模の試し実行（2026-12-22）で `mu_universe` の
+        # r_hat の p99 が 1.0459 → 1.0135 になった。**戻すときはここと `run_daytime.JOBS["beta"]` の両方から外す**。
+        "--sector-centered",
     ]
     if force:
         beta_args.append("--force")
@@ -177,20 +182,19 @@ def steps_for(python: str, force: bool = False) -> tuple[Step, ...]:
 def trial_steps(python: str) -> tuple[Step, ...]:
     """試し実行のステップ列（#1355 / #1501）。依存の確認は本番と同じもの、計算は `bench_macro_beta --mode real`。
 
-    **引数は本番のステップから組み立てる**（書き写さない）。足すのは `TRIAL_FLAG` だけ（抽出の回数も本番のまま
-    800 回で、比べる元が 2026-12-02 の本番だから）。写しにすると本番の引数を
+    **引数は本番のステップから組み立てる**（書き写さない）。足すのは `TRIAL_FLAGS` だけ。写しにすると本番の引数を
     動かしたときに「本番で試した」が嘘になる。`--r-hat-threshold` は外す——計測の道具は同じ値を
     `macro_beta_inference.MONTHLY_RHAT_THRESHOLD` から読む。`--n-stock 0` は間引かない（全銘柄）。
     """
     smoke, beta = steps_for(python)
-    script, *args = bc.python_args(beta)
+    _, *args = bc.python_args(beta)
     at = args.index("--r-hat-threshold")
     del args[at:at + 2]
     trial = replace(
         beta, name=TRIAL_STEP,
         argv=bc.wsl_argv(("-m", "scripts.bench_macro_beta", "--mode", "real", "--n-stock", "0", *args,
-                          TRIAL_FLAG, "--probe-draws", "0", "--label", TRIAL_LABEL, "--out", TRIAL_OUT)),
-        why=f"業種の層を centered にした `{script}` を、本番の全銘柄で 1 回試す（#1501・ADR-0002 決定 10〜13）。"
+                          *TRIAL_FLAGS, "--probe-draws", "0", "--label", TRIAL_LABEL, "--out", TRIAL_OUT)),
+        why=f"本番の引数（足した旗: {' '.join(TRIAL_FLAGS) or 'なし'}）で、全銘柄を 1 回試す（ADR-0002 の #1355 節）。"
             f"予測の表へは書かない。結果は {TRIAL_OUT}。表は `python -m scripts.bench_macro_beta_report "
             f"--view scale --inputs {TRIAL_OUT}`")
     return smoke, trial
