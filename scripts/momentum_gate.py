@@ -632,7 +632,7 @@ from plugins.macro_snapshots import VALUE_ASOF as _M2M6_VALUE_ASOF  # noqa: E402
 from plugins.macro_snapshots import FIN_SUCCESSION as _M2M6_FIN_SUCCESSION  # noqa: E402
 from plugins.macro_snapshots import SUCCESSION_COLUMNS, link_successions, load_succession_sources  # noqa: E402
 from plugins.macro_snapshots import FIN_STRUCTURAL as _M2M6_FIN_STRUCTURAL  # noqa: E402
-from database import annual_period_months, is_short_period  # noqa: E402
+from database import annual_month_pairs, annual_period_months, annualized_growth_pct, is_short_period  # noqa: E402
 
 # 12 か月でない決算を直しているか（#1478）。本番は VIEW が持ち、今は直していない
 _PROD_FIN_PERIOD = False
@@ -2332,12 +2332,7 @@ def period_month_sources(months_by_pe: dict) -> dict[tuple[str, str], tuple[int 
 
     前期は期末日の順で 1 つ前の通期（`annual_period_months` と同じ並び）。最初の通期の前期は None。
     """
-    out: dict[tuple[str, str], tuple[int | None, int | None]] = {}
-    prev: dict[str, int | None] = {}
-    for (ec, pe), m in sorted(months_by_pe.items(), key=lambda kv: (kv[0][0], _pe_str(kv[0][1]))):
-        out[(ec, _pe_str(pe))] = (m, prev.get(ec))
-        prev[ec] = m
-    return out
+    return annual_month_pairs({(ec, _pe_str(pe)): m for (ec, pe), m in months_by_pe.items()})
 
 
 def adjust_period_rows(fin_by_co: dict, months: dict) -> tuple[dict, dict[str, int]]:
@@ -2357,12 +2352,11 @@ def adjust_period_rows(fin_by_co: dict, months: dict) -> tuple[dict, dict[str, i
             m, pm = months.get((ec, _pe_str(rec.period_end)), (None, None))
             odd, prev_odd = is_short_period(m), is_short_period(pm)
             upd: dict = {}
-            m12, pm12 = (12 if m is None else m), (12 if pm is None else pm)
-            if (odd or prev_odd) and m12 > 0 and pm12 > 0:
+            if odd or prev_odd:
                 for col in FIN_PERIOD_GROWTH_COLUMNS:
-                    g = getattr(rec, col, None)
+                    g = annualized_growth_pct(getattr(rec, col, None), m, pm)
                     if g is not None:
-                        upd[col] = round(((1 + float(g) / 100) * pm12 / m12 - 1) * 100, 2)
+                        upd[col] = g
             for col in FIN_PERIOD_BLANK_COLUMNS:
                 if col in rec._fields and getattr(rec, col) is not None and (odd or (col == "delta_roe" and prev_odd)):
                     upd[col] = None

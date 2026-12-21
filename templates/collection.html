@@ -676,7 +676,7 @@ tr:hover td{background:var(--border-subtle)}
         <div class="flex">
           <input type="text" id="norm-search" placeholder="企業名・証券コード" style="width:160px" data-input="debounceNormSearch">
           <select id="norm-company" style="width:220px" data-change="loadNormYears"><option value="">企業を検索してください</option></select>
-          <select id="norm-year" style="width:110px" data-change="renderNorm"><option value="">年度</option></select>
+          <select id="norm-year" style="width:180px" data-change="renderNorm"><option value="">年度</option></select>
         </div>
       </div>
       <div id="norm-content" style="margin-top:16px">
@@ -698,7 +698,7 @@ tr:hover td{background:var(--border-subtle)}
     <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px;margin-top:12px">
       <div>
         <div class="text-sm" style="color:var(--accent-text);margin-bottom:8px">PL指標</div>
-        <div class="form-group"><label for="sc-rev-growth">売上高成長率% ≥</label><input type="number" id="sc-rev-growth" placeholder="例: 5"></div>
+        <div class="form-group"><label for="sc-rev-growth">売上高成長率% ≥</label><input type="number" id="sc-rev-growth" placeholder="例: 5" aria-describedby="sc-rev-growth-note"><div class="text-sm" id="sc-rev-growth-note" style="color:var(--text-muted);margin-top:4px">12か月でない決算は、1年分に換算した値で比べます</div></div>
         <div class="form-group"><label for="sc-op-margin">営業利益率% ≥</label><input type="number" id="sc-op-margin" placeholder="例: 10"></div>
         <div class="form-group"><label for="sc-net-margin">純利益率% ≥</label><input type="number" id="sc-net-margin" placeholder="例: 5"></div>
       </div>

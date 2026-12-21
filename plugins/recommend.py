@@ -55,7 +55,7 @@ DEFAULT_MIN_COVERAGE = 0.5
 # 3.00s、必要列だけなら 1.16s。Render の 30秒リクエスト上限は有料プランでも変わらないため、
 # 余裕は列を絞って確保する。
 _DISPLAY_COLS = (
-    "edinet_code", "sec_code", "company_name", "industry", "year",
+    "edinet_code", "sec_code", "company_name", "industry", "year", "period_end",
     "market_cap", "per", "pbr", "roe", "op_margin", "rev_growth",
 )
 
@@ -577,7 +577,9 @@ class RecommendPlugin(AnalysisPlugin):
         """
         # Zスコア・gap_ratio・派生指標は financial_metrics VIEW が都度算出/合成する。
         # z_momentum のみ VIEW 外の実行時計算（compute_momentum_z）。
-        from database import price_asof_by_code, price_freshness
+        from database import (annual_month_pairs, annual_period_months, price_asof_by_code,
+                              price_freshness)
+        from serializers import display_growth
 
         # params はパラメータ契約に従い coerce 済み。weights 未指定時は preset の重みへ。
         preset       = params["preset"]
@@ -624,9 +626,14 @@ class RecommendPlugin(AnalysisPlugin):
         top = scored[:top_n]
         asof_by_code = price_asof_by_code(
             db, [r.edinet_code for _, _, r, _ in top if r.edinet_code])
+        # 12 か月でない決算の売上成長率は年換算して見せる（#1520）。点数には使わない列なので順位は変わらない。
+        month_pairs = annual_month_pairs(annual_period_months(
+            db, [r.edinet_code for _, _, r, _ in top if r.edinet_code])) if top else {}
 
         results = []
         for rank, (score, coverage, r, detail) in enumerate(top, 1):
+            growth, growth_note = display_growth(
+                r.rev_growth, *month_pairs.get((r.edinet_code, r.period_end), (None, None)))
             results.append({
                 "rank":         rank,
                 "price_asof":   asof_by_code.get(r.edinet_code),
@@ -643,6 +650,8 @@ class RecommendPlugin(AnalysisPlugin):
                 "roe":          r.roe,
                 "op_margin":    r.op_margin,
                 "rev_growth":   r.rev_growth,
+                "rev_growth_display": growth,
+                "rev_growth_note":    growth_note,
                 "gap_ratio":    r.gap_ratio,
                 "detail":       detail,
             })

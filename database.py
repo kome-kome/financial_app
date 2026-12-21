@@ -1862,6 +1862,7 @@ def non_tradable_breakdown(db) -> dict:
 #   - sector_ols の当日回帰は 12 か月でない最新決算を学習から外す（説明変数に EPS があり、1 年分の株価と
 #     次元が揃わない）。読んだが回帰に入らない行は `_prune_unwritten` が乖離率を消す＝画面では「—」
 #   - 企業詳細は年の横に月数を出し、売上高・営業利益の年換算（× 12 ÷ 月数）を添える
+#   - 画面の売上成長率は年換算どうしで比べ、印を付ける（`serializers.display_growth`・#1520）
 # 前の通期が無い社・18 か月超（途中の年が抜けているだけ）は「不明」として
 # 12 か月と同じに扱う（外さない）。VIEW の成長率・Zスコアは変えていない（#1473 で小さい案を選んだ）。
 PERIOD_FULL_YEAR_DAYS = (350, 380)   # この日数の範囲は 12 か月（期末日が月末でない社・閏年を吸収）
@@ -1887,17 +1888,27 @@ def period_months_from_days(days: int | None) -> int | None:
     return max(1, round(days / DAYS_PER_MONTH))
 
 
-def annual_period_months(db, edinet_code: str | None = None) -> dict:
+def annual_period_months(db, edinet_code: str | list[str] | None = None,
+                         recent: int | None = None) -> dict:
     """通期行ごとの月数 `{(edinet_code, period_end): months | None}`。
 
     1 つ前の通期は**期末日の順**で取る（年の順ではない。決算期変更の年は同じ年に通期が 2 行ある）。
-    `edinet_code` を渡すとその社だけ読む（企業詳細。Render の転送量を増やさない）。
+    Render の転送量を増やさないため、要る分だけ読む: `edinet_code` を渡すとその社（1 社かコードの一覧）だけ、
+    `recent` を渡すと各社の新しい方から `recent` 期だけ。`recent` で切った一番古い期は前の期が見えないので
+    不明（None）になる——最新の期とその前の期の月数が要るなら 3 を渡す。
     """
     q = (db.query(FinancialRecord.edinet_code, FinancialRecord.period_end)
            .filter(FinancialRecord.period_type == "annual",
                    FinancialRecord.period_end.isnot(None)))
-    if edinet_code is not None:
+    if isinstance(edinet_code, str):
         q = q.filter(FinancialRecord.edinet_code == edinet_code)
+    elif edinet_code is not None:
+        q = q.filter(FinancialRecord.edinet_code.in_(list(edinet_code)))
+    if recent is not None:
+        rn = func.row_number().over(partition_by=FinancialRecord.edinet_code,
+                                    order_by=FinancialRecord.period_end.desc()).label("rn")
+        sub = q.add_columns(rn).subquery()
+        q = db.query(sub.c.edinet_code, sub.c.period_end).filter(sub.c.rn <= recent)
     out: dict = {}
     prev: dict = {}
     for ec, pe in sorted(q.all()):
@@ -1910,6 +1921,31 @@ def annual_period_months(db, edinet_code: str | None = None) -> dict:
 def is_short_period(months: int | None) -> bool:
     """12 か月でない（と判定できた）決算か。不明（None）は 12 か月扱いで False。"""
     return months is not None and months != 12
+
+
+def annual_month_pairs(months: dict) -> dict:
+    """`annual_period_months` の戻りを `{(ec, 期末日): (今期の月数, 前期の月数)}` にする。
+
+    前期は期末日の順で 1 つ前の通期。最初の通期の前期は None。並びは社ごとに古い期から。
+    """
+    out: dict = {}
+    prev: dict = {}
+    for (ec, pe), m in sorted(months.items(), key=lambda kv: kv[0]):
+        out[(ec, pe)] = (m, prev.get(ec))
+        prev[ec] = m
+    return out
+
+
+def annualized_growth_pct(growth: float | None, months: int | None, prev_months: int | None) -> float | None:
+    """前年比（%）を年換算どうしの比に直す: `(1 + g/100) × 前期の月数 ÷ 今期の月数 − 1`。
+
+    VIEW の前年比と月数だけで計算でき、元の額は要らない。不明（None）の月数は 12 か月として扱う。
+    0 か月（1 か月未満の決算・#1483）は割れないので None。画面（#1520）と計測の道具（`momentum_gate`・#1478）が共有する。
+    """
+    m, pm = (12 if months is None else months), (12 if prev_months is None else prev_months)
+    if growth is None or m <= 0 or pm <= 0:
+        return None
+    return round(((1 + float(growth) / 100) * pm / m - 1) * 100, 2)
 
 
 # ── 5g. ハイパーパラメータ自動探索の結果永続化（Issue #264）─────────────────────
