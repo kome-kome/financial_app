@@ -64,6 +64,10 @@ class TestModesAreMutuallyExclusive:
         (dict(interactions=True, demean_target=True)),
         (dict(max_features=[5], demean_target=True)),
         (dict(fin_rows=True, demean_target=True)),
+        # 空欄のある TTM 行を通期へ戻すモード（#1530）は `--fin-rows` の片側を差し替えたもの。同時に指定しない。
+        (dict(fin_rows=True, fin_rows_fallback=True)),
+        (dict(value_asof=True, fin_rows_fallback=True)),
+        (dict(macro_demean=True, fin_rows_fallback=True)),
         # リスク軸モード（#709）も同じ扱い。R は学習に入らないので行は落とさないが、
         # 軸を2つ振ると分離できない点は同じ。
         (dict(windows=[3], risk_axis=True)),
@@ -689,6 +693,7 @@ class TestOutputNamesTheModeThatWasMeasured:
         (dict(subsample=True), "subsample"),
         (dict(value_asof=True), "value_asof"),
         (dict(macro_demean=True), "macro_demean"),
+        (dict(fin_rows_fallback=True), "fin_rows_fallback"),
     ])
     def test_mode_follows_the_flag(self, kwargs, want):
         assert mode_of(**kwargs) == want
@@ -699,7 +704,8 @@ class TestOutputNamesTheModeThatWasMeasured:
                                     "de_exclude", "fin_fill", "size_neutral",
                                     "valid_split", "inner_cv_purge", "subsample", "train_exclude_index",
                                     "earnings_yield", "inner_cv_score", "fin_drop", "value_asof",
-                                    "macro_demean", "fin_succession", "fin_structural", "fin_period"}
+                                    "macro_demean", "fin_succession", "fin_structural", "fin_period",
+                                    "fin_rows_fallback"}
 
     def test_demean_mode_writes_its_own_file(self):
         """既定の `momentum_gate.json` を上書きしない（どの軸の結果かがファイル名で分かる）。"""
@@ -728,6 +734,8 @@ class TestOutputNamesTheModeThatWasMeasured:
         ("subsample", 2, "SUBSAMPLE AXIS [M-2 only; same panel on both sides]"),
         ("value_asof", 2, "VALUE ASOF AXIS [same rows on both sides; judged by docs/prereg/value-asof.md]"),
         ("macro_demean", 3, "MACRO DEMEAN AXIS [M-6 only; judged by docs/prereg/macro-demean.md]"),
+        ("fin_rows_fallback", 2,
+         "FIN ROWS FALLBACK AXIS [incomplete TTM rows fall back to annual; judged by docs/prereg/ttm-fallback.md]"),
         ("size_neutral", 2,
          "SIZE NEUTRAL AXIS [same CV; rows without market cap dropped from both sides]"),
     ])

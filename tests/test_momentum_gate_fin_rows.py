@@ -86,7 +86,8 @@ class TestMainWiring:
         assert "fin_src = fin_srcs[fin_source_key(c, kind)]" in src
         assert "use_fin_rows(src)" in src
         # 行の基準モードでは両方をキャッシュせずに読む（片方だけ古い世代になる事故を構造で防ぐ）
-        assert 'use_cache=(mode != "fin_rows")' in src
+        assert "use_cache=(mode not in TTM_MODES)" in src
+        assert "fin_rows" in momentum_gate.TTM_MODES
 
 
 class TestTtmRowCount:

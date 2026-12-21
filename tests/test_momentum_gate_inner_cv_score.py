@@ -116,7 +116,8 @@ class TestReachCheck:
 
 
 def _args(**kw):
-    base = dict(inner_cv_score=True, value_asof=False, macro_demean=False, prereg=INNER_CV_SCORE_PREREG, prereg_sha=FROZEN)
+    base = dict(inner_cv_score=True, value_asof=False, macro_demean=False, fin_rows_fallback=False,
+                prereg=INNER_CV_SCORE_PREREG, prereg_sha=FROZEN)
     return argparse.Namespace(**{**base, **kw})
 
 
