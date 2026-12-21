@@ -25,6 +25,11 @@
   から `PROTECT_GRACE_MIN` の間は始めない——17:20 ちょうどに「次の夜間」は翌日へ替わるので、それまで
   待っていた月次がその瞬間に始めてよいことになり、起動して import している最中の夜間（まだ待ち印を
   書けていない）より先にロックを取りうる。
+- **遅れて来る夜間を待つ**（#1516）: 17:20 に電源が落ちていた日は、追いつき起動が電源投入の数分後に
+  ばらばらに始まり、夜間が最初に門へ着くとは限らない。直近の 17:20 より後に夜間が動き出した跡
+  （`nightly_YYYYMMDD.log` の更新時刻）が無ければ、夜間以外は**自分が門に着いてから**
+  `PROTECT_ARRIVAL_MIN` まで始めずに待つ。17:20 からではなく着いた時刻から数えるのは、電源を入れる
+  時刻が日によって違うから（夜でも翌朝でも同じ規則で効く）。来なければ今までどおり始める。
 - **整列**: 最初の試行の前に `SETTLE_SEC` 置く。電源投入時に `StartWhenAvailable` で複数が同時に
   起きても、互いの待ち印が見えてから順番を決めるため。
 - **待ち上限**は各 `run_*.py` の `WAIT_MAX_MIN`（`BatchSpec.wait_max_min`）。超えたら見送る。
@@ -44,6 +49,7 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -76,6 +82,12 @@ PROTECTED = "nightly"
 # 夜間の起動から、夜間以外を始めない長さ（分）。夜間が起動して門に並ぶ（待ち印を書く）までの猶予で、
 # 実測の起動〜import は数秒。夜間が起動しなかった日の遅れはこの長さで済む。
 PROTECT_GRACE_MIN = 10.0
+# 夜間がまだ来ていないとき、夜間以外が門に着いてから夜間を待つ長さ（分・#1516）。電源投入から夜間の
+# 追いつき起動までは実測 11 回で 4 分 17 秒〜9 分 40 秒。先に着いたバッチと夜間の差は、そのばらつき
+# （最大 5 分 23 秒）を見込めばよく、余裕を持たせて 15 分。夜間が来ない日の遅れもこの長さで済む。
+PROTECT_ARRIVAL_MIN = 15.0
+# 夜間のログの名前（`batch_common.log_path`）。
+_PROTECTED_LOG = re.compile(re.escape(PROTECTED) + r"_\d{8}\.log")
 
 # 同時に起きたバッチが互いの待ち印を見るまでの猶予（秒）と、待っている間の見直しの間隔（秒）。
 # 待ち印の期限は `batch_activity` の規則（2 × POLL_SEC + 猶予）で決まる。
@@ -156,6 +168,34 @@ def eligible_from(log_prefix: str, window_min: Optional[float], now: datetime) -
     return nxt + timedelta(minutes=PROTECT_GRACE_MIN)
 
 
+def protected_seen(now: datetime, log_dir: Optional[Path] = None) -> bool:
+    """直近の夜間の起動時刻より後に、夜間バッチが動き出したか（終わった後も真のまま）。
+
+    `run_batch` は門に並ぶ**前に**ログを開くので、ログの更新時刻を「もう来た」の印に使う。足跡は
+    終わったときにしか書かれず、実行中・待ちの印は終われば消えるので、どちらもこの判定に使えない。
+    確かめられないとき（フォルダを読めない等）は来たことにする＝この規則が無いときの動きへ倒す。
+    """
+    last = next_protected_start(now) - timedelta(days=1)
+    if last > now:
+        return True                       # 直前の起動が未来＝conftest の差し替え（規則を働かせない）
+    try:
+        # 時刻は 1 本ずつ stat する。Windows のフォルダ一覧の更新時刻は、開いている間は古いことがある
+        return any(p.stat().st_mtime >= last.timestamp()
+                   for p in (log_dir or batch_activity.LOG_DIR).iterdir()
+                   if _PROTECTED_LOG.fullmatch(p.name))
+    except OSError:
+        return True
+
+
+def arrival_hold_until(log_prefix: str, window_min: Optional[float], since: datetime, now: datetime,
+                       log_dir: Optional[Path] = None) -> Optional[datetime]:
+    """まだ来ていない夜間を待つなら、その終わり（`since`＝門に着いた時刻から数える）。待たないなら None。"""
+    if log_prefix == PROTECTED or window_min is None:
+        return None
+    until = since + timedelta(minutes=PROTECT_ARRIVAL_MIN)
+    return None if now >= until or protected_seen(now, log_dir) else until
+
+
 class _Lock:
     """門のロック 1 つ。開けなければ `OSError` を投げる（呼び出し側が開けて通す）。"""
 
@@ -233,13 +273,15 @@ def _ahead(activity: dict, mine: int) -> list[dict]:
             and (w.get("priority") if isinstance(w.get("priority"), int) else UNKNOWN_PRIORITY) < mine]
 
 
-def _reason(*, ok_now: bool, ahead: list[dict], running: list[dict], now: datetime,
-            window_min: Optional[float]) -> str:
-    if not ok_now:
+def _reason(*, fits: bool, hold: Optional[datetime], ahead: list[dict], running: list[dict],
+            now: datetime, window_min: Optional[float]) -> str:
+    if not fits:
         if in_protected_grace(now):
             return f"夜間バッチの起動直後（{PROTECT_GRACE_MIN:.0f}分）なので、夜間が門に並ぶのを待つ"
         return (f"窓（{window_min:.0f}分）が {_jst(next_protected_start(now))} の夜間バッチまでに"
                 "収まらないので、夜間バッチの後に始める")
+    if hold is not None:
+        return f"夜間バッチがまだ門に並んでいないので、{_jst(hold)} まで待つ"
     if ahead:
         return "優先の高い " + "・".join(w["label"] for w in ahead) + " を先に通す"
     if running:
@@ -284,16 +326,22 @@ def acquire(log_prefix: str, name: str, *, window_min: Optional[float], wait_max
     started_waiting = False
     try:
         marker.write(since=since, label=name, priority=mine,
-                     eligible=eligible(log_prefix, window_min, since), waiting_for=[],
+                     eligible=(eligible(log_prefix, window_min, since) and
+                               arrival_hold_until(log_prefix, window_min, since, since, log_dir) is None),
+                     waiting_for=[],
                      reason=f"同時に起きたバッチとの整列（{SETTLE_SEC:.0f}秒）",
                      give_up_at=give_up_at)
         if SETTLE_SEC > 0:
             sleep(SETTLE_SEC)
         while True:
             t = now()
+            # 待ち印より**先に**夜間のログを見る。夜間はログを開いた直後に待ち印を書くので、この順なら
+            # 「来たと分かったのに待ち印が見えない」隙間がほぼ無い（逆の順だと追い越しうる）
+            hold = arrival_hold_until(log_prefix, window_min, since, t, log_dir)
             activity = batch_activity.read_activity(t, log_dir)
             running = activity.get("running", [])
-            ok_now = eligible(log_prefix, window_min, t)
+            fits = eligible(log_prefix, window_min, t)
+            ok_now = fits and hold is None
             ahead = _ahead(activity, mine)
             if ok_now and not ahead:
                 try:
@@ -311,11 +359,11 @@ def acquire(log_prefix: str, name: str, *, window_min: Optional[float], wait_max
                     gate = Gate(log_prefix, "acquired", waited, _lock=lock)
                     _HELD = gate
                     return gate
-            reason = _reason(ok_now=ok_now, ahead=ahead, running=running, now=t,
+            reason = _reason(fits=fits, hold=hold, ahead=ahead, running=running, now=t,
                              window_min=window_min)
             # 夜間を守る規則で始められる時刻が待ち上限より後なら、待っても無駄なので今見送る
             # （昼に手で叩いた日中バッチを 1 時間待たせてから見送らない）
-            opens = t if ok_now else eligible_from(log_prefix, window_min, t)
+            opens = t if ok_now else eligible_from(log_prefix, window_min, hold or t)
             if t >= give_up_at or opens > give_up_at:
                 marker.clear()
                 lock.close()
@@ -348,10 +396,11 @@ def describe(log_prefix: str, window_min: Optional[float], now: Optional[datetim
              log_dir: Optional[Path] = None) -> str:
     """ドライラン用。待たずに「いま門の前に立ったらどうなるか」だけを 1 行で返す（ロックは試すだけ）。"""
     t = now or _utcnow()
+    hold = arrival_hold_until(log_prefix, window_min, t, t, log_dir)
     activity = batch_activity.read_activity(t, log_dir)
     running = activity.get("running", [])
     ahead = _ahead(activity, priority_of(log_prefix))
-    ok_now = eligible(log_prefix, window_min, t)
+    fits = eligible(log_prefix, window_min, t)
     free = None
     if _HELD is None:
         try:
@@ -362,8 +411,8 @@ def describe(log_prefix: str, window_min: Optional[float], now: Optional[datetim
                 probe.close()
         except OSError:
             free = None
-    if ok_now and not ahead and free is not False and not running:
+    if fits and hold is None and not ahead and free is not False and not running:
         state = "空き（すぐ始められる）" if free else "ロックを確かめられない（実走では待ち合わせずに走る）"
         return f"門: {state}"
-    return "門: " + _reason(ok_now=ok_now, ahead=ahead, running=running, now=t,
+    return "門: " + _reason(fits=fits, hold=hold, ahead=ahead, running=running, now=t,
                             window_min=window_min) + "（実走ではここで待つ）"

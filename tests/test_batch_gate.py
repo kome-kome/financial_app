@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -221,6 +222,134 @@ class TestProtectNightly:
             gate.release()
 
 
+def _write_log(name: str, at: datetime) -> Path:
+    """更新時刻が `at` のログを置く（夜間が来たかは、ログの更新時刻で判定する）。"""
+    p = _log_dir() / name
+    p.write_text("x\n", encoding="utf-8")
+    os.utime(p, (at.timestamp(), at.timestamp()))
+    return p
+
+
+class TestLateNightly:
+    """17:20 に電源が落ちていた日（#1516）。追いつき起動は数分の差でばらばらに始まるので、夜間より先に
+    門へ着いたバッチは、夜間が来るまで（着いてから最長 `PROTECT_ARRIVAL_MIN`）始めずに待つ。"""
+
+    ARRIVALS = [
+        ("render_sync", 60, (1, 17, 45)),            # 夕方、猶予（17:30）が明けてから電源を入れた
+        ("backup", 2 * 60, (1, 20, 0)),              # 夜になってから
+        ("daytime", 8 * 60, (2, 8, 5)),              # 翌朝。日中の 8 時間に先を越されると夜間は見送りになる
+    ]
+    IDS = ["evening", "night", "next-morning"]
+
+    @pytest.fixture(autouse=True)
+    def _real_rule(self, monkeypatch):
+        monkeypatch.setattr(batch_gate, "next_protected_start", REAL_NEXT_PROTECTED_START)
+        # 前の日の夜間と、その日の別のバッチのログ。どちらも「今日の夜間が来た」には数えない
+        _write_log("nightly_20261130.log", _jst(2026, 11, 30, 18, 7))
+        _write_log("monthly_20261201.log", _jst(2026, 12, 1, 17, 40))
+
+    def _acquire(self, prefix, window, clock, lines, wait_max_min=60):
+        return batch_gate.acquire(prefix, prefix, window_min=window, wait_max_min=wait_max_min,
+                                  log=lines.append, now=clock.now, sleep=clock.sleep)
+
+    @pytest.mark.parametrize("prefix,window,at", ARRIVALS, ids=IDS)
+    def test_waits_for_a_nightly_that_arrives_two_minutes_later(self, prefix, window, at):
+        """先に着いたバッチは、2 分後に来た夜間が終わってから始まる。"""
+        arrived = _jst(2026, 12, *at)
+        comes, ends = arrived + timedelta(minutes=2), arrived + timedelta(minutes=50)
+        nightly = batch_gate._Lock(batch_gate.lock_path())
+
+        def drive(clock):
+            if clock.t >= comes and not nightly.fh.closed and not nightly.held:
+                _write_log(f"nightly_{comes.astimezone(JST):%Y%m%d}.log", clock.t)
+                assert nightly.try_acquire(), "夜間が来たとき、もう別のバッチが門を取っていた"
+            if clock.t >= ends and nightly.held:
+                nightly.close()
+
+        clock = _Clock(arrived, drive)
+        gate = self._acquire(prefix, window, clock, [])
+        try:
+            assert gate.outcome == "acquired"
+            assert clock.t >= ends, "夜間が終わる前に始めた"
+        finally:
+            gate.release()
+            nightly.close()
+
+    @pytest.mark.parametrize("prefix,window,at", ARRIVALS, ids=IDS)
+    def test_starts_after_the_hold_when_no_nightly_comes(self, prefix, window, at):
+        """夜間が来ない日の遅れは `PROTECT_ARRIVAL_MIN` で済む。"""
+        clock = _Clock(_jst(2026, 12, *at))
+        gate = self._acquire(prefix, window, clock, [])
+        try:
+            assert gate.outcome == "acquired"
+            hold = batch_gate.PROTECT_ARRIVAL_MIN
+            assert hold <= gate.waited_min <= hold + batch_gate.POLL_SEC / 60.0
+        finally:
+            gate.release()
+
+    @pytest.mark.parametrize("prefix,window,at", ARRIVALS, ids=IDS)
+    def test_does_not_wait_when_the_nightly_already_ran(self, prefix, window, at):
+        """17:20 に夜間が動いた日（ふつうの日）は、今までどおり待たずに始める。"""
+        _write_log("nightly_20261201.log", _jst(2026, 12, 1, 17, 44))
+        clock, lines = _Clock(_jst(2026, 12, *at)), []
+        gate = self._acquire(prefix, window, clock, lines)
+        try:
+            assert gate.outcome == "acquired" and clock.sleeps == 0 and lines == []
+        finally:
+            gate.release()
+
+    def test_the_reason_is_shown_in_the_log_the_marker_and_the_dry_run(self):
+        at = _jst(2026, 12, 1, 17, 45)
+        marks = []
+
+        def peek(clock):
+            p = batch_activity.waiting_path("render_sync")
+            if p.exists():
+                marks.append(json.loads(p.read_text(encoding="utf-8")))
+
+        clock, lines = _Clock(at, peek), []
+        self._acquire("render_sync", 60, clock, lines).release()
+        text = "夜間バッチがまだ門に並んでいないので、12/01 18:00 まで待つ"
+        assert any("待機開始（render_sync）" in x and text in x for x in lines)
+        assert marks[0]["reason"] == text and marks[0]["eligible"] is False
+        assert text in batch_gate.describe("render_sync", 60, now=at)
+
+    def test_a_catch_up_run_of_the_same_morning_is_not_tonights_nightly(self):
+        """朝に追いついた夜間（前の晩の分）のログは今日の日付になる。名前の日付で見ると取り違える。"""
+        _write_log("nightly_20261201.log", _jst(2026, 12, 1, 8, 55))
+        assert batch_gate.protected_seen(_jst(2026, 12, 1, 12, 0))
+        assert not batch_gate.protected_seen(_jst(2026, 12, 1, 17, 45))
+
+    def test_gives_up_at_once_when_the_hold_pushes_it_past_the_next_nightly(self):
+        """09:10 に着いた日中（8 時間）は、15 分待つと 17:20 に収まらない。夜間に譲ってすぐ見送る。"""
+        clock, lines = _Clock(_jst(2026, 12, 2, 9, 10)), []
+        gate = self._acquire("daytime", 8 * 60, clock, lines)
+        assert gate.gave_up and clock.sleeps == 0
+        assert any("12/02 17:30 以降" in x for x in lines)
+
+    def test_the_nightly_itself_and_an_unreadable_folder_do_not_wait(self, tmp_path):
+        at = _jst(2026, 12, 1, 17, 45)
+        assert batch_gate.arrival_hold_until("nightly", 6 * 60, at, at) is None
+        assert batch_gate.protected_seen(at, tmp_path / "missing"), "読めないときは今までの動きへ倒す"
+
+    def test_the_log_is_there_before_the_nightly_reaches_the_gate(self, monkeypatch, tmp_path):
+        """判定の前提: `run_batch` は門より先にログを作る。名前も夜間のものと照合できる。"""
+        assert batch_gate._PROTECTED_LOG.fullmatch(run_nightly.log_path().name)
+        path, seen = tmp_path / "x.log", []
+
+        def acquire(*a, **k):
+            seen.append(path.exists())
+            return batch_gate.Gate("x", "gave_up", 0.0, "r")
+
+        monkeypatch.setattr(batch_gate, "acquire", acquire)
+        spec = bc.BatchSpec(name="仮バッチ", log_prefix="x", key_run="k", key_success="ks",
+                            job_label="t", issue_title="[ops] 仮: {failed}", headline="h")
+        hooks = bc.Hooks(log_path=lambda: path, record_footprint=lambda r: None,
+                         notify=lambda r, log: None)
+        bc.run_batch(spec, [bc.Step("a", (sys.executable, "-c", "pass"), why="t")], hooks, [])
+        assert seen == [True]
+
+
 class TestGiveUpAndFailOpen:
     def test_gives_up_after_the_wait_limit(self):
         """⑤ 待ち上限を超えたら見送る。待ち印は消し、ロックは持たない。"""
@@ -391,6 +520,7 @@ class TestPriorityRegistry:
     def test_spec_carries_window_and_wait(self, mod):
         assert mod.SPEC.window_min == mod.WINDOW_MIN
         assert mod.SPEC.wait_max_min == mod.WAIT_MAX_MIN
+        assert mod.WAIT_MAX_MIN > batch_gate.PROTECT_ARRIVAL_MIN, "遅れた夜間を待つ間に見送りになる"
 
     @pytest.mark.parametrize("mod", BATCH_MODULES, ids=lambda m: m.__name__.rsplit(".", 1)[-1])
     def test_watchdog_threshold_includes_the_wait(self, mod):
