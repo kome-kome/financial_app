@@ -1783,9 +1783,24 @@ def pro_market_codes(db) -> set:
     return {ec for (ec,) in db.query(Company.edinet_code).filter(Company.market == PRO_MARKET).all() if ec}
 
 
+# ── 5f-6b. 財務を外貨で報告する社（Issue #1507）──────────────────────────────────
+# 書類の値はユニットID が USD のまま DB に入っている（読み取りは単位を見ない）。株価は円なので、1株あたりの値や
+# PER・PBR・理論株価が為替の分（約 150 倍）ずれる。換算はせず、分析の対象から外す（ユーザー判断・2026-12-22）。
+# 社を足すのは、書類のユニットID を確かめてから。円へ戻った社は、最新の通期が円になったら行を消す。
+#   - E01725 三井海洋開発: 2021 年の通期（S100NRKL）から米ドル。2020 年までは円。S100YUQZ は USD 472 行・JPY 33 行
+#   - E05951 ビート・ホールディングス: 収集した全期間が米ドル（通期の行は無い）。S100YW89 は USD 196 行・円換算 196 行
+FOREIGN_CURRENCY_REPORTERS = {"E01725": "USD", "E05951": "USD"}
+
+
+def foreign_currency_codes(db) -> set:
+    """財務を外貨で報告する社のうち `companies` にある社の集合（登録表をそのまま返さない＝該当なしなら条件を積まない）。"""
+    return {ec for (ec,) in db.query(Company.edinet_code)
+                              .filter(Company.edinet_code.in_(list(FOREIGN_CURRENCY_REPORTERS))).all()}
+
+
 def tradable_filters(db, *, is_active=None, edinet_code=None, include_pro_market: bool = False) -> list:
     """「買える銘柄」の WHERE 条件（#315 の上場廃止除外 ＋ #605 の価格停止除外 ＋ #1471 の値付きなし除外
-    ＋ #1472 の TOKYO PRO Market 除外）。
+    ＋ #1472 の TOKYO PRO Market 除外 ＋ #1507 の財務が外貨建ての社の除外）。
 
     **推奨・ギャップ・ネットキャッシュ・売却ランキングの4経路が必ずこれを共有する。**
     1箇所だけ直すと「推奨には出ないが売却候補には出る」状態になる。
@@ -1804,11 +1819,13 @@ def tradable_filters(db, *, is_active=None, edinet_code=None, include_pro_market
     `include_pro_market=True` は**表示だけ**の切り替え（ランキング・スクリーニングの「TOKYO PRO Market を
     含める」）。**計算の母集団（sector_ols の当日回帰・代表 as-of・標準化基準）は既定のまま呼ぶ**——
     買えない社の株価で係数を作らない。オンでも値付きなし・価格停止・廃止の除外は効いたまま。
+
+    財務が外貨建ての社（#1507）は**買えるが数字の単位が合わない**ので、切り替え無しで常に外す。
     """
     is_active = FinancialMetric.is_active if is_active is None else is_active
     edinet_code = FinancialMetric.edinet_code if edinet_code is None else edinet_code
     conds = [is_active.isnot(False)]
-    codes = stale_price_codes(db) | illiquid_price_codes(db)
+    codes = stale_price_codes(db) | illiquid_price_codes(db) | foreign_currency_codes(db)
     if not include_pro_market:
         codes |= pro_market_codes(db)
     if codes:
@@ -1832,8 +1849,8 @@ def non_tradable_codes(db) -> set:
 
 
 def non_tradable_breakdown(db) -> dict:
-    """`non_tradable_codes` を理由別に分ける（#806・#1471・#1472）。
-    `{"delisted", "stale", "illiquid", "pro_market"}` の各 set。
+    """`non_tradable_codes` を理由別に分ける（#806・#1471・#1472・#1507）。
+    `{"delisted", "stale", "illiquid", "pro_market", "foreign_currency"}` の各 set。
 
     分析タブが「何社をなぜ外したか」を1行で出すために使う。**どれに入るかを決めるのは
     `non_tradable_codes` だけ**で、ここは理由の札を付けるだけ（判定を書き写さない）。
@@ -1841,19 +1858,21 @@ def non_tradable_breakdown(db) -> dict:
 
     廃止社のほとんどは価格も止まっているので、上場廃止（`is_active=False`）を優先し、次に価格停止
     （`is_active` が立ったまま最終株価日が古い＝廃止の追随待ち・#605）、値付きなし（行はあるが
-    売買が成立していない・#1471）、残りを TOKYO PRO Market（#1472）とする。二重に数えると内訳の和が
-    除外数と合わない。
+    売買が成立していない・#1471）、TOKYO PRO Market（#1472）、残りを財務が外貨建ての社（#1507）とする。
+    二重に数えると内訳の和が除外数と合わない。
     除外対象が無ければ追加の問い合わせをしない。
     """
     codes = non_tradable_codes(db)
     if not codes:
-        return {"delisted": set(), "stale": set(), "illiquid": set(), "pro_market": set()}
+        return {"delisted": set(), "stale": set(), "illiquid": set(), "pro_market": set(),
+                "foreign_currency": set()}
     delisted = {ec for (ec,) in db.query(Company.edinet_code)
                                   .filter(Company.is_active.is_(False)).all() if ec} & codes
     stale = (stale_price_codes(db) & codes) - delisted
     illiquid = (illiquid_price_codes(db) & codes) - delisted - stale
-    return {"delisted": delisted, "stale": stale, "illiquid": illiquid,
-            "pro_market": codes - delisted - stale - illiquid}
+    pro_market = (pro_market_codes(db) & codes) - delisted - stale - illiquid
+    return {"delisted": delisted, "stale": stale, "illiquid": illiquid, "pro_market": pro_market,
+            "foreign_currency": codes - delisted - stale - illiquid - pro_market}
 
 
 # ── 5f-7. 12か月でない決算（決算期変更・Issue #1473）──────────────────────────────

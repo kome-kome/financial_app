@@ -72,7 +72,8 @@ class TestTradableFilters:
     def test_breakdown_labels_pro_market_after_illiquid(self, db, make_price, make_company, make_metric):
         seed(db, make_price, make_company, make_metric)
         assert non_tradable_breakdown(db) == {"delisted": set(), "stale": set(),
-                                              "illiquid": {"E91003"}, "pro_market": {"E91002"}}
+                                              "illiquid": {"E91003"}, "pro_market": {"E91002"},
+                                              "foreign_currency": set()}
 
 
 class TestOnlyDisplayPathsPassTheSwitch:

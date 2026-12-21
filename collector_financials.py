@@ -445,7 +445,7 @@ def _larger_revenue_ties(field: str, rank: tuple, val: float, held_rank, held: d
     単位（ユニットID）が違う値どうしは大きさで比べない（#1506）。外貨で報告する社は同じタグ・同じ文脈に円換算を
     並べる（三井海洋開発 S100U6YR: USD 1,877,747,000 と JPY 302,373,000,000）ので、大きい円の値が勝つとドルの
     ままのほかの列と単位が混ざる。単位が違えば円でない方（報告通貨）を採る＝行の並びに依存しない。
-    円へ揃えるかどうかは #1507 で決める。
+    円へは揃えず、外貨で報告する社を分析から外す（#1507・`database.FOREIGN_CURRENCY_REPORTERS`）。
     """
     if field != "revenue" or rank != held_rank or rank[0] < 1:
         return False
