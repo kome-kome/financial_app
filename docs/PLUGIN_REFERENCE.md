@@ -160,7 +160,7 @@ M-1/M-2 共有スナップショット構築モジュール（ADR-0003 §3）。
 - **`load_weekly_prices_chunked`**（500社チャンク）は **`weekly_price_cache` 経由の差分ロード**（#480・[ADR-0036](adr/0036-weekly-prices-incremental-load.md)）。SQL の所有権はここに残し、差分条件 `week_start >= :since` は既存の500社チャンクの**中**に足す。
 - **`select_features_bic`**（pooled BIC 選択の共有実体。`macro_risk_return._select_macro_features` と `macro_beta_inference.select_shared_factors` が共用）・`producer_scores`/`get_producer_scores`。
 - **`saved_mu_ranking`**（ADR-0088）: 保存済みの μ̂ を今買える社に絞って高い順に並べる＝画面の買い候補の並び。`/api/plugins/{name}/saved` と `sell_ranking.buy_candidates` が共有する（書き写すと、画面の買い候補と、売却から外す社がずれる）。
-- **`tradable_results`**（#806）: M 系（M-1/M-2/M-3/M-4/M-6）の `execute` が返す `results` を今買える社だけへ絞り、内訳 `untradable_excluded`（`delisted` / `stale` / `fallback`）を返す。**永続化の後に掛ける**＝保存する μ̂ は全社のまま。判定は `database.non_tradable_breakdown`（`non_tradable_codes` に理由の札を付けるだけ）。全社が落ちたら全社を返して警告。画面は `analysis.js::_showUntradableNote` が結果本体の外に1行出す（本体は λ 変更で描き直されるため）。`tests/test_tradable_universe.py` の AST テストが5本の呼び出しを縛る。
+- **`tradable_results`**（#806）: M 系（M-1/M-2/M-3/M-4/M-6）の `execute` が返す `results` を今買える社だけへ絞り、内訳 `untradable_excluded`（`delisted` / `stale` / `illiquid` / `pro_market` / `foreign_currency` / `fallback`）を返す。**永続化の後に掛ける**＝保存する μ̂ は全社のまま。判定は `database.non_tradable_breakdown`（`non_tradable_codes` に理由の札を付けるだけ）。全社が落ちたら全社を返して警告。画面は `analysis.js::_showUntradableNote` が結果本体の外に1行出す（本体は λ 変更で描き直されるため）。`tests/test_tradable_universe.py` の AST テストが5本の呼び出しを縛る。
 - **`oof_backtest`**（アウトオブサンプル検証ヘルパ・ADR-0004。`cost_bps` 往復コスト控除オプション＝Issue #316 で `long_short_spread_net` を併記、M-1/M-2/M-3 共通のため1関数で全モデルへ波及）。
 
 M-2→M-1 結合ゼロ。

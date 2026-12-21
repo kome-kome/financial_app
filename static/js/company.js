@@ -30,6 +30,15 @@ function liquidityNote(liq){
   return `<div class="chart-note warn">${head}${last}</div>`;
 }
 
+// 財務を外貨で報告する社の注記（#1507）。該当する社だけ API が通貨コードを返す（他は null）
+const CURRENCY_NAMES = {USD: '米ドル'};
+function foreignCurrencyNote(code){
+  if (!code) return '';
+  const name = esc(CURRENCY_NAMES[code] || code);
+  return `<div class="chart-note warn">財務を${name}で報告している会社です。${name}で報告した年度は、その数字をそのまま円として表示しているので、金額と、PER・PBR など株価と比べる指標、理論値と乖離率は正しくありません。`
+    + 'ランキング・推奨・スクリーニングからは外しています。</div>';
+}
+
 // 12か月でない決算（決算期変更・#1473）。月数は API が前の通期の期末日との差から出す（不明は null＝12か月扱い）
 function isShortPeriod(r){ return r.period_months != null && r.period_months !== 12; }
 // 0 は 1 か月未満（書類どおりの数日の決算・#1483）。月数で割れないので 12 か月換算は出さない
@@ -279,6 +288,7 @@ async function loadCompany(code){
     + (d.market === 'PRO Market'
        ? '<div class="chart-note warn">TOKYO PRO Market の銘柄です。一般の個人投資家は買い注文を出せません。</div>'
        : '')
+    + foreignCurrencyNote(d.reporting_currency)
     + shortPeriodNote(latest);
 
   // サマリーカード（最新年度）

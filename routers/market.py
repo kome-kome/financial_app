@@ -32,6 +32,7 @@ from database import (
     latest_year_subq, illiquid_price_codes, last_traded_date, price_liquidity,
     LIQUIDITY_LOW, LIQUIDITY_NONE, LIQUIDITY_WINDOW_BDAYS, PRO_MARKET, pro_market_codes,
     annual_month_pairs, annual_period_months, is_short_period,
+    FOREIGN_CURRENCY_REPORTERS, foreign_currency_codes,
 )
 from collector_prices import all_macro_series
 
@@ -631,7 +632,9 @@ async def get_financials(edinet_code: str, db: Session = Depends(api.get_db)):
             "index_event": note, "index_events": index_events,
             "liquidity": _company_liquidity(db, edinet_code),
             # 市場区分は companies.market（最新の表示用・#1015）。VIEW の market は年度の行で常に空（#1472）
-            "market": db.query(Company.market).filter(Company.edinet_code == edinet_code).scalar()}
+            "market": db.query(Company.market).filter(Company.edinet_code == edinet_code).scalar(),
+            # 財務を外貨で報告する社だけ通貨コード（他は null）。画面は注記を出す（#1507）
+            "reporting_currency": FOREIGN_CURRENCY_REPORTERS.get(edinet_code)}
 
 
 def _company_liquidity(db, edinet_code: str) -> dict | None:
@@ -698,6 +701,10 @@ async def screening(request: Request, req: ScreenRequest, db: Session = Depends(
         pro = pro_market_codes(db)
         if pro:
             query = query.filter(FinancialMetric.edinet_code.notin_(pro))
+    # 財務が外貨建ての社（#1507）は数字の単位が合わないので、どの切り替えでも含めない。
+    foreign = foreign_currency_codes(db)
+    if foreign:
+        query = query.filter(FinancialMetric.edinet_code.notin_(foreign))
     if req.year:
         query = query.filter(FinancialMetric.year == req.year)
     if req.industry:
