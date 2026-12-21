@@ -463,7 +463,7 @@ Windows ローカル開発用 tkinter ランチャー（uvicorn 起動 GUI）。
 
 ## `macro_beta_inference.py`
 
-ADR-0002「per-stock 階層マクロβ」の推論バッチ（`requirements-inference.txt` 対応）。全体→セクター→銘柄の二層フルベイズ階層モデル（PyMC・NUTS・non-centered パラメータ化）を `build_panel`（`plugins/macro_snapshots.py` のデータ経路を再利用）→`select_shared_factors`（pooled BIC・`select_features_bic` 共有）→`build_hierarchical_model`→`persist` で実行し、`macro_beta_loadings`/`macro_beta_meta` へ永続化する。収束診断（r_hat/ESS/発散数）は hyperparams に保存。`plugins/macro_risk_return.py`（producer/consumer）から参照。**起動は `scripts/run_monthly_beta.py`**（#579 で月次本体から分離＝実測 360〜419分で本体の窓に入らない。#503 で GHA cron を停止し、#504 で `macro-beta-inference.yml` ごと削除した）。NUTS は数時間かかるうえ `progressbar=False` なので、`_heartbeat()` が `HEARTBEAT_SEC`（5分）間隔で経過をログへ刻む——**無音のままだと「順調に長い」と「死んだ」が区別できない**（#504 で実際に12時間誤認した）
+ADR-0002「per-stock 階層マクロβ」の推論バッチ（`requirements-inference.txt` 対応）。全体→セクター→銘柄の二層フルベイズ階層モデル（PyMC・NUTS・銘柄の層は non-centered、業種の層は本番では centered＝`--sector-centered`・#1501・ADR-0002 決定14）を `build_panel`（`plugins/macro_snapshots.py` のデータ経路を再利用）→`select_shared_factors`（pooled BIC・`select_features_bic` 共有）→`build_hierarchical_model`→`persist` で実行し、`macro_beta_loadings`/`macro_beta_meta` へ永続化する。収束診断（r_hat/ESS/発散数）は hyperparams に保存。`plugins/macro_risk_return.py`（producer/consumer）から参照。**起動は `scripts/run_monthly_beta.py`**（#579 で月次本体から分離＝実測 360〜419分で本体の窓に入らない。#503 で GHA cron を停止し、#504 で `macro-beta-inference.yml` ごと削除した）。NUTS は数時間かかるうえ `progressbar=False` なので、`_heartbeat()` が `HEARTBEAT_SEC`（5分）間隔で経過をログへ刻む——**無音のままだと「順調に長い」と「死んだ」が区別できない**（#504 で実際に12時間誤認した）
 
 種別: ローカル月次バッチ ／ 依存先: database.py, plugins/macro_snapshots.py, plugins/macro_risk_return.py
 
