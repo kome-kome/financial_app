@@ -13,7 +13,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import String, func, inspect, literal, select, text, union_all
+from sqlalchemy import String, func, inspect, literal, or_, select, text, union_all
 from sqlalchemy.orm import Session
 
 import api
@@ -31,7 +31,7 @@ from database import (
     NightlyModelDiagnostic, PluginTunedParams, Base, ViewBase,
     latest_year_subq, illiquid_price_codes, last_traded_date, price_liquidity,
     LIQUIDITY_LOW, LIQUIDITY_NONE, LIQUIDITY_WINDOW_BDAYS, PRO_MARKET, pro_market_codes,
-    annual_period_months,
+    annual_month_pairs, annual_period_months, is_short_period,
 )
 from collector_prices import all_macro_series
 
@@ -620,11 +620,12 @@ async def get_financials(edinet_code: str, db: Session = Depends(api.get_db)):
     note, index_events = index_event_notes.company_note(db, edinet_code)
     # 決算の月数（#1473）。12 か月でない決算は年の横に月数を出し、売上高・営業利益の年換算を添える。
     # 不明（前の通期が無い等）は null で、画面は 12 か月と同じに扱う
-    months = annual_period_months(db, edinet_code)
+    months = annual_month_pairs(annual_period_months(db, edinet_code))
     out = []
     for r in records:
-        row = serializers.record_to_dict(r)
-        row["period_months"] = months.get((r.edinet_code, r.period_end))
+        pair = months.get((r.edinet_code, r.period_end), (None, None))
+        row = serializers.record_to_dict(r, pair)
+        row["period_months"] = pair[0]
         out.append(row)
     return {"edinet_code": edinet_code, "records": out,
             "index_event": note, "index_events": index_events,
@@ -706,8 +707,13 @@ async def screening(request: Request, req: ScreenRequest, db: Session = Depends(
         # VIEW の market（年度の行）は埋めない＝常に NULL で、ここで絞ると黙って 0 件になっていた。
         query = query.filter(FinancialMetric.edinet_code.in_(
             db.query(Company.edinet_code).filter(Company.market == req.market)))
+    # 売上成長率の下限は、画面に出す値（12 か月でない決算は年換算・#1520）で比べる。VIEW を 2 回計算しない
+    # よう、SQL では該当しうる社を多めに取り、下で判定し直してから件数を切る。
+    short: dict = {}
     if req.min_rev_growth is not None:
-        query = query.filter(FinancialMetric.rev_growth >= req.min_rev_growth)
+        short = _latest_short_periods(db)
+        cond = FinancialMetric.rev_growth >= req.min_rev_growth
+        query = query.filter(or_(cond, FinancialMetric.edinet_code.in_(list(short))) if short else cond)
     if req.min_op_margin is not None:
         query = query.filter(FinancialMetric.op_margin >= req.min_op_margin)
     if req.min_net_margin is not None:
@@ -732,8 +738,27 @@ async def screening(request: Request, req: ScreenRequest, db: Session = Depends(
     # 並べてから切る（#801）。並びが無いと limit で残る社が DB の返却順で決まる。
     rows = (query.order_by(FinancialMetric.market_cap.desc().nullslast(),
                            FinancialMetric.edinet_code)
-                 .limit(req.limit).all())
+                 .limit(req.limit + len(short)).all())
+    if short:
+        rows = [r for r in rows if r.edinet_code not in short
+                or _at_least(serializers.display_growth(r.rev_growth, *short[r.edinet_code])[0],
+                             req.min_rev_growth)][:req.limit]
     return {"count": len(rows), "results": [serializers.record_to_dict(r) for r in rows]}
+
+
+def _at_least(value: float | None, floor: float) -> bool:
+    return value is not None and value >= floor
+
+
+def _latest_short_periods(db: Session) -> dict[str, tuple[int | None, int | None]]:
+    """最新の通期か、その 1 つ前が 12 か月でない社の `{edinet_code: (今期の月数, 前期の月数)}`（#1520）。
+
+    最新の期と前の期の月数には直近 3 期の期末日で足りる（全期を読むと Render の転送量が増える）。
+    """
+    latest: dict = {}
+    for (ec, _), pair in annual_month_pairs(annual_period_months(db, recent=3)).items():
+        latest[ec] = pair                      # 並びは社ごとに古い期からなので、最後に残るのが最新の期
+    return {ec: p for ec, p in latest.items() if is_short_period(p[0]) or is_short_period(p[1])}
 
 
 # ── DB ビューア ─────────────────────────────────────────────────────────────

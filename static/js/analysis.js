@@ -477,7 +477,7 @@ async function runRecommend() {
           <td style="font-weight:700;color:${scoreColor}">${r.score.toFixed(2)}</td>
           <td>${r.roe != null ? r.roe.toFixed(1) + '%' : '-'}</td>
           <td>${r.op_margin != null ? r.op_margin.toFixed(1) + '%' : '-'}</td>
-          <td>${fmtPct(r.rev_growth)}</td>
+          <td>${fmtPct(r.rev_growth_display)}${r.rev_growth_note ? `<div class="cell-note">${esc(r.rev_growth_note)}</div>` : ''}</td>
           <td>${fmtPct(r.gap_ratio)}</td>
           <td style="color:var(--text-secondary);font-size:12px">${fmtCap(r.market_cap)}</td>
           <td style="font-size:11px;color:${staleFrom && r.price_asof && r.price_asof < staleFrom ? 'var(--status-bad)' : 'var(--text-muted)'}">${esc(r.price_asof || '-')}</td>
@@ -494,11 +494,11 @@ async function runRecommend() {
 
 function exportRecommendCSV() {
   if (!recResults.length) return;
-  const header = '順位,証券コード,企業名,業種,スコア,ROE%,営業利益率%,売上成長率%,乖離率%,時価総額(百万円),株価日';
+  const header = '順位,証券コード,企業名,業種,スコア,ROE%,営業利益率%,売上成長率%,乖離率%,時価総額(百万円),株価日,売上成長率の注記';
   const rows = recResults.map(r =>
     [r.rank, r.sec_code, r.company_name, r.industry, r.score,
-     r.roe, r.op_margin, r.rev_growth, r.gap_ratio, r.market_cap,
-     r.price_asof || ''].join(','));
+     r.roe, r.op_margin, r.rev_growth_display, r.gap_ratio, r.market_cap,
+     r.price_asof || '', r.rev_growth_note || ''].join(','));
   dl([header, ...rows].join('\n'), 'recommend.csv');
 }
 

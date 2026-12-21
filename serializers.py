@@ -4,7 +4,7 @@ api.py の routing から引き上げた純粋関数。company / 財務一覧画
 bs/pl/cf/val/nc/zscore のネスト dict へ整形する（残差表示・チャート用）。
 ORM 行の属性を読むだけで db/HTTP に依存しないため直接テストできる。
 """
-from database import INTEREST_BEARING_DEBT_CURRENT
+from database import INTEREST_BEARING_DEBT_CURRENT, annualized_growth_pct, is_short_period
 
 
 def _interest_bearing_debt_current(r):
@@ -19,8 +19,34 @@ def _interest_bearing_debt_current(r):
     return sum(getattr(r, c) or 0 for c in INTEREST_BEARING_DEBT_CURRENT)
 
 
-def record_to_dict(r) -> dict:
-    """FinancialMetric（または同等の属性を持つ行）を表示用ネスト dict へ整形する。"""
+def display_growth(growth, months, prev_months) -> tuple[float | None, str | None]:
+    """画面に出す前年比と、その印の文 `(値, 印 | None)`（#1520）。
+
+    今期も前期も 12 か月（不明を含む）なら VIEW の値をそのまま返し、印は付けない。どちらかが 12 か月で
+    なければ年換算どうしの比に直す。1 か月未満の決算は年換算できないので値を空欄にし、印だけ返す。
+    予測・業種別OLS が読む VIEW の値は変えない（表示だけ）。
+    """
+    odd, prev_odd = is_short_period(months), is_short_period(prev_months)
+    if not (odd or prev_odd):
+        return growth, None
+    value = annualized_growth_pct(growth, months, prev_months)
+    parts = []
+    if odd:
+        parts.append("1か月未満の決算" if months == 0 else f"{months}か月決算")
+    if prev_odd:
+        parts.append("前期1か月未満" if prev_months == 0 else f"前期{prev_months}か月")
+    if value is not None:
+        parts.append("年換算")
+    return value, "・".join(parts)
+
+
+def record_to_dict(r, month_pair=None) -> dict:
+    """FinancialMetric（または同等の属性を持つ行）を表示用ネスト dict へ整形する。
+
+    `month_pair` は `(今期の月数, 前期の月数)`（`database.annual_month_pairs`）。渡した呼び出しだけが表示用の
+    売上成長率を持つ。渡さない一覧では空欄のまま＝年換算していない値を表示用と名乗らせない（#1520）。
+    """
+    growth, growth_note = (None, None) if month_pair is None else display_growth(r.rev_growth, *month_pair)
     return {
         "edinet_code":  r.edinet_code,
         "sec_code":     r.sec_code,
@@ -73,6 +99,8 @@ def record_to_dict(r) -> dict:
             "op_margin": r.op_margin,
             "net_margin": r.net_margin,
             "rev_growth": r.rev_growth,
+            "rev_growth_display": growth,
+            "rev_growth_note": growth_note,
             "eps_growth": r.eps_growth,
         },
         "cf": {

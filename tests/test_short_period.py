@@ -6,21 +6,27 @@
 1. 月数は 1 つ前の通期の期末日との日数から出す（12か月の幅・不明の扱い・途中の年の欠け）
 2. sector_ols の当日回帰は 12 か月でない最新決算を学習から外し、前回までの乖離率を消す（「—」）
 3. 企業詳細 API は通期行ごとに月数を返す
+4. 画面の売上成長率は年換算どうしで見せ、印を付ける。スクリーナーも同じ値で比べる（#1520）
 """
 import asyncio
 import os
+import re
 import sys
 from datetime import date
+from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("APP_SECRET_KEY", "test-secret-key")
 
+import serializers  # noqa: E402
 from database import (  # noqa: E402
-    RegressionResult, annual_period_months, is_short_period, period_months_from_days,
+    RegressionResult, annual_month_pairs, annual_period_months, is_short_period, period_months_from_days,
     upsert_regression_results_batch,
 )
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class TestPeriodMonthsFromDays:
@@ -184,3 +190,108 @@ class TestFinancialsEndpoint:
             api.app.dependency_overrides.clear()
         assert [(r["period_end"], r["period_months"]) for r in body["records"]] == [
             ("2024-03-31", None), ("2025-03-31", 12), ("2025-08-31", 5)]
+
+
+class TestDisplayGrowth:
+    """画面の売上成長率は年換算どうしで見せ、印を付ける（#1520）。VIEW の値（予測の入力）は変えない。"""
+
+    @pytest.mark.parametrize("months,prev,growth,expected", [
+        (5, None, -60.47, (-5.13, "5か月決算・年換算")),            # 6695 の 2026 年 3 月期
+        (12, 5, 140.0, (0.0, "前期5か月・年換算")),                 # 短い期の翌年
+        (15, 12, 25.0, (0.0, "15か月決算・年換算")),                # 長い決算
+        (6, 9, 0.0, (50.0, "6か月決算・前期9か月・年換算")),
+        (0, 12, -97.0, (None, "1か月未満の決算")),                  # 9444 の 8 日間の決算（#1483）
+        (12, 0, 4000.0, (None, "前期1か月未満")),
+        (5, None, None, (None, "5か月決算")),                       # 前の期の売上が無い
+    ])
+    def test_odd_periods(self, months, prev, growth, expected):
+        assert serializers.display_growth(growth, months, prev) == expected
+
+    @pytest.mark.parametrize("months,prev", [(12, 12), (12, None), (None, None), (None, 12)])
+    @pytest.mark.parametrize("growth", [12.34, -0.01, 0.0, None, 1.23456789])
+    def test_full_years_are_returned_as_is(self, months, prev, growth):
+        assert serializers.display_growth(growth, months, prev) == (growth, None)
+
+
+class TestRecentPeriods:
+    """`recent` と社の一覧は、読む行を減らすだけで、残った期の答えを変えない。"""
+
+    def _seed(self, db, make_fin):
+        for pe in ("2022-03-31", "2023-03-31", "2024-03-31", "2024-08-31", "2025-08-31"):
+            db.add(make_fin(edinet_code="E00001", year=int(pe[:4]), period_end=pe))
+        for pe in ("2024-03-31", "2025-03-31"):
+            db.add(make_fin(edinet_code="E00002", year=int(pe[:4]), period_end=pe))
+        db.commit()
+
+    def test_three_periods_are_enough_for_the_latest_pair(self, db, make_fin):
+        self._seed(db, make_fin)
+        full, recent = annual_period_months(db), annual_period_months(db, recent=3)
+        assert len(full) == 7 and len(recent) == 5
+        for ec, pe in (("E00001", date(2025, 8, 31)), ("E00002", date(2025, 3, 31))):
+            assert annual_month_pairs(recent)[(ec, pe)] == annual_month_pairs(full)[(ec, pe)]
+        assert annual_month_pairs(recent)[("E00001", date(2025, 8, 31))] == (12, 5)
+
+    def test_a_list_of_codes(self, db, make_fin):
+        self._seed(db, make_fin)
+        assert annual_period_months(db, ["E00002"]) == annual_period_months(db, "E00002")
+        assert annual_period_months(db, []) == {}
+
+
+class TestGrowthOnTheScreens:
+    """12 か月決算の社は今までどおり、短い決算の社だけ年換算した値と印が出る。"""
+
+    @pytest.fixture
+    def client(self, db, make_fin, make_metric):
+        import api
+        from fastapi.testclient import TestClient
+        # (社, 年, 期末, VIEW の売上成長率)。E33345 は 5 か月決算、E00003 は 8 日間の決算
+        for ec, y, pe, g in (("E33345", 2025, "2025-10-31", None), ("E33345", 2026, "2026-03-31", -60.47),
+                             ("E00001", 2025, "2025-03-31", 3.0), ("E00001", 2026, "2026-03-31", -8.0),
+                             ("E00002", 2025, "2025-03-31", 1.0), ("E00002", 2026, "2026-03-31", 7.77),
+                             ("E00003", 2026, "2026-04-30", 2.0), ("E00003", 2026, "2026-05-08", 9999.0)):
+            db.add(make_fin(edinet_code=ec, year=y, period_end=pe))
+            db.add(make_metric(edinet_code=ec, year=y, period_end=pe, rev_growth=g, z_roe=1.0))
+        db.commit()
+        api.app.dependency_overrides[api.get_db] = lambda: db
+        yield TestClient(api.app)
+        api.app.dependency_overrides.clear()
+
+    def _screen(self, client, **body):
+        r = client.post("/api/screen", json=body)
+        assert r.status_code == 200, r.text
+        return [x["edinet_code"] for x in r.json()["results"]]
+
+    def test_financials(self, client):
+        pl = client.get("/api/financials/E33345").json()["records"][-1]["pl"]
+        assert (pl["rev_growth"], pl["rev_growth_display"], pl["rev_growth_note"]) == (-60.47, -5.13, "5か月決算・年換算")
+        pl = client.get("/api/financials/E00001").json()["records"][-1]["pl"]
+        assert (pl["rev_growth"], pl["rev_growth_display"], pl["rev_growth_note"]) == (-8.0, -8.0, None)
+
+    def test_recommend(self, client):
+        r = client.post("/api/recommend", json={"weights": {"z_roe": 1.0}, "min_coverage": 0.0})
+        assert r.status_code == 200, r.text
+        got = {x["edinet_code"]: (x["rev_growth"], x["rev_growth_display"], x["rev_growth_note"])
+               for x in r.json()["results"]}
+        assert got == {"E33345": (-60.47, -5.13, "5か月決算・年換算"), "E00001": (-8.0, -8.0, None),
+                       "E00002": (7.77, 7.77, None), "E00003": (9999.0, None, "1か月未満の決算")}
+
+    def test_the_screener_compares_the_value_on_the_screen(self, client):
+        # E33345 は −60.47 のままなら外れ、年換算の −5.13 なら残る。E00003 は比べられないので残さない
+        assert self._screen(client, min_rev_growth=-6.0) == ["E00002", "E33345"]
+        assert self._screen(client, min_rev_growth=-5.0) == ["E00002"]
+        assert self._screen(client) == ["E00001", "E00002", "E00003", "E33345"], "条件なしの結果が変わった"
+
+    def test_the_screener_limit_holds_after_the_recheck(self, client):
+        """多めに取った分で件数が増えたり、外した分だけ減ったりしない。"""
+        assert self._screen(client, min_rev_growth=-6.0, limit=1) == ["E00002"]
+        assert self._screen(client, min_rev_growth=-9.0, limit=2) == ["E00001", "E00002"]
+        assert self._screen(client, min_rev_growth=-9.0, limit=3) == ["E00001", "E00002", "E33345"]
+
+
+def test_the_screens_read_the_display_value():
+    """画面が VIEW の生の前年比へ戻ると、短い決算だけ誤った値が出て、失敗としては現れない（#1520）。"""
+    js = {n: (ROOT / "static" / "js" / f"{n}.js").read_text(encoding="utf-8") for n in ("analysis", "collection")}
+    assert "fmtPct(r.rev_growth_display)" in js["analysis"] and "fmtPct(r.pl.rev_growth_display)" in js["collection"]
+    for name, text in js.items():
+        assert not re.search(r"\br\.(pl\??\.)?rev_growth\b", text), f"{name}.js が生の rev_growth を読んでいる"
+        assert "rev_growth_note" in text, f"{name}.js が印を出していない"

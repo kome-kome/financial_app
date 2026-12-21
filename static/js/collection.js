@@ -943,17 +943,24 @@ async function loadNormYears(){
     const fin = await apiFetch(`/api/financials/${code}`);
     normData[code] = fin.records;
     const sel = document.getElementById('norm-year');
-    sel.innerHTML = fin.records.map(r=>`<option value="${Number(r.year)}">${Number(r.year)}年度</option>`).reverse().join('');
+    // 決算期を変えた年は同じ年度に通期が 2 行ある。年度で選ぶと後の期を開けないので、行の番号で選ぶ
+    sel.innerHTML = fin.records.map((r,i)=>`<option value="${i}">${Number(r.year)}年度${normMonthsText(r)}</option>`).reverse().join('');
     renderNorm();
   }catch(e){ log('データ取得失敗: '+e.message,'error') }
 }
 
+// 12 か月でない決算だけ月数を添える（不明は null＝12 か月扱い・0 は 1 か月未満。企業詳細と同じ読み方）
+function normMonthsText(r){
+  const m = r.period_months;
+  if(m == null || m === 12) return '';
+  return Number(m) === 0 ? '（1か月未満）' : `（${Number(m)}か月）`;
+}
+
 function renderNorm(){
   const code = document.getElementById('norm-company').value;
-  const year = parseInt(document.getElementById('norm-year').value);
   const recs = normData[code];
   if(!recs) return;
-  const r = recs.find(x=>x.year===year) || recs[recs.length-1];
+  const r = recs[parseInt(document.getElementById('norm-year').value)] || recs[recs.length-1];
   if(!r) return;
   document.getElementById('norm-content').innerHTML = `
     <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px">
@@ -972,7 +979,7 @@ function renderNorm(){
         ${bsRow('当期純利益', toOku(r.pl.net_income))}
         ${bsRow('営業利益率', null,false,fmtPct(r.pl.op_margin))}
         ${bsRow('純利益率', null,false,fmtPct(r.pl.net_margin))}
-        ${bsRow('売上成長率', null,false,fmtPct(r.pl.rev_growth))}
+        ${bsRow('売上成長率' + (r.pl.rev_growth_note ? `（${esc(r.pl.rev_growth_note)}）` : ''), null,false,fmtPct(r.pl.rev_growth_display))}
         ${bsRow('EPS', null,false,fmtYen(r.pl.eps))}
       </div>
       <div>
