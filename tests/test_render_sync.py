@@ -159,7 +159,7 @@ class TestFootprintKeys:
         assert LAST_RUN_KEY_PREFIX in rs._FOOTPRINT_PREFIXES
 
     @pytest.mark.parametrize("key", ["daytime_queue", "daytime_inflight", "refetch_financials_cursor",
-                                     "scale_band_verdicts", "tz_jst_backfill_applied"])
+                                     database.KEY_YAHOO_SCALE_REJECTIONS, "tz_jst_backfill_applied"])
     def test_local_working_state_is_not_sent(self, key):
         assert not rs.is_footprint_key(key)
 

@@ -16,11 +16,10 @@ load_dotenv()
 from collector import (
     run_full_collection, collect_macro_data,
     collect_stock_price_history_jquants, update_market_data_from_history,
-    fill_recent_stock_price_gap_yahoo, detect_roundtrip_scale_bands,
-    load_judged_scale_bands, exclude_judged_bands, exclude_unmixable_bands, roundtrip_log_line,
+    fill_recent_stock_price_gap_yahoo,
 )
 from collector_prices import (
-    format_yahoo_http_stats, local_exchange_step_log_line, oldest_daily_trade_date,
+    format_yahoo_http_stats, local_exchange_step_log_line,
     scale_rejection_log_line, scale_step_log_line,
     scan_local_exchange_steps, scan_price_scale_steps,
     scan_unadjusted_corporate_actions, unadjusted_split_log_line,
@@ -164,7 +163,6 @@ async def main():
         # 落とさないよう、この呼び出しだけは失敗を握って継続する。
         _catchup_to   = date.today() - timedelta(days=80)
         _catchup_from = date.today() - timedelta(days=90)
-        catchup_result: dict = {}   # 失敗経路でも下の往復段差の検知が参照する
         try:
             catchup_result = await collect_stock_price_history_jquants(
                 db4, date_from=_catchup_from, date_to=_catchup_to,
@@ -174,11 +172,11 @@ async def main():
                 f"{catchup_result.get('upserted', 0)}件 upsert"
                 + (f"・契約窓外 {catchup_result['out_of_coverage']}日"
                    if catchup_result.get("out_of_coverage") else "")
-                # スケール不一致で**書かなかった**行（#620）。0 が続いていたのに増えたら、
-                # Yahoo が別の社の調整を落とし始めた合図。
+                # スケール不一致で**書かなかった**行（#620）。急に増えたら、Yahoo が別の社の
+                # 調整を落とし始めた合図。**0 の晩も出す**（#775）＝記載の無い晩を「不明」と読める
                 + (f"・スケール不一致で不採用 {catchup_result['scale_mismatch']}行"
                    f"（{len(catchup_result.get('scale_mismatch_companies') or [])}社）"
-                   if catchup_result.get("scale_mismatch") else "")
+                   if "scale_mismatch" in catchup_result else "")
                 # 登録済みスピンオフの権利落ち前として**書かなかった**行（#651）。
                 # `AdjC == C` のまま上の選別を素通りする行なので別に数える
                 + (f"・スピンオフ権利落ち前で不採用 {catchup_result['spinoff_unadjusted']}行"
@@ -224,7 +222,7 @@ async def main():
         #
         # **ここだけは失敗を握って先へ進む**（係数表とは扱いを変える）。TTM は既定では誰も
         # 読まない側の表（学習パネルが `use_fin_rows("with_ttm")` の内側でだけ読む）なので、
-        # ここで抜けると後ろの株価鮮度・往復段差の検知——**本番の画面が依存する側の自己検証**
+        # ここで抜けると後ろの株価鮮度・段差の走査——**本番の画面が依存する側の自己検証**
         # ——まで巻き添えで止まる。失敗は最後に非0の終了コードとして必ず現れる（#580）。
         try:
             n_ttm = rebuild_ttm_financial_records(db4, ledger=ledger)
@@ -247,7 +245,7 @@ async def main():
         try:
             log(f"  {scale_step_log_line(scan_price_scale_steps(db4))}")
         except Exception as e:
-            db4.rollback()      # 後続の往復段差の検知が同じセッションを使う
+            db4.rollback()      # 後続の検知が同じセッションを使う
             log(f"  株価スケール段差の走査に失敗（継続します）: {type(e).__name__}: {e}")
 
         # 分割・併合の後で過去の株価が調整されないまま残っていないか（#1253）。週次は追記だけで、
@@ -267,32 +265,6 @@ async def main():
         except Exception as e:
             db4.rollback()
             log(f"  札証・福証の分割・併合の検知に失敗（継続します）: {type(e).__name__}: {e}")
-
-        # 「飛んで数日で戻る」帯の検知（#620）。**この壊れ方は例外を出さない**——
-        # どちらの値も妥当な株価で、upsert は成功し、行数も鮮度も上の指標も正常に見える。
-        #
-        # **今夜 J-Quants が調整差を報告した社に絞って見る。** 形だけで全社を走査すると
-        # 実際の値動きの往復まで拾って意味を失う（実測 283社中、本物は2社）。調整差の無い
-        # 社では誰が書いても同じ値になる＝混ざりようがないので、この交差が過不足のない網。
-        #
-        # ただし交差は**社単位**で、ADR-0053 の確定条件1・3（帯の中に AdjC≠C の日があるか・
-        # Yahoo が AdjC と食い違うか）は見ていない。分割のある社で実際の値動きが往復すると
-        # 毎晩鳴り続けるので、`repair_scale_mixture` が非該当と判定済みの**帯**は除く（#644）。
-        # その前に、#620 以降に公式スケールで書かれえない日付から始まる帯を除く（#773）——
-        # 分割の波で `AdjC≠C` の社が急増した晩に、突合しなくても非該当と分かる帯で鳴らさない。
-        _susp = (catchup_result or {}).get("scale_mismatch_companies") or []
-        try:
-            if _susp:
-                rt = detect_roundtrip_scale_bands(db4, only_ecs=_susp)
-                rt, n_unmixable = exclude_unmixable_bands(rt)
-                rt, n_judged = exclude_judged_bands(rt, load_judged_scale_bands(db4),
-                                                    oldest=oldest_daily_trade_date(db4))
-                log(f"  {roundtrip_log_line(len(_susp), rt, n_judged, n_unmixable=n_unmixable)}")
-            else:
-                log("  往復段差: 検査対象なし（今夜は AdjC≠C の社が無かった）")
-        except Exception as e:
-            # 検知は収集の付随物。ここで落として株価収集を失敗にはしない。
-            log(f"  往復段差の検知に失敗（継続します）: {type(e).__name__}: {e}")
     finally:
         db4.close()
     log(f"[4/4] 市場データ 完了 ({(time.time()-t0)/60:.1f}分経過)")

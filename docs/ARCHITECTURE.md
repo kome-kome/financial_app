@@ -547,36 +547,19 @@ Yahoo gap-fill が直近セッションを、J-Quants catchup が `today-90 〜 
 
 | 経路 | 何を数えるか | どこに出るか |
 |---|---|---|
-| `AdjC != C` | `scale_mismatch`（行）＋ `scale_mismatch_companies`（社） | catchup ログ・戻り値 |
+| `AdjC != C` | `scale_mismatch`（行）＋ `scale_mismatch_companies`（社） | catchup ログ（0 の晩も出す・#775）・戻り値 |
 | `C` が無い | `scale_unknown`（行） | WARNING（API 仕様変化の合図） |
 | 登録済みスピンオフの権利落ち前（#651） | `spinoff_unadjusted`（行）＋ `spinoff_unadjusted_companies`（社） | catchup ログ・戻り値 |
-| 往復段差 | 上の社と交差した結果 | Phase 4 末尾の1行 |
 
 スピンオフの行は `AdjC == C` のまま上の選別を素通りするので、`corporate_actions.SPINOFF_ADJUSTMENTS`
 の登録から `before_spinoff_ex_date` で判定して書かない（係数を掛けて書かない＝登録の誤りを本番値へ
 入れない・ADR-0053 追記）。この生成器は手動の J-Quants 収集（`/api/collect/jquants/start`・
 `_pipeline_gh.py --finalize-only`）も通るので、選別は毎晩の catchup に限らず効く。
 
-往復段差の検知（`detect_roundtrip_scale_bands`）は段差の抽出を **SQL の `LAG` で DB 側に寄せる**
-（全社の日次を素で引くと約68万行を毎晩転送することになる）。**形だけでは本物を選べない**ので、
-毎晩の判定は「その晩 `AdjC != C` を報告した社」との交差で行う（`only_ecs`）。既に入っている帯は
-`scripts/repair_scale_mixture.py` が公式突合で確定させてから Yahoo で取り直す。
-
-交差は社単位なので、突合で**非該当**と決まった帯は `app_settings.scale_band_verdicts`（JSON・
-キーは `database.KEY_SCALE_BAND_VERDICTS`）に記録し、夜間は `exclude_judged_bands` で除いてから数える
-（#644）。書き手は `repair_scale_mixture`（ドライランでも書く）、読み手は Phase 4 の検知で、書式は
-`collector_prices` の `record_scale_band_verdicts` / `load_judged_scale_bands` が一手に持つ。鍵は
-`(edinet_code, start, end, 往き比, 戻り比)` で、帯の値が書き換われば再び警告される。判定不能の帯は
-記録しない。保持窓（`DAILY_WINDOW_DAYS`）の外へ出た帯は書き込み時に掃除する。
-
-判定済みの除外の**前に**、開始日が `collector_utils.OFFICIAL_SCALE_WRITABLE_UNTIL`（2026-06-20）より後の帯を
-`exclude_unmixable_bands` で落とす（#773）。#620 以降は J-Quants の値を日次へ渡す唯一の経路
-（`collect_stock_price_history_jquants`）が選別を通るので、それより後に始まる帯は公式スケールで書かれようがない
-（境界の導き方と、今の catchup 窓を変えても動かさない理由は ADR-0053）。状態を持たないので、分割の波で
-`AdjC != C` の社が急増した晩も突合なしで黙る。ログの往復段差の行は「2026-06-20 より後に始まる帯 N帯を除外・
-判定済みの非該当 M帯を除外」をどちらも 0 でも出し、`check_nightly_collect` は前者を「往復段差 構造除外」の列で
-読む。境界以前の行が保持窓から消えるとこの検知は構造上鳴らなくなるので、退役を #775 で扱う（時期と事例は
-[GOTCHAS.md](GOTCHAS.md)「株価のスケール（1）」）。
+**防ぐのはこの選別だけである。** 混ざった帯を後から探す夜間の検知（往復段差）と、公式突合で確定して
+Yahoo で取り直す `scripts/repair_scale_mixture.py` は 2026-12-21 に退役した（#775）——選別より前に書かれた
+行が日次の保持窓（183日）から消え、構造上鳴らなくなったため。J-Quants の値を `record_prices_batch` へ直接
+渡す経路を足すと選別を素通りし、気づく仕組みは無い。経緯・確定の3条件・戻し方は ADR-0053 の追記。
 
 ### 取引では起こりえない段差を書かない（#765・ADR-0053 追記）
 
@@ -591,7 +574,7 @@ Yahoo は TOB 後のスクイーズアウトの株式併合を split として�
 |---|---|---|
 | gap-fill（夜間） | `latest_prices`（日次の最終行・無ければ週次） | **離れたバーだけ**捨てる（`scale_keep_mask`）。基準の無い社は応答内に段差があれば全部捨てる |
 | `backfill_weekly_history_yahoo`（月次） | その社の最古の週次終値（取る範囲の後ろ） | 社ごと書かない |
-| `repair_price_scale_breaks`・`repair_scale_mixture`（手動） | `latest_prices` | 社ごと書かない（範囲をまとめて書き換える道具なので一部だけ書かない） |
+| `repair_price_scale_breaks`（手動） | `latest_prices` | 社ごと書かない（範囲をまとめて書き換える道具なので一部だけ書かない） |
 
 gap-fill が社ごと捨てないのは、捨てた社は最終日付が進まず毎晩同じ直近数日を取り直すから
 （実例は ADR-0053 の追記）。弾いた社は
@@ -1447,7 +1430,6 @@ graph TB
 | [`scripts/repair_splits_from_jquants.py`](SCRIPTS_REFERENCE.md#scriptsrepair_splits_from_jquantspy) | ユーティリティ | **Yahoo が遡及反映しない分割で残る週次段差を、JPX 公式の裏付けを取ってから直す**（`python -m scripts.repair_splits_from_jquants`・#466）。 | collector_prices, database, weekly_price_cache |
 | [`scripts/repair_consolidation_prices.py`](SCRIPTS_REFERENCE.md#scriptsrepair_consolidation_pricespy) | ユーティリティ | **Yahoo が株式併合を split として返した比率倍の株価を戻す一回性の修復**（`python -m scripts.repair_consolidation_prices [--apply]`・#765）。 | collector_prices, database, weekly_price_cache |
 | [`scripts/repair_registered_splits.py`](SCRIPTS_REFERENCE.md#scriptsrepair_registered_splitspy) | ユーティリティ | **J-Quants が行を返さない社の、登録した分割より前の株価を分割後の単位へ直す**（`python -m scripts.repair_registered_splits [--apply]`・#1254・ADR-0055 決定4-15）。 | corporate_actions, collector_prices, database, weekly_price_cache |
-| [`scripts/repair_scale_mixture.py`](SCRIPTS_REFERENCE.md#scriptsrepair_scale_mixturepy) | ユーティリティ | **1つの価格列に2つのスケールが混ざった帯を Yahoo で取り直して均す**（`python -m scripts.repair_scale_mixture`・#620・ADR-0053）。 | collector_prices, collector_utils |
 | [`scripts/refetch_financials.py`](SCRIPTS_REFERENCE.md#scriptsrefetch_financialspy) | ユーティリティ | **誤った値の入った過去の財務行を、`doc_id` から書類を取り直して上書きする**（`python -m scripts.refetch_financials [--apply]`・#870・#858）。既定は試運転。`--clear-nonconsolidated` で連結を作る書類の単体の値で入った列を NULL へ戻す（#896）。 | collector_financials, collector_interim, database |
 | [`scripts/check_nightly_collect.py`](SCRIPTS_REFERENCE.md#scriptscheck_nightly_collectpy) | ユーティリティ | **夜間バッチの収集ログを晩ごとに並べて読む**（`python -m scripts.check_nightly_collect`・#556 / #620）。 | collector_utils.py, scripts/_textwidth.py |
 | [`scripts/_textwidth.py`](SCRIPTS_REFERENCE.md#scripts_textwidthpy) | ユーティリティ | 端末の表示幅（`f"{s:<14}"` は文字数で数えるので全角混じりだと列が崩れる）。 | — |

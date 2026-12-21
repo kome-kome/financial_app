@@ -18,10 +18,9 @@ gap-fill は前営業日バーの唯一の取得者で全社が対象になる�
 
 ## 「0」と「不明」を混ぜない
 
-`スケール不一致で不採用 N行` は **0 のとき行ごと出ない**（`_pipeline_incremental.py` の
-条件付き連結）。行が無いことを 0 と読むと、ログ書式が変わったときに静かに健全へ倒れる。
-そこで **catchup 行が有るのに記載が無ければ 0、catchup 行そのものが無ければ `None`（不明）**
-として区別する。表では不明を `-` で出す。
+`スケール不一致で不採用 N行` は 0 の晩も出る（#775）。**記載の無い晩は 0 ではなく `None`
+（不明）**——選別が無かった 2026-09-07 以前の晩か、書式が変わって読めなくなった晩で、0 と読むと
+静かに健全へ倒れる。表では不明を `-` で出す。
 
 実行
 
@@ -75,16 +74,6 @@ RE_HTTP       = re.compile(r"Yahoo 並行度 (\d+)・HTTP失敗 "
                            r"429=(\d+) 5xx=(\d+) 4xx=(\d+)(?:（うち404=(\d+)）)? その他=(\d+)")
 RE_CATCHUP    = re.compile(r"J-Quants catchup \((.+?)〜(.+?)\): (\d+)件 upsert")
 RE_MISMATCH   = re.compile(r"スケール不一致で不採用 (\d+)行（(\d+)社）")
-RE_RT_HIT     = re.compile(r"\*\*往復段差 (\d+)社\*\*")
-# #644 で括弧の中に「・判定済みの非該当 N帯を除外」が続くようになった。**閉じ括弧まで
-# 要求すると新形式を黙って読み落とす**（#622 の `RE_GAP_END` と同じ轍）。
-RE_RT_NONE    = re.compile(r"往復段差: なし（調整差のある (\d+)社を検査")
-RE_RT_EXCLUDED = re.compile(r"判定済みの非該当 (\d+)帯を除外")
-# #773 で判定済みの除外の前に足した区切り（源は `collector_prices.roundtrip_log_line`）。
-# 境界日は書式の一部として読み飛ばす——定数が変わっても読み落とさない。
-RE_RT_UNMIXABLE = re.compile(r"\d{4}-\d{2}-\d{2} より後に始まる帯 (\d+)帯を除外")
-RE_RT_NOTGT   = re.compile(r"往復段差: 検査対象なし")
-RE_RT_FAIL    = re.compile(r"往復段差の検知に失敗")
 RE_FRESH      = re.compile(r"株価鮮度: p50=(\S+) / p05=(\S+) / max=(\S+) / level=(\S+)"
                            r"（(\d+)銘柄・5営業日超の遅れ (\d+)銘柄）")
 # DB の直前値と100倍以上離れて書かなかった Yahoo のバー（#765）。書式の源は
@@ -131,7 +120,6 @@ WARNING_KINDS: dict[str, WarningKind] = {
                                       ("upserted", "gap_skip_reason")),
     "yahoo_http":         WarningKind("Yahoo の HTTP 失敗", ("http_429",)),
     "exchange_rejected":  WarningKind("解決済みなのに株価が空", ("exchange_rejected",)),
-    "roundtrip":          WarningKind("往復段差", ("roundtrip",)),
     "price_freshness":    WarningKind("株価鮮度の低下", ("fresh_level",)),
     "scale_rejected":     WarningKind("Yahoo のスケール段差で不採用", ("scale_rejected_new",)),
     "scale_steps":        WarningKind("株価表のスケール段差", ("scale_steps_failed",)),
@@ -158,8 +146,6 @@ def parse_nightly_log(text: str) -> dict:
         "http_4xx": None, "http_404": None, "http_other": None,
         "catchup_upserted": None, "scale_mismatch_rows": None,
         "scale_mismatch_companies": None,
-        "roundtrip": None, "roundtrip_companies": None, "roundtrip_excluded": None,
-        "roundtrip_unmixable": None,
         "fresh_p50": None, "fresh_p05": None, "fresh_max": None,
         "fresh_level": None, "fresh_codes": None, "fresh_stale5d": None,
         "scale_rejected": None, "scale_dropped_bars": None, "scale_rejected_new": None,
@@ -170,7 +156,6 @@ def parse_nightly_log(text: str) -> dict:
         "completed": False,
     }
     t_start = t_end = None
-    catchup_without_mismatch = False
 
     for line in text.splitlines():
         if RE_BATCH_START.search(line):
@@ -202,22 +187,6 @@ def parse_nightly_log(text: str) -> dict:
             if (m2 := RE_MISMATCH.search(line)):
                 r["scale_mismatch_rows"] = int(m2.group(1))
                 r["scale_mismatch_companies"] = int(m2.group(2))
-            else:
-                catchup_without_mismatch = True
-        if (m := RE_RT_HIT.search(line)):
-            r["roundtrip"], r["roundtrip_companies"] = "検出", int(m.group(1))
-        elif RE_RT_NONE.search(line):
-            r["roundtrip"], r["roundtrip_companies"] = "なし", 0
-        elif RE_RT_NOTGT.search(line):
-            r["roundtrip"], r["roundtrip_companies"] = "検査対象なし", 0
-        elif RE_RT_FAIL.search(line):
-            r["roundtrip"] = "検知失敗"
-        # 除いた帯の数は 0 でも必ず出る（#644）＝記載の無い晩は記録が入る前の書式で「不明」
-        if (m := RE_RT_EXCLUDED.search(line)):
-            r["roundtrip_excluded"] = int(m.group(1))
-        # 構造上混ざりようのない帯の数（#773）。同じく 0 でも出る＝記載の無い晩は「不明」
-        if (m := RE_RT_UNMIXABLE.search(line)):
-            r["roundtrip_unmixable"] = int(m.group(1))
         if (m := RE_FRESH.search(line)):
             r["fresh_p50"], r["fresh_p05"] = m.group(1), m.group(2)
             r["fresh_max"], r["fresh_level"] = m.group(3), m.group(4)
@@ -245,14 +214,6 @@ def parse_nightly_log(text: str) -> dict:
             r["ridge_high_edge"] = int(m.group(1))
         elif RE_RIDGE_HIGH_NONE.search(line):
             r["ridge_high_edge"] = 0
-
-    # `スケール不一致で不採用 N行` は **0 件のとき行ごと出ない**（catchup 行への条件付き連結）。
-    # 行の不在を 0 と読むと、#620 以前のログ——**選別そのものが存在しない晩**——まで
-    # 「0件＝健全」に見えてしまう。手掛かりは往復段差の行で、**#620 で同じ PR に入った1組**
-    # だから、それが出ている晩は選別も走っている＝記載が無ければ本物の 0。出ていない晩は
-    # `None`（不明）のまま残す。
-    if catchup_without_mismatch and r["roundtrip"] is not None:
-        r["scale_mismatch_rows"] = r["scale_mismatch_companies"] = 0
 
     if t_start and t_end and t_end >= t_start:
         r["gap_minutes"] = round((t_end - t_start).total_seconds() / 60, 1)
@@ -295,11 +256,6 @@ def warning_items(row: dict) -> list:
     if row.get("exchange_rejected"):
         w.append(("exchange_rejected",
                   f"解決済みなのに空 {row['exchange_rejected']}社＝取引所が張り替わった合図"))
-    if row.get("roundtrip_companies"):
-        w.append(("roundtrip", f"往復段差 {row['roundtrip_companies']}社"
-                  "＝`python -m scripts.repair_scale_mixture` で確認する（#620）"))
-    if row.get("roundtrip") == "検知失敗":
-        w.append(("roundtrip", "往復段差の検知が例外で落ちた（収集自体は継続している）"))
     if row.get("fresh_level") and row["fresh_level"] != "fresh":
         w.append(("price_freshness", f"株価鮮度 level={row['fresh_level']}"))
     # 既知の社（同じ基準日のまま弾き続けている上場廃止社）だけの晩は警告しない（#765）。
@@ -393,11 +349,6 @@ ROWS = [
     ("catchup upsert",       lambda r: _fmt(r["catchup_upserted"])),
     ("スケール不採用 行(社)", lambda r: f"{_fmt(r['scale_mismatch_rows'])}"
                                        f"（{_fmt(r['scale_mismatch_companies'])}）"),
-    ("往復段差",             lambda r: f"{_fmt(r['roundtrip'])}"
-                                       + (f" {r['roundtrip_companies']}社"
-                                          if r.get("roundtrip_companies") else "")),
-    ("往復段差 構造除外",    lambda r: _fmt(r["roundtrip_unmixable"])),
-    ("往復段差 除外帯",      lambda r: _fmt(r["roundtrip_excluded"])),
     ("Yahoo 段差で不採用 社(新規)", lambda r: f"{_fmt(r['scale_rejected'])}"
                                              f"（{_fmt(r['scale_rejected_new'])}）"),
     ("株価スケール段差 社",  lambda r: "失敗" if r.get("scale_steps_failed")

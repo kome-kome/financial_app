@@ -1224,16 +1224,18 @@ class TestMarkers:
 
 
 # ── 夜間ログの警告（#767）────────────────────────────────────────────────────
-# 検体は 2026-09-29 の実ログ（往復段差 4社・解決済みなのに空 1社）。`exit=0` で終わり、
-# 何も起票されなかった晩そのもの。
+# 検体は 2026-09-29 の実ログ（`exit=0` で終わり、解決済みなのに空 1社が起票されなかった晩）。
+# 2種類の警告が要るので、Yahoo 429 の件数だけを 0 → 4 に差し替えてある（元の晩の2つ目は
+# #775 で退役した往復段差）。
 
 from scripts.check_nightly_collect import parse_nightly_log  # noqa: E402
-from tests.test_check_nightly_collect import LOG_0929  # noqa: E402
+from tests.test_check_nightly_collect import LOG_0929 as REAL_LOG_0929  # noqa: E402
 
+LOG_0929 = REAL_LOG_0929.replace("429=0", "429=4")
 LOG_0929_NAME = "nightly_20260929.log"
-RT_TITLE = cbf.nightly_title("roundtrip")
+HTTP_TITLE = cbf.nightly_title("yahoo_http")
 EX_TITLE = cbf.nightly_title("exchange_rejected")
-RT_0929 = "往復段差 4社＝`python -m scripts.repair_scale_mixture` で確認する（#620）"
+HTTP_0929 = "Yahoo 429（レート制限）が 4件＝並行度を下げる（FINAPP_YAHOO_CONCURRENCY=1 で逐次）"
 
 
 def _night(text=LOG_0929, name=LOG_0929_NAME):
@@ -1260,10 +1262,10 @@ class TestNightlyLogWarningsAreFiled:
 
     def test_each_kind_gets_its_own_problem(self, settings):
         found = [p for p in cbf.problems(_nightly_snap(settings)) if p.get("nightly")]
-        assert [p["title"] for p in found] == [EX_TITLE, RT_TITLE]
-        rt = next(p for p in found if p["title"] == RT_TITLE)
-        assert rt["nightly"]["messages"] == [RT_0929]
-        assert rt["nightly"]["log"] == LOG_0929_NAME
+        assert [p["title"] for p in found] == [HTTP_TITLE, EX_TITLE]
+        hit = next(p for p in found if p["title"] == HTTP_TITLE)
+        assert hit["nightly"]["messages"] == [HTTP_0929]
+        assert hit["nightly"]["log"] == LOG_0929_NAME
 
     @pytest.mark.parametrize("kind", list(cbf.WARNING_KINDS))
     def test_titles_have_no_date_or_count(self, kind):
@@ -1290,19 +1292,17 @@ class TestNightlyLogWarningsAreFiled:
         assert not [t for t in cbf.recoveries(snap) if t.get("nightly")]
 
     def test_a_clean_night_files_nothing(self, settings):
-        clean = LOG_0929.replace("・**解決済みなのに空 1社**", "").replace(
-            "**往復段差 4社**（例: E00024, E04980, E35948, E40060）",
-            "往復段差: なし（調整差のある 68社を検査")
+        clean = LOG_0929.replace("・**解決済みなのに空 1社**", "").replace("429=4", "429=0")
         assert not [p for p in cbf.problems(_nightly_snap(settings, clean)) if p.get("nightly")]
 
     def test_the_body_names_the_log_and_carries_the_signature(self, settings):
         snap = _nightly_snap(settings)
-        rt = next(p for p in cbf.problems(snap) if p["title"] == RT_TITLE)
-        body = cbf.issue_body(rt, snap)
+        hit = next(p for p in cbf.problems(snap) if p["title"] == HTTP_TITLE)
+        body = cbf.issue_body(hit, snap)
         assert f".logs/{LOG_0929_NAME}" in body
-        assert RT_0929 in body
+        assert HTTP_0929 in body
         assert cbf.last_nightly_signature({"body": body, "comments": []}) \
-            == cbf.nightly_signature([RT_0929])
+            == cbf.nightly_signature([HTTP_0929])
         body.encode("cp932")
 
     def test_a_stranger_cannot_forge_the_signature(self):
@@ -1311,17 +1311,17 @@ class TestNightlyLogWarningsAreFiled:
         読むと「前回と同じ警告」と判定されて追記が止まる。
         """
         detail = {"body": _by_watchdog("署名の無い起票"),
-                  "comments": [_stranger(_signed_body([RT_0929]))]}
+                  "comments": [_stranger(_signed_body([HTTP_0929]))]}
         assert cbf.last_nightly_signature(detail) is None
-        detail["comments"] = [_comment(_signed_body([RT_0929]))]
-        assert cbf.last_nightly_signature(detail) == cbf.nightly_signature([RT_0929])
+        detail["comments"] = [_comment(_signed_body([HTTP_0929]))]
+        assert cbf.last_nightly_signature(detail) == cbf.nightly_signature([HTTP_0929])
 
     def test_a_db_outage_still_files_the_log_warnings(self):
         """夜間ログはファイルなので DB と独立に読める。"""
         snap = {"now": NOW, "rows": [], "producers": [], "db_error": "boom",
                 "db_label": "x", "gh_error": None, "nightly_log": _night()}
         titles = [p["title"] for p in cbf.problems(snap)]
-        assert cbf.DB_ERROR_TITLE in titles and RT_TITLE in titles
+        assert cbf.DB_ERROR_TITLE in titles and HTTP_TITLE in titles
 
 
 class TestNightlyLogWarningsAreNotRepeated:
@@ -1329,42 +1329,42 @@ class TestNightlyLogWarningsAreNotRepeated:
 
     @staticmethod
     def _notify(gh, snap):
-        found = [p for p in cbf.problems(snap) if p["title"] == RT_TITLE]
+        found = [p for p in cbf.problems(snap) if p["title"] == HTTP_TITLE]
         return cbf.notify(found, snap, say=lambda _: None, run=gh)
 
     def test_a_new_kind_is_created(self, settings):
         gh = _GhIssues({})
         assert self._notify(gh, _nightly_snap(settings)) == []
         (call,) = gh.writes()
-        assert call[:3] == ["gh", "issue", "create"] and _arg(call, "--title") == RT_TITLE
+        assert call[:3] == ["gh", "issue", "create"] and _arg(call, "--title") == HTTP_TITLE
 
     def test_the_same_warning_is_not_commented_again(self, settings):
-        gh = _GhIssues({42: (RT_TITLE, _signed_body([RT_0929]), [])})
+        gh = _GhIssues({42: (HTTP_TITLE, _signed_body([HTTP_0929]), [])})
         assert self._notify(gh, _nightly_snap(settings)) == []
         assert gh.writes() == []
 
     def test_a_changed_warning_is_commented(self, settings):
-        gh = _GhIssues({42: (RT_TITLE, _signed_body([RT_0929.replace("4社", "2社")]), [])})
+        gh = _GhIssues({42: (HTTP_TITLE, _signed_body([HTTP_0929.replace("4件", "2件")]), [])})
         assert self._notify(gh, _nightly_snap(settings)) == []
         (call,) = gh.writes()
         assert call[:4] == ["gh", "issue", "comment", "42"]
 
     def test_the_latest_watchdog_text_is_what_counts(self, settings):
         """本文は古い内容、最後の追記が今と同じ → 追記しない。人のコメントは飛ばす。"""
-        gh = _GhIssues({42: (RT_TITLE, _signed_body(["古い"]),
-                             [_signed_body([RT_0929]), "人が調べている"])})
+        gh = _GhIssues({42: (HTTP_TITLE, _signed_body(["古い"]),
+                             [_signed_body([HTTP_0929]), "人が調べている"])})
         assert self._notify(gh, _nightly_snap(settings)) == []
         assert gh.writes() == []
 
     def test_after_a_recovery_note_the_warning_is_commented(self, settings):
         """復旧コメント（署名なし）の後に再発したら伝える。"""
-        gh = _GhIssues({42: (RT_TITLE, _signed_body([RT_0929]), ["人", RECOVERY_NOTE])})
+        gh = _GhIssues({42: (HTTP_TITLE, _signed_body([HTTP_0929]), ["人", RECOVERY_NOTE])})
         assert self._notify(gh, _nightly_snap(settings)) == []
         assert [c[2] for c in gh.writes()] == ["comment"]
 
     def test_an_unreadable_issue_falls_back_to_comment(self, settings):
         """読めなければ追記へ倒す（重複より沈黙の方が悪い）。"""
-        gh = _GhIssues({42: (RT_TITLE, _signed_body([RT_0929]), [])}, fail=["view"])
+        gh = _GhIssues({42: (HTTP_TITLE, _signed_body([HTTP_0929]), [])}, fail=["view"])
         errors = self._notify(gh, _nightly_snap(settings))
         assert errors and "view boom" in errors[0]
         assert [c[2] for c in gh.writes()] == ["comment"]
@@ -1392,7 +1392,7 @@ class TestNightlyLogWarningsAreClosed:
 
     def test_a_still_warning_kind_stays_open(self, settings):
         titles = [t["title"] for t in cbf.recoveries(_nightly_snap(settings))]
-        assert RT_TITLE not in titles and EX_TITLE not in titles
+        assert HTTP_TITLE not in titles and EX_TITLE not in titles
 
     def test_an_unknown_kind_is_not_closed(self, settings):
         """9/29 は #765 の行が入る前＝Yahoo スケール不採用は不明。不明を ok と読まない。"""
@@ -1414,7 +1414,7 @@ class TestNightlyLogWiring:
         monkeypatch.setattr(cbf, "notify", lambda found, snap, **k: seen.append(found) or [])
         monkeypatch.setattr(cbf, "close_recovered", lambda *a, **k: [])
         assert cbf.main([]) == cbf.EXIT_UNHEALTHY
-        assert [p["title"] for p in seen[0]] == [EX_TITLE, RT_TITLE]
+        assert [p["title"] for p in seen[0]] == [HTTP_TITLE, EX_TITLE]
 
     def test_the_default_fixture_reads_no_real_log(self, settings, monkeypatch):
         """既定では夜間ログが無い＝既存の判定に影響しない。"""

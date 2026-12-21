@@ -31,8 +31,8 @@ Yahoo は TOB 後のスクイーズアウトの株式併合（例: 4,400,000株�
 E03530 の週を書き換えるため）、6社に限って `financial_records` の市場データを期末近傍の
 週次株価で書き直す（全社に回すと #765 と無関係な行まで書き換わる）。
 
-**Yahoo で取り直す修復コマンド（`repair_scale_mixture --apply`・`--repair-price-breaks
---persist`）は使わない。** Yahoo は今も比率倍の値を返すので、汚染を保持窓全体へ広げる。
+**Yahoo で取り直す修復コマンド（`--repair-price-breaks --persist`）は使わない。**
+Yahoo は今も比率倍の値を返すので、汚染を保持窓全体へ広げる。
 
 実行
 

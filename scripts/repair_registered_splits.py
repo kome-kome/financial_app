@@ -7,7 +7,7 @@ Yahoo も分割を持っていなければ過去の株価を直さない（実�
 翌日が 1,345 円のまま）。既存の修復はどれも「公式か Yahoo が正しい値を持っている」ことが前提なので届かない:
 
 - `repair_splits_from_jquants`: 公式のバーと突き合わせて直す＝公式が無い
-- `collector.py --repair-price-breaks`・`repair_scale_mixture`: Yahoo で取り直す＝同じ未調整の値が返る
+- `collector.py --repair-price-breaks`: Yahoo で取り直す＝同じ未調整の値が返る
 
 ここは、会社の発表で確かめて登録した比（`corporate_actions.REGISTERED_SPLITS`）だけを根拠に、権利落ち日より
 前の行を換算する。**登録に無い社は直さない**（株価の段差だけでは本物の暴落と見分けられない）。
