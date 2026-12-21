@@ -2172,6 +2172,33 @@ class TestRevenueTiesRespectScopeAndUnit:
         rows = [("jpigp_cor:Revenue2IFRS", "CurrentYearDuration", "JPY", "492238000000")]
         assert parse_xbrl_csv(_xbrl_df_units(rows), "E0", "")["pl"]["revenue"] == 492238000000.0
 
+    @_ORDERS
+    @pytest.mark.parametrize("rows, expected", [
+        (_E01725_S100U6YR, "USD"),            # 経営指標等に円換算が並んでも、採ったのは USD の値
+        (_E05951_S100U7Q4, "USD"),            # 全行に円換算がある
+        (_E01124_S100VW2P, "JPY"),
+    ], ids=["modec-usd", "beat-usd", "hoya"])
+    def test_currency_of_the_adopted_values(self, rows, expected, order):
+        """登録表に無い外貨の社を見つける材料（#1528）。"""
+        rows = rows if order == "as_filed" else rows[::-1]
+        assert parse_xbrl_csv(_xbrl_df_units(rows), "E0", "")["meta"] == {"currency": expected}
+
+    def test_the_majority_decides_the_currency(self):
+        rows = [("jppfs_cor:NetSales", "CurrentYearDuration", "JPY", "100"),
+                ("jppfs_cor:Assets", "CurrentYearInstant", "JPY", "200"),
+                ("jppfs_cor:NetAssets", "CurrentYearInstant", "USD", "50")]
+        assert parse_xbrl_csv(_xbrl_df_units(rows), "E0", "")["meta"]["currency"] == "JPY"
+
+    def test_currency_is_unknown_without_a_currency_unit(self):
+        """1 株あたり・株数の単位は通貨として数えない。単位の列が無い書類も「分からない」。"""
+        rows = [("jpcrp_cor:NetAssetsPerShareSummaryOfBusinessResults", "CurrentYearInstant", "USDPerShares", "1"),
+                ("jppfs_cor:NetSales", "CurrentYearDuration", "", "100")]
+        got = parse_xbrl_csv(_xbrl_df_units(rows), "E0", "")
+        assert got["pl"]["revenue"] == 100.0 and got["meta"] == {}
+        no_unit = pd.DataFrame([r[:2] + r[3:] for r in _E01124_S100VW2P], columns=["要素ID", "コンテキストID", "値"])
+        got = parse_xbrl_csv(no_unit, "E0", "")
+        assert got["pl"]["revenue"] == 866032000000.0 and got["meta"] == {}
+
     def test_unit_column_is_detected(self):
         from collector_financials import _detect_xbrl_columns
         cols = ["要素ID", "項目名", "コンテキストID", "相対年度", "連結・個別", "期間・時点", "ユニットID", "単位", "値"]

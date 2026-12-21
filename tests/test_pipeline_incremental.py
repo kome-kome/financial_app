@@ -33,6 +33,9 @@ def _no_jquants_in_unadjusted_scan(monkeypatch):
     # 札証・福証の段差の検知（#1441）は DB を読む。このファイルのセッションは偽物なので同じく差し替える。
     monkeypatch.setattr(pinc, "scan_local_exchange_steps",
                         MagicMock(return_value={"hits": [], "n_checked": 37, "n_accepted": 0}))
+    # 財務の通貨の照合（#1528）も DB を読む
+    monkeypatch.setattr(pinc, "reporting_currency_mismatches",
+                        MagicMock(return_value={"hits": [], "n_recorded": 2}))
 
 
 def _run_main_with_mocks(*, cancelled=False):
@@ -367,6 +370,17 @@ class TestUnadjustedSplitLine:
         monkeypatch.setattr(pinc, "scan_local_exchange_steps", MagicMock(side_effect=RuntimeError("0 社")))
         lines = self._run(AsyncMock(return_value=dict(_EMPTY_UNADJ)))
         assert any("札証・福証の分割・併合の検知に失敗（継続します）: RuntimeError" in l for l in lines)
+        assert any("差分収集パイプライン完了" in l for l in lines)
+
+    def test_reporting_currency_line_is_logged_every_night(self):
+        lines = self._run(AsyncMock(return_value=dict(_EMPTY_UNADJ)))
+        assert any("財務の通貨が登録表と食い違う: 0社（記録のある 2社と照合）" in l for l in lines)
+
+    def test_reporting_currency_failure_does_not_stop_the_pipeline(self, monkeypatch):
+        monkeypatch.setattr(pinc, "reporting_currency_mismatches", MagicMock(side_effect=ValueError("壊れた記録")))
+        lines = self._run(AsyncMock(return_value=dict(_EMPTY_UNADJ)))
+        assert any("財務の通貨の照合に失敗（継続します）: ValueError" in l for l in lines)
+        assert not any("財務の通貨が登録表と食い違う" in l for l in lines)      # 「0社」と読ませない
         assert any("差分収集パイプライン完了" in l for l in lines)
 
     def test_failure_does_not_stop_the_pipeline(self):

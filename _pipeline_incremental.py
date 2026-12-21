@@ -18,6 +18,7 @@ from collector import (
     collect_stock_price_history_jquants, update_market_data_from_history,
     fill_recent_stock_price_gap_yahoo,
 )
+from collector_financials import reporting_currency_log_line, reporting_currency_mismatches
 from collector_prices import (
     format_yahoo_http_stats, local_exchange_step_log_line,
     scale_rejection_log_line, scale_step_log_line,
@@ -265,6 +266,14 @@ async def main():
         except Exception as e:
             db4.rollback()
             log(f"  札証・福証の分割・併合の検知に失敗（継続します）: {type(e).__name__}: {e}")
+
+        # 財務を外貨で報告する社が登録表から漏れていないか（#1528）。ドルの数字を円として読むと順位が誤る。
+        # 書類を集めるのは 1 回きりなので、収集が残した通貨の記録を毎晩比べる＝登録表を直すまで出る。
+        try:
+            log(f"  {reporting_currency_log_line(reporting_currency_mismatches(db4))}")
+        except Exception as e:
+            db4.rollback()
+            log(f"  財務の通貨の照合に失敗（継続します）: {type(e).__name__}: {e}")
     finally:
         db4.close()
     log(f"[4/4] 市場データ 完了 ({(time.time()-t0)/60:.1f}分経過)")

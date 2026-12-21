@@ -34,7 +34,8 @@ from collector_utils import (
 # DEI の抽出と要素名は年度の収集・取り直しと共有する（collector_financials が唯一の源・#859）。
 from collector_financials import (
     _DEI_FYEND, _DEI_PEND, _DEI_TYPE, _extract_dei, accounting_standard_from_dei,
-    calc_derived, fetch_xbrl_csv, format_xbrl_fetch_stats, parse_xbrl_csv, xbrl_fetch_stats,
+    calc_derived, fetch_xbrl_csv, format_xbrl_fetch_stats, note_reporting_currency, parse_xbrl_csv,
+    xbrl_fetch_stats,
 )
 from database import Company, FinancialRecord, upsert_company, upsert_financial
 
@@ -330,6 +331,7 @@ async def process_interim_docs(db, client, docs: list,
                 "accounting_standard": accounting_standard_from_dei(dei, doc_id),
             })
             upsert_financial(db, rec)
+            note_reporting_currency(db, rec)
             stat["saved"] += 1
             consecutive_failures = 0
 
