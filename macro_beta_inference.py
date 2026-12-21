@@ -385,13 +385,15 @@ def build_hierarchical_model(returns: np.ndarray, macro: np.ndarray,
     sigma_stock）から一意に再構成できるので、posterior には載せず必要時に組み直す
     （`_reconstruct_beta_chunk`）。**確率構造は変わっていない**＝統計的な変更ではない。
 
-    `sector_centered=True`（#1501・ADR-0002 決定10〜13）は**業種の層だけ** centered にする::
+    `sector_centered=True`（#1501・ADR-0002 決定10〜17）は**業種の層だけ** centered にする::
 
         mu_sector[s, f]     ~ Normal(mu_universe[f], sigma_sector[f])            # 自由 RV（mu_sector_raw は無い）
 
     確率モデルは同じで、置き方（サンプラーが歩く座標）だけが変わる。本番は1業種あたり約113銘柄あり、データが
-    多い層では non-centered が事後分布を細長くしうる。**既定は False＝本番のモデルは1文字も変わらない**。
-    銘柄の層は non-centered のまま（1回に変えるのは1つだけ）。組み直しは `_reconstruct_mu_sector` が両方を扱う。
+    多い層では non-centered が事後分布を細長くしうる。**本番は True**（月次と日中枠の `beta` が CLI の
+    `--sector-centered` で渡す・2027-01 の月次から）。関数の既定 False は、過去の記録と比べる合成パネルの格子
+    （`scripts.grid_macro_beta`）が使う。銘柄の層は non-centered のまま（1回に変えるのは1つだけ）。組み直しは
+    `_reconstruct_mu_sector` が両方を扱う。
     """
     import pymc as pm  # 遅延 import（本番ランタイムからの誤 import 事故を防ぐ）
 
@@ -426,7 +428,8 @@ def build_hierarchical_model(returns: np.ndarray, macro: np.ndarray,
 def run_inference(draws: int = 1000, tune: int = 1000, target_accept: float = 0.9,
                   seed: int = 0, db=None, macro_names: list[str] | None = None,
                   chains: int = 4, nuts_sampler: str | None = None,
-                  init: str | None = None, max_tree_depth=None) -> InferenceResult:
+                  init: str | None = None, max_tree_depth=None,
+                  sector_centered: bool = False) -> InferenceResult:
     """推論バッチの本体。build_panel → 因子選択 → 階層モデル → NUTS → 事後要約。
 
     macro_names はテスト用（小さい候補プールを注入）。省略時は build_panel の既定
@@ -444,6 +447,9 @@ def run_inference(draws: int = 1000, tune: int = 1000, target_accept: float = 0.
     max_tree_depth（#540）は既定 None＝サンプラー既定（numpyro は 10）で、**渡さなければ
     現状と1バイトも変わらない**。本番で使う値は `scripts/run_monthly.py` の macro_beta ステップ
     引数に明示する（draws/tune/chains/r-hat-threshold と同じ扱い＝実行条件が1箇所に並ぶ）。
+
+    sector_centered（#1501）は `build_hierarchical_model` へそのまま渡す。**渡し忘れても例外は出ず、前の置き方で
+    数時間走る**ので、開始のログと hyperparams（`macro_beta_meta`）の両方へ残す。
     """
     import pymc as pm  # 遅延 import
 
@@ -469,6 +475,7 @@ def run_inference(draws: int = 1000, tune: int = 1000, target_accept: float = 0.
     model = build_hierarchical_model(
         returns, macro_sel, stock_idx, sector_idx,
         n_stock=len(edinet_codes), n_sector=len(sector_names), n_factor=len(sel),
+        sector_centered=sector_centered,
     )
     sample_kwargs: dict = dict(draws=draws, tune=tune, target_accept=target_accept,
                                random_seed=seed, chains=chains, progressbar=False)
@@ -476,9 +483,9 @@ def run_inference(draws: int = 1000, tune: int = 1000, target_accept: float = 0.
     # **無音のまま数時間**では「走っているのか死んでいるのか」が区別できず、2026-08-21 に
     # 実際に12時間気づけなかった。規模と開始時刻をここで残し、以降は heartbeat が刻む。
     logger.info("サンプリング開始: n_stock=%d n_sector=%d n_factor=%d n_obs=%d "
-                "draws=%d tune=%d chains=%d sampler=%s max_tree_depth=%s",
+                "draws=%d tune=%d chains=%d sampler=%s max_tree_depth=%s sector_centered=%s",
                 len(edinet_codes), len(sector_names), len(sel), len(returns),
-                draws, tune, chains, nuts_sampler or "pymc", max_tree_depth)
+                draws, tune, chains, nuts_sampler or "pymc", max_tree_depth, sector_centered)
     if nuts_sampler == "numpyro":
         import os
         import numpyro
@@ -525,7 +532,7 @@ def run_inference(draws: int = 1000, tune: int = 1000, target_accept: float = 0.
     result.data_asof = data_asof
     result.hyperparams = {"draws": draws, "tune": tune, "target_accept": target_accept, "seed": seed,
                           "chains": chains, "nuts_sampler": nuts_sampler or "pymc", "init": init,
-                          "max_tree_depth": max_tree_depth}
+                          "max_tree_depth": max_tree_depth, "sector_centered": sector_centered}
     return result
 
 
@@ -1112,6 +1119,9 @@ def main() -> None:
                     help="NUTS の軌道長上限（#540）。'8' で一律、'8,10' で warmup だけ 8。"
                          "未指定はサンプラー既定（numpyro は 10）＝現行と同一。"
                          "**下げれば速いが ESS が落ちる**ので、根拠は ADR-0002 の格子実測に依る")
+    ap.add_argument("--sector-centered", action="store_true",
+                    help="業種の層を centered で置く（#1501・ADR-0002 決定10〜17）。確率モデルは同じで、"
+                         "サンプラーが歩く座標だけが変わる。本番の月次と日中枠はこれを付けて回す")
     ap.add_argument("--r-hat-threshold", type=float, default=1.01,
                     help="persist を許可する r_hat の上限（既定 1.01＝ADR-0002 strict 基準）。"
                          "**比べるのは変数ごとの p99**（beta / alpha / mu_universe それぞれ）で、"
@@ -1141,7 +1151,8 @@ def main() -> None:
         result = run_inference(draws=args.draws, tune=args.tune, target_accept=args.target_accept,
                                seed=args.seed, db=db, chains=args.chains,
                                nuts_sampler=args.nuts_sampler, init=args.init,
-                               max_tree_depth=max_tree_depth)
+                               max_tree_depth=max_tree_depth,
+                               sector_centered=args.sector_centered)
         logger.info("収束診断: %s", result.diagnostics)
         log_gate_report(result.diagnostics, args.r_hat_threshold)
         if not persist_allowed(result.diagnostics, args.r_hat_threshold, args.force):

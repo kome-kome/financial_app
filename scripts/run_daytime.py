@@ -230,6 +230,8 @@ class Job:
 # 合成パネルの格子（`scripts.grid_macro_beta`）の旗のうち、`bench:rhat-scale`（#664）と `bench:wsl-parity`（#1323）が
 # 共有するもの。**書き分けない**——後者は、Windows で回した前者の記録（`.logs/bench_664_scale.jsonl`）と比べるための
 # 仕事なので、片方の設定だけ動くと「同じ条件」でなくなり、しかも例外は出ない。
+# **業種の層の置き方だけは本番の `beta` と違う**（#1501・ADR-0002 決定16）: 本番は 2027-01 から centered、ここは過去の
+# 記録と同じ non-centered のまま。格子の結果を今の本番の余裕として読まない。
 # `--us-per-step` は合成 250銘柄・md 8,10 の実測（`.logs/bench_609_gate.jsonl`・draws 400 で 233.2秒 /
 # 1,226,400歩）。見積りは並べ替えと締切判定にだけ使い、実測で較正される。
 RHAT_GRID_ARGV: tuple[str, ...] = (
@@ -269,7 +271,7 @@ JOBS: dict[str, Job] = {
               "--draws", "800", "--tune", "800", "--target-accept", "0.95",
               "--chains", "2", "--r-hat-threshold", "1.05",
               "--nuts-sampler", "numpyro", "--init", "adapt_diag",
-              "--max-tree-depth", "8,10"),
+              "--max-tree-depth", "8,10", "--sector-centered"),
         why="M-1 の入力 macro_beta_loadings（PyMC/NUTS 階層マクロ・ベータ）。"
             "**引数は scripts/run_monthly_beta.py と同一**（片方だけ動かすと、"
             "同じ名前の別物を測ることになる）。`--force` は渡さない＝通常のゲート判定。",
@@ -1209,7 +1211,8 @@ JOBS: dict[str, Job] = {
     # #609 の3案（alpha だけ別閾値／MCSE／p95）は「銘柄数が増えると p99 の余裕が縮む」を
     # 前提にしているが、健全な run は同一規模（3,837銘柄）の2点しかなく一度も測られていない。
     # 合成パネル（DB を触らない）で銘柄数 × sampler seed を振る。**サンプリング設定は `beta` と
-    # 同一**（`tests/test_run_daytime.py` が照合する）——違えば本番のゲートの話にならない。
+    # 同一**（`tests/test_run_daytime.py` が照合する）——違えば本番のゲートの話にならない。業種の層の置き方だけは
+    # 2027-01 の本番と違う（`RHAT_GRID_ARGV` の注記）。
     # 1セル1プロセスで JSONL へ追記し、締切の手前で畳み、`--resume` で済んだセルを飛ばすので、
     # **終わらなければ積み直せば続きから回る**（全セル済みなら即 exit 0）。
     "bench:rhat-scale": Job(
