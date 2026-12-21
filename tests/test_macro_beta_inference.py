@@ -26,7 +26,9 @@ _TEST_SERIES = {"macro_usdjpy_yoy": "USDJPY", "macro_sp500_yoy": "SP500"}
 
 # conftest の所要上限（#703）から外す。pm.sample を実際に回すので、pytensor が C で
 # コンパイルできるかで所要の桁が変わる（#512。Windows ローカル実測 296/176/17/16秒）。
-# CI は pymc を入れないのでスキップされる。
+# CI は pymc を入れないのでスキップされる。**抽出の回数を増やさない**——Windows の PyTensor は
+# C コンパイラ無しで動くので、12 銘柄・600 観測の draws=400 が 1時間47分でも終わらず、全件 pytest が
+# そこで止まった（#1512。WSL では 26秒）。モデルの同一性は対数確率で確かめる（TestSectorCentered）。
 _REAL_MCMC = pytest.mark.slow(reason="pm.sample を実際に回す（#512・#703）")
 
 
@@ -334,30 +336,40 @@ class TestSectorCentered:
         np.testing.assert_allclose(mbi._reconstruct_beta_chunk(centered, sector_idx, 0, n_stock),
                                    _naive_beta(post, sector_idx), rtol=1e-12, atol=0)
 
-    @_REAL_MCMC
-    def test_centered_and_non_centered_agree_on_posterior_means(self):
-        """置き方を変えても確率モデルは同じ＝事後平均はモンテカルロ誤差の内で一致する。"""
-        pymc = pytest.importorskip("pymc")
+    def test_centered_and_non_centered_are_the_same_probability_model(self):
+        """置き方を変えても確率モデルは同じ＝対数確率の差は変数変換の補正だけ（#1512）。
+
+        `mu_sector = mu_universe + mu_sector_raw * sigma_sector` の置き換えなので、同じ点では必ず
+
+            logp(centered) = logp(non-centered) − n_sector × Σ_f log(sigma_sector[f])
+
+        実サンプリングで事後平均を比べる形は、この PC では終わらない（`_REAL_MCMC` の注意）。抽出した
+        場合の一致は WSL で確かめてある（PR #1509 のコメント・差は最大で事後の標準偏差の 0.123 倍）。
+        """
+        pytest.importorskip("pymc")
         from macro_beta_inference import build_hierarchical_model
         panel = _tiny_panel()
-        out = {}
-        for centered in (False, True):
-            model = build_hierarchical_model(
-                panel["returns"], panel["macro"], panel["stock_idx"], panel["sector_idx"],
-                n_stock=panel["n_stock"], n_sector=panel["n_sector"], n_factor=panel["n_factor"],
-                sector_centered=centered)
-            with model:
-                idata = pymc.sample(draws=400, tune=400, chains=2, target_accept=0.9,
-                                    random_seed=1, progressbar=False)
-            post = idata.posterior
-            beta = mbi._reconstruct_beta_chunk(post, panel["sector_idx"], 0, panel["n_stock"])
-            out[centered] = {"beta": (beta.mean(axis=(0, 1)), beta.std(axis=(0, 1))),
-                             "mu_universe": (post["mu_universe"].values.mean(axis=(0, 1)),
-                                             post["mu_universe"].values.std(axis=(0, 1)))}
-        for name in ("beta", "mu_universe"):
-            (m0, s0), (m1, s1) = out[False][name], out[True][name]
-            # 許容幅は事後の標準偏差の 0.4 倍（有効標本 数百なら差の標準誤差は sd の 1/10 前後）
-            assert np.all(np.abs(m0 - m1) <= 0.4 * np.maximum(s0, s1)), (name, m0, m1, s0, s1)
+        models = {centered: build_hierarchical_model(
+            panel["returns"], panel["macro"], panel["stock_idx"], panel["sector_idx"],
+            n_stock=panel["n_stock"], n_sector=panel["n_sector"], n_factor=panel["n_factor"],
+            sector_centered=centered) for centered in (False, True)}
+        logp = {centered: model.compile_logp() for centered, model in models.items()}
+        start = models[False].initial_point()
+        rng = np.random.default_rng(1)
+        for _ in range(5):
+            raw = {name: v + rng.normal(scale=0.5, size=np.shape(v)) for name, v in start.items()}
+            sigma_sector = np.exp(raw["sigma_sector_log__"])
+            # 組み直しは本番の関数で行う（モデルの中の式と食い違えば、ここで一致しなくなる）
+            mu_sector = mbi._reconstruct_mu_sector({
+                name: SimpleNamespace(values=v[None, None]) for name, v in (
+                    ("mu_universe", raw["mu_universe"]), ("mu_sector_raw", raw["mu_sector_raw"]),
+                    ("sigma_sector", sigma_sector))})[0, 0]
+            centered = {name: v for name, v in raw.items() if name != "mu_sector_raw"}
+            centered["mu_sector"] = mu_sector
+            correction = panel["n_sector"] * np.log(sigma_sector).sum()
+            assert abs(correction) > 1e-3, "補正が 0 の点では、補正の有無を見分けられない"
+            assert float(logp[True](centered)) == pytest.approx(
+                float(logp[False](raw)) - correction, rel=1e-10)
 
 
 class TestRunInferenceEndToEnd:
