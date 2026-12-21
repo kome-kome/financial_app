@@ -15,6 +15,8 @@ from sqlalchemy.exc import OperationalError
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from collector import _phase_process_docs
+from collector_financials import reporting_currency_mismatches
+from database import FinancialRecord
 
 
 def _doc(doc_id, edinet, sec="1001", period="2023-03-31", name="テスト"):
@@ -141,3 +143,29 @@ class TestAccountingStandardIsSaved:
 
         assert upsert.call_count == 1
         assert upsert.call_args.args[1]["accounting_standard"] is None
+
+
+class TestReportingCurrencyIsRecorded:
+    def test_foreign_document_is_recorded_with_its_row(self, db):
+        """外貨の書類は、財務の行と通貨の記録がその場で確定する（後の失敗で消えない・#1528）。"""
+        def fetch(_client, doc_id):
+            unit = "USD" if doc_id == "S1" else "JPY"
+            return pd.DataFrame([
+                ("jppfs_cor:NetSales", "CurrentYearDuration", unit, "100"),
+                ("jppfs_cor:Assets", "CurrentYearInstant", unit, "200"),
+            ], columns=["要素ID", "コンテキストID", "ユニットID", "値"])
+
+        with (
+            patch("collector_financials.RATE_SLEEP", 0), patch("collector_financials.BATCH_PAUSE", 0),
+            patch("collector_financials.fetch_xbrl_csv", new=AsyncMock(side_effect=fetch)),
+        ):
+            asyncio.run(_phase_process_docs(
+                db, client=MagicMock(), all_docs=[_doc("S1", "E00001"), _doc("S2", "E00002", sec="1002")],
+                company_info={}, known_edinet=set(), existing_doc_ids=set(), skip_existing=False,
+                on_progress=None, cancel_check=None))
+        db.rollback()       # 溜まったままの分（円の社）だけが消える
+
+        res = reporting_currency_mismatches(db)
+        assert [(h["edinet_code"], h["currency"], h["doc_id"]) for h in res["hits"]] == [("E00001", "USD", "S1")]
+        assert res["n_recorded"] == 1
+        assert [r.edinet_code for r in db.query(FinancialRecord)] == ["E00001"]

@@ -1787,6 +1787,7 @@ def pro_market_codes(db) -> set:
 # 書類の値はユニットID が USD のまま DB に入っている（読み取りは単位を見ない）。株価は円なので、1株あたりの値や
 # PER・PBR・理論株価が為替の分（約 150 倍）ずれる。換算はせず、分析の対象から外す（ユーザー判断・2026-12-22）。
 # 社を足すのは、書類のユニットID を確かめてから。円へ戻った社は、最新の通期が円になったら行を消す。
+# 表と食い違う社は、収集が残した通貨の記録との照合が毎晩知らせる（`collector_financials.reporting_currency_mismatches`・#1528）。
 #   - E01725 三井海洋開発: 2021 年の通期（S100NRKL）から米ドル。2020 年までは円。S100YUQZ は USD 472 行・JPY 33 行
 #   - E05951 ビート・ホールディングス: 収集した全期間が米ドル（通期の行は無い）。S100YW89 は USD 196 行・円換算 196 行
 FOREIGN_CURRENCY_REPORTERS = {"E01725": "USD", "E05951": "USD"}
@@ -2155,6 +2156,10 @@ KEY_YAHOO_SCALE_REJECTIONS = "yahoo_scale_rejections"
 # なので、12 週遅れの `AdjFactor` を待たずに分割の倍率が分かる。書き手は毎晩の catchup、読み手は台帳
 # （`corporate_actions.load_pending_adjustments`）だけ。
 KEY_JQUANTS_PENDING_ADJ = "jquants_pending_adj"
+
+# 財務を外貨で報告する社の、最新の決算の通貨（JSON・#1528）。登録表 `FOREIGN_CURRENCY_REPORTERS` と毎晩比べるための
+# 記録で、分析の対象から外す判断には使わない。書き手も読み手も `collector_financials`（通期と半期の収集・夜間の照合）。
+KEY_REPORTING_CURRENCIES = "reporting_currencies"
 
 
 # ── 5. マクロデータ（為替・金利・指数・コモディティ） ──────────────────────

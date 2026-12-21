@@ -14,6 +14,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import collector_interim  # noqa: E402
+from collector_financials import reporting_currency_mismatches  # noqa: E402
 from collector_utils import EDINET_MAX_CONSECUTIVE_FAILURES, EdinetAccessError  # noqa: E402
 from database import FinancialRecord  # noqa: E402
 from collector_interim import (  # noqa: E402
@@ -265,6 +266,14 @@ class TestHalfYearPeriodKind:
         df = _dei_df("HY", [["jppfs_cor:NetSales", "InterimDuration", "100"]])
         assert self._run(monkeypatch, db, df)["saved"] == 1
         assert db.query(FinancialRecord).one().accounting_standard is None
+
+    def test_foreign_currency_is_recorded(self, monkeypatch, db):
+        """半期は日中枠で集めるので夜間ログに出ない。記録を残し、夜間の照合に拾わせる（#1528）。"""
+        df = _dei_df("HY", [["jppfs_cor:NetSales", "InterimDuration", "100"]])
+        df.insert(2, "ユニットID", ["", "", "", "USD"])
+        assert self._run(monkeypatch, db, df)["saved"] == 1
+        [hit] = reporting_currency_mismatches(db)["hits"]
+        assert (hit["edinet_code"], hit["currency"], hit["period_end"]) == ("E00001", "USD", "2025-09-30")
 
     def test_q2_is_still_saved(self, monkeypatch, db):
         df = _dei_df("Q2", [["jppfs_cor:NetSales", "CurrentYTDDuration", "100"]])

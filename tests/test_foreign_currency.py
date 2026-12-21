@@ -6,20 +6,23 @@
 1. `tradable_filters` が切り替え無しで外し、除外理由の内訳の和が除外の集合と一致する
 2. 共通の関数を通らない2か所（スクリーニング・売り候補ランキング）でも外れる
 3. 企業詳細は開けたまま通貨コードを返し、画面が注記を出す
+4. 収集が残した通貨の記録と登録表が食い違う社を、表を直すまで毎晩数える（#1528）
 """
 import os
 import sys
 from datetime import date
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("APP_SECRET_KEY", "test-secret-key")
 
+import collector_financials as cf  # noqa: E402
 from database import (  # noqa: E402
-    FOREIGN_CURRENCY_REPORTERS, PRO_MARKET, FinancialMetric, foreign_currency_codes,
-    non_tradable_breakdown, non_tradable_codes, replace_macro_enet_scores,
-    replace_sell_quantile_scores, tradable_filters,
+    FOREIGN_CURRENCY_REPORTERS, KEY_REPORTING_CURRENCIES, PRO_MARKET, FinancialMetric, FinancialRecord,
+    foreign_currency_codes, get_setting, non_tradable_breakdown, non_tradable_codes,
+    replace_macro_enet_scores, replace_sell_quantile_scores, tradable_filters, upsert_setting,
 )
 from plugins import sell_ranking as sr  # noqa: E402
 from plugins.macro_snapshots import tradable_results  # noqa: E402
@@ -150,3 +153,60 @@ class TestCompanyPage:
             return open(os.path.join(ROOT, "static", "js", name), encoding="utf-8").read()
         assert "foreignCurrencyNote(d.reporting_currency)" in js("company.js")
         assert "ex.foreign_currency" in js("analysis.js")
+
+
+class TestCurrencyRecord:
+    """収集が残す通貨の記録と、登録表との照合（#1528）。"""
+
+    @staticmethod
+    def note(db, ec="E92001", currency="USD", period_end="2026-03-31", doc_id="S100AAAA"):
+        cf.note_reporting_currency(db, {
+            "edinet_code": ec, "sec_code": "2001", "period_end": period_end, "doc_id": doc_id,
+            "meta": {"currency": currency} if currency else {}})
+
+    @staticmethod
+    def hits(db):
+        return [(h["edinet_code"], h["currency"], h["registered"]) for h in cf.reporting_currency_mismatches(db)["hits"]]
+
+    def test_unregistered_company_is_reported_until_it_is_registered(self, db, monkeypatch):
+        self.note(db)
+        assert self.hits(db) == self.hits(db) == [("E92001", "USD", None)]      # 翌晩に集める書類が無くても出る
+        monkeypatch.setitem(FOREIGN_CURRENCY_REPORTERS, "E92001", "USD")
+        assert self.hits(db) == []
+
+    def test_yen_and_unknown_documents_leave_no_record(self, db):
+        self.note(db, currency="JPY")
+        self.note(db, currency=None)
+        assert get_setting(db, KEY_REPORTING_CURRENCIES) is None
+        assert cf.reporting_currency_mismatches(db) == {"hits": [], "n_recorded": 0}
+
+    def test_registered_company_is_quiet_until_it_returns_to_yen(self, db):
+        self.note(db, ec=FOREIGN)
+        assert self.hits(db) == []
+        self.note(db, ec=FOREIGN, currency="JPY", period_end="2027-03-31")
+        assert self.hits(db) == [(FOREIGN, "JPY", "USD")]
+
+    def test_only_a_newer_period_replaces_the_record(self, db):
+        self.note(db, period_end="2026-09-30")
+        self.note(db, currency="JPY", period_end="2026-03-31")
+        assert self.hits(db) == [("E92001", "USD", None)]
+        self.note(db, currency="JPY", period_end="2027-03-31")
+        assert self.hits(db) == []
+
+    def test_a_broken_record_fails_the_check_but_keeps_the_financials(self, db, make_fin):
+        """壊れた記録を空と読むと「0 社」になり、起票が誤って閉じる。"""
+        upsert_setting(db, KEY_REPORTING_CURRENCIES, "{broken")
+        db.add(make_fin(edinet_code="E92001", year=2026))
+        self.note(db)
+        db.commit()
+        assert db.query(FinancialRecord).count() == 1
+        with pytest.raises(ValueError):
+            cf.reporting_currency_mismatches(db)
+
+    def test_a_failed_write_keeps_the_financials(self, db, make_fin, monkeypatch):
+        def fail(*_a):
+            raise OperationalError("stmt", {}, Exception("db down"))
+        monkeypatch.setattr(cf, "upsert_setting", fail)
+        db.add(make_fin(edinet_code="E92001", year=2026))
+        self.note(db)
+        assert db.query(FinancialRecord).count() == 1

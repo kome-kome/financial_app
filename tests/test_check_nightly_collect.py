@@ -6,6 +6,7 @@
 """
 import pytest
 
+from collector_financials import reporting_currency_log_line
 from collector_prices import (
     format_yahoo_http_stats, local_exchange_step_log_line, scale_rejection_log_line,
     scale_step_log_line, unadjusted_split_log_line,
@@ -360,6 +361,38 @@ class TestLocalExchangeStepRules:
         assert not WARNING_KINDS["local_exchange_steps"].known(parse_nightly_log(LOG_AFTER))
 
 
+class TestReportingCurrencyRules:
+    """財務の通貨と登録表の食い違いの行（#1528）を読む。検体は書式関数の実出力。"""
+
+    @staticmethod
+    def night(n=0, failed=False):
+        hits = [{"edinet_code": f"E{i:05d}", "sec_code": f"{1000 + i}", "currency": "USD", "registered": None,
+                 "period_end": "2026-12-31", "doc_id": f"S100AAA{i}"} for i in range(n)]
+        line = ("[17:49:32]   財務の通貨の照合に失敗（継続します）: ValueError: x" if failed else
+                "[17:49:32]   " + reporting_currency_log_line({"hits": hits, "n_recorded": n + 2}))
+        return LOG_AFTER + line + "\n"
+
+    def test_companies_are_flagged_with_the_registry(self):
+        assert "E00000（1000） 書類 USD・登録 なし 2026-12-31 S100AAA0" in self.night(1)
+        r = parse_nightly_log(self.night(2))
+        assert (r["currency_mismatch"], r["currency_mismatch_failed"]) == (2, False)
+        [msg] = [m for k, m in warning_items(r) if k == "reporting_currency"]
+        assert "2社" in msg and "FOREIGN_CURRENCY_REPORTERS" in msg
+
+    def test_zero_night_is_quiet_and_known(self):
+        r = parse_nightly_log(self.night(0))
+        assert not [k for k, _ in warning_items(r) if k == "reporting_currency"]
+        assert WARNING_KINDS["reporting_currency"].known(r)      # 登録した次の晩に起票を閉じる根拠
+
+    def test_failure_is_flagged(self):
+        r = parse_nightly_log(self.night(failed=True))
+        assert r["currency_mismatch_failed"] is True and r["currency_mismatch"] is None
+        assert any("照合が例外で落ちた" in m for k, m in warning_items(r) if k == "reporting_currency")
+
+    def test_old_format_is_unknown_not_zero(self):
+        assert not WARNING_KINDS["reporting_currency"].known(parse_nightly_log(LOG_AFTER))
+
+
 # 2026-09-29 の実ログ（`.logs/nightly_20260929.log`）から写した。往復段差 4社・解決済みなのに空
 # 1社が出ていたが `END pipeline: exit=0` で何も起票されなかった晩（#767 の発端）。往復段差の検知は
 # #775 で退役したので、今この晩を読むと警告は「解決済みなのに空」だけになる。
@@ -389,12 +422,13 @@ class TestWarningKinds:
             _night_with(TestRidgeHighEdge.line(high=1)),
             TestUnadjustedSplitRules.night(2),
             TestLocalExchangeStepRules.night(2),
+            TestReportingCurrencyRules.night(2),
         )
         kinds = {k for t in logs for k, _ in warning_items(parse_nightly_log(t))}
         assert kinds <= set(WARNING_KINDS)
         assert {"collect_incomplete", "yahoo_http", "exchange_rejected",
                 "price_freshness", "scale_rejected", "scale_steps", "ridge_high_edge",
-                "unadjusted_splits", "local_exchange_steps"} == kinds
+                "unadjusted_splits", "local_exchange_steps", "reporting_currency"} == kinds
 
     def test_warnings_for_is_the_text_of_warning_items(self):
         r = parse_nightly_log(LOG_0929)

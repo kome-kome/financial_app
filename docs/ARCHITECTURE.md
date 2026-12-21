@@ -603,6 +603,13 @@ Phase 4 の末尾では、書き手によらず株価表そのもの（日次＝
 除いて数だけ出す。登録済みの分割（`REGISTERED_SPLITS`）は**株価が直るまで出し続ける**。対象が 0 社なら「疑いなし」で
 なく失敗にする。これも直さない（直し方は GOTCHAS「札証・福証だけに上場する社の分割は、公式を待っても来ない」）。
 
+最後に、財務を外貨で報告する社が登録表 `database.FOREIGN_CURRENCY_REPORTERS` から漏れていないかを見る（#1528・通信なし）。
+`parse_xbrl_csv` が採った値に最も多い通貨を `meta.currency` で返し、通期（夜間）と半期（日中枠）の収集が
+`note_reporting_currency` で `app_settings.reporting_currencies`（`database.KEY_REPORTING_CURRENCIES`）へ残す。書類を集めるのは
+1 回きりなので、収集した晩だけ知らせると翌晩に起票が閉じる。そこで**記録と登録表の照合を毎晩回す**
+（`reporting_currency_mismatches`）。書式は `reporting_currency_log_line`、警告の種類は `reporting_currency`。
+記録は知らせるためだけに使い、分析から外すのは登録表だけが決める（直し方は GOTCHAS「外貨で報告する社が新しく出たら」）。
+
 ---
 
 ## 4-3. 認証フロー

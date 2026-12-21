@@ -89,6 +89,9 @@ RE_UNADJ_SPLITS_FAIL = re.compile(r"未調整の分割・併合の検知に失�
 # 札証・福証だけに上場する社の、戻らない段差（#1441・源は `collector_prices.local_exchange_step_log_line`）
 RE_LOCAL_STEPS = re.compile(r"札証・福証の分割・併合の疑い: (\d+)社")
 RE_LOCAL_STEPS_FAIL = re.compile(r"札証・福証の分割・併合の検知に失敗")
+# 書類の通貨が登録表と違う社（#1528・源は `collector_financials.reporting_currency_log_line`）
+RE_CURRENCY = re.compile(r"財務の通貨が登録表と食い違う: (\d+)社")
+RE_CURRENCY_FAIL = re.compile(r"財務の通貨の照合に失敗")
 # 夜間バッチの開始・終了行（源は `batch_common.run_batch` の `{spec.name}開始` / `{spec.name}終了`）。
 # 同じ日のログに2回ぶん追記されることがある（手動の追いつき実行）ので、**最後の開始の後に
 # 終了がある**ときだけ完了とみなす。
@@ -125,6 +128,7 @@ WARNING_KINDS: dict[str, WarningKind] = {
     "scale_steps":        WarningKind("株価表のスケール段差", ("scale_steps_failed",)),
     "unadjusted_splits":  WarningKind("株価の履歴で未調整の分割・併合", ("unadjusted_splits_failed",)),
     "local_exchange_steps": WarningKind("札証・福証だけに上場する社の分割・併合の疑い", ("local_steps_failed",)),
+    "reporting_currency": WarningKind("財務の通貨が登録表と食い違う", ("currency_mismatch_failed",)),
     "ridge_high_edge":    WarningKind("業種別回帰の ridge α が上端", ("ridge_high_edge",)),
 }
 
@@ -153,6 +157,7 @@ def parse_nightly_log(text: str) -> dict:
         "scale_steps_failed": None, "ridge_high_edge": None,
         "unadjusted_splits": None, "unadjusted_splits_failed": None,
         "local_steps": None, "local_steps_failed": None,
+        "currency_mismatch": None, "currency_mismatch_failed": None,
         "completed": False,
     }
     t_start = t_end = None
@@ -210,6 +215,11 @@ def parse_nightly_log(text: str) -> dict:
             r["local_steps_failed"] = False
         elif RE_LOCAL_STEPS_FAIL.search(line):
             r["local_steps_failed"] = True
+        if (m := RE_CURRENCY.search(line)):
+            r["currency_mismatch"] = int(m.group(1))
+            r["currency_mismatch_failed"] = False
+        elif RE_CURRENCY_FAIL.search(line):
+            r["currency_mismatch_failed"] = True
         if (m := RE_RIDGE_HIGH_HIT.search(line)):
             r["ridge_high_edge"] = int(m.group(1))
         elif RE_RIDGE_HIGH_NONE.search(line):
@@ -288,6 +298,14 @@ def warning_items(row: dict) -> list:
     if row.get("local_steps_failed"):
         w.append(("local_exchange_steps",
                   "札証・福証の分割・併合の検知が例外で落ちた（収集自体は継続している）"))
+    if row.get("currency_mismatch"):
+        w.append(("reporting_currency",
+                  f"決算書類の通貨が登録表と違う社 {row['currency_mismatch']}社（社コードと書類番号は夜間ログの行）"
+                  "＝外貨の数字を円として読んでいる疑い。書類のユニットID を確かめ、外貨なら"
+                  " `database.FOREIGN_CURRENCY_REPORTERS` へ足し、円に戻った社なら行を消す（docs/GOTCHAS.md・#1528）"))
+    if row.get("currency_mismatch_failed"):
+        w.append(("reporting_currency",
+                  "財務の通貨の照合が例外で落ちた（収集自体は継続している）"))
     if row.get("ridge_high_edge"):
         w.append(("ridge_high_edge",
                   f"業種別回帰の ridge α が上端（1000）{row['ridge_high_edge']}業種"
@@ -357,6 +375,8 @@ ROWS = [
                                        else _fmt(r["unadjusted_splits"])),
     ("札証・福証の段差 社",  lambda r: "失敗" if r.get("local_steps_failed")
                                        else _fmt(r["local_steps"])),
+    ("財務の通貨の食い違い 社", lambda r: "失敗" if r.get("currency_mismatch_failed")
+                                         else _fmt(r["currency_mismatch"])),
     ("鮮度 p50",             lambda r: _fmt(r["fresh_p50"])),
     ("鮮度 p05",             lambda r: _fmt(r["fresh_p05"])),
     ("鮮度 level",           lambda r: _fmt(r["fresh_level"])),

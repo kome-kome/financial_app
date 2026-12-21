@@ -1,8 +1,11 @@
 """XBRL 財務データの収集・パース・正規化、および CF / PL-BS 補完・再解析。"""
 import io
+import json
+import re
 import traceback
 import zipfile
 import asyncio
+from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from typing import Optional, Callable
@@ -16,6 +19,7 @@ from database import (
     SessionLocal, Company, FinancialRecord, XbrlRawDocument, upsert_company, upsert_financial,
     upsert_xbrl_raw, unpack_elements,
     build_xbrl_map, db_timeouts, DE_RATIO_EXCLUDED_INDUSTRIES, INTEREST_BEARING_DEBT_COLUMNS,
+    FOREIGN_CURRENCY_REPORTERS, KEY_REPORTING_CURRENCIES, get_setting, upsert_setting,
 )
 
 # 設定定数・log。スター import だと ruff が未定義名（F821）を検出できないので名前を明示する（#824）。
@@ -466,6 +470,90 @@ def _drop_segment_only_revenue(result: dict, _priority: dict) -> None:
         _priority.pop("pl_revenue")
 
 
+# ── 財務の通貨（#1528）─────────────────────────────────────────────────────
+# 通貨のユニットID は 3 文字のコード。1 株あたり（JPYPerShares）・株数（shares）・比率（pure）は通貨として数えない。
+_CURRENCY_UNIT = re.compile(r"[A-Z]{3}")
+
+
+def _statement_currency(result: dict, _priority: dict) -> Optional[str]:
+    """採った財務諸表の値（bs / pl / cf）に最も多い通貨。単位の無い書類は None（分からない）。
+
+    書類の全行ではなく**採った値だけ**を数える。外貨の書類は同じ値の円換算を並べるので（ビート HD S100YW89 は
+    USD 196 行・円換算 196 行）、全行で数えると決まらない。同数なら円でない方＝見落とすより知らせる側へ倒す。
+    """
+    units = Counter(
+        unit for cat in _STATEMENT_SECTIONS for field in result[cat]
+        if _CURRENCY_UNIT.fullmatch(unit := _priority.get(f"{cat}_{field}@unit", "")))
+    if not units:
+        return None
+    return max(units, key=lambda u: (units[u], u != "JPY", u))
+
+
+def _load_reporting_currencies(db) -> dict:
+    """通貨の記録 `{社: {currency, period_end, doc_id, sec_code}}`。まだ無ければ空、壊れていれば例外（0 社と読ませない）。"""
+    raw = get_setting(db, KEY_REPORTING_CURRENCIES)
+    known = json.loads(raw)["companies"] if raw else {}
+    if not isinstance(known, dict):
+        raise ValueError("companies が辞書でない")
+    return known
+
+
+def note_reporting_currency(db, rec: dict) -> None:
+    """書類の通貨を記録する（通期と半期の収集が `upsert_financial` の直後に呼ぶ・#1528）。
+
+    残すのは、外貨の社・登録済みの社・既に記録のある社だけ（円の社は書かない）。古い期の書類で新しい記録を
+    上書きしない。**見つけたその場でコミットする**——収集済みの書類は読み直さないので、途中で落ちると二度と
+    気づけない。記録の失敗で財務の保存を巻き戻さないよう、溜まっている財務を先に確定する。
+    """
+    currency = rec.get("meta", {}).get("currency")
+    if not currency:
+        return
+    ec, doc_id = rec["edinet_code"], rec.get("doc_id")
+    try:
+        known = _load_reporting_currencies(db)
+    except (ValueError, KeyError, TypeError) as e:      # 記録の中身が壊れている。DB は正常なので rollback しない
+        log.error(f"通貨の記録を読めない（財務の保存は続ける）: {ec}/{doc_id} {currency}: {type(e).__name__}: {e}")
+        return
+    if currency == "JPY" and ec not in known and ec not in FOREIGN_CURRENCY_REPORTERS:
+        return
+    period_end = str(rec.get("period_end") or "")
+    if period_end < known.get(ec, {}).get("period_end", ""):
+        return
+    known[ec] = {"currency": currency, "period_end": period_end, "doc_id": doc_id,
+                 "sec_code": rec.get("sec_code") or ""}
+    db.commit()
+    try:
+        upsert_setting(db, KEY_REPORTING_CURRENCIES, json.dumps({"companies": known}, sort_keys=True))
+    except SQLAlchemyError as e:
+        _safe_rollback(db)
+        log.error(f"通貨を記録できない（財務は保存済み）: {ec}/{doc_id} {currency}: {type(e).__name__}: {e}")
+
+
+def reporting_currency_mismatches(db) -> dict:
+    """通貨の記録と登録表 `FOREIGN_CURRENCY_REPORTERS` を比べる（登録の無い社は円とみなす・夜間に毎晩）。
+
+    登録表を直せば次の晩に消える。**自動では登録しない**——誤って外すと、正しい社が順位から消える。
+    """
+    known = _load_reporting_currencies(db)
+    hits = [{**r, "edinet_code": ec, "registered": FOREIGN_CURRENCY_REPORTERS.get(ec)}
+            for ec, r in sorted(known.items())
+            if r["currency"] != FOREIGN_CURRENCY_REPORTERS.get(ec, "JPY")]
+    return {"hits": hits, "n_recorded": len(known)}
+
+
+def reporting_currency_log_line(res: dict) -> str:
+    """夜間ログの1行（`scripts/check_nightly_collect.py::RE_CURRENCY` が読む・#1528）。"""
+    hits = res["hits"]
+    line = f"財務の通貨が登録表と食い違う: {len(hits)}社（記録のある {res['n_recorded']}社と照合）"
+    if not hits:
+        return line
+    examples = " / ".join(
+        f"{h['edinet_code']}（{h['sec_code']}） 書類 {h['currency']}・登録 {h['registered'] or 'なし'} "
+        f"{h['period_end']} {h['doc_id']}" for h in hits[:3])
+    return (line + f"（例: {examples}）＝書類のユニットID を確かめ、外貨なら database.FOREIGN_CURRENCY_REPORTERS へ足し、"
+            "円に戻った社なら行を消す（docs/GOTCHAS.md・#1528）")
+
+
 def _outside_current_period(ctx: str) -> bool:
     """当期の値として採らないコンテキストか。_apply_row / _collect_inventory_row 共通（式を書き写さない）。
 
@@ -753,6 +841,8 @@ def parse_xbrl_csv(df, edinet_code: str, period_end: str, *,
     if not nonconsolidated_fallback:
         # 旧来の読み方には効かせない: `--clear-nonconsolidated` がこの規則で空欄になる売上を数えて戻せるように
         _drop_segment_only_revenue(result, _priority)
+    if currency := _statement_currency(result, _priority):
+        result["meta"]["currency"] = currency
     return result
 
 
@@ -1413,6 +1503,7 @@ async def _phase_process_docs(db, client, all_docs: list,
             })
             phase = "db"
             upsert_financial(db, rec)
+            note_reporting_currency(db, rec)
 
             if (i + 1) % COLLECT_COMMIT_BATCH == 0:
                 db.commit()
