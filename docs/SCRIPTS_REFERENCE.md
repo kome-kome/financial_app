@@ -636,6 +636,7 @@ watchdog をタスクスケジューラへ登録する（毎日 JST 20:00・上�
 - **待っている間は待ち印 `.logs/<prefix>.waiting.json`** を書く（`batch_activity.WaitingMarker`・heartbeat 付き）。実行中マーカーとは別ファイルで、**`read_activity()["running"]` に数えない**（数えると `render_sync` の中止判定と譲り合って止まる）
 - **順番は `PRIORITY`**（夜間 1 → 同期 2 → バックアップ 3 → 日中 4 → 月次 5・β 6・M-1 7）。自分より優先の高い待ち手がいる間はロックを取りに行かない。同時に起きたバッチが互いの待ち印を見られるよう、最初の試行の前に `SETTLE_SEC`（15秒）置く
 - **夜間を守る規則**: 夜間（`PROTECTED`）以外は「今＋自分の窓 ≦ 次の `run_nightly.TRIGGER_TIME`」のときだけ始める（`eligible()`）。判定は実測ではなく窓（約束）。17:20 から `PROTECT_GRACE_MIN`（10分）は夜間以外を始めない——17:20 ちょうどに「次の夜間」が翌日へ替わり、起動して import 中の夜間（まだ待ち印が無い）を月次が追い越しうるため
+- **遅れて来る夜間を待つ**（#1516）: 直近の 17:20 より後に夜間が動き出した跡（`nightly_YYYYMMDD.log` の更新時刻・`protected_seen()`）が無ければ、夜間以外は自分が門に着いてから `PROTECT_ARRIVAL_MIN`（15分）まで始めない（`arrival_hold_until()`）。17:20 に電源が落ちていて、追いつき起動がばらばらに始まる日のため。来なければそのまま始め、フォルダを読めないときは「来た」とみなす。**`run_batch` が門より先にログを開くことが前提**（`tests/test_batch_gate.py::TestLateNightly` が確かめる）
 - **待ち上限は各 `run_*.py` の `WAIT_MAX_MIN`**（`BatchSpec.wait_max_min`）。超えたら見送り（`Gate.gave_up`）。`run_batch` は擬似ステップ `gate_wait`（exit 75）の失敗として足跡と起票の経路に乗せる。日中は見送りが正常な日があるので `record_footprint({})` だけで終わり、キューに触れない
 - **タスクスケジューラの上限は窓＋待ち上限**。`install_*_task.ps1` の既定 `-Hours` がそれで、`tests/test_run_*.py` が照合する。watchdog の閾値も `cadence + 窓 + 待ち`（`batch_freshness.Watched.wait_min`）
 - **ロックを開けないときは開けて通す（fail-open）**: 警告1行を出して待ち合わせずに走る。止めて足跡も残らないより、門の無かった頃と同じ動きの方がましだから
