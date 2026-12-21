@@ -27,6 +27,7 @@ import batch_activity  # noqa: E402
 import batch_status  # noqa: E402
 from batch_freshness import WATCHED  # noqa: E402
 from scripts import batch_common as bc  # noqa: E402
+from scripts import batch_gate  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 # conftest は各テストの前に `write_status_md` を止める。収集時（fixture より前）に本物を掴んでおく
@@ -70,6 +71,24 @@ def _marker(directory, prefix, beat, step="pipeline"):
         "heartbeat_sec": 60, "step": step}), encoding="utf-8")
 
 
+def _gave_up_lines(name, start, minutes):
+    """門の前で `minutes` 分待って見送った回の行を、本物の門に書かせる。"""
+    t, lines = [start], []
+
+    def sleep(sec):
+        t[0] += timedelta(seconds=sec)
+
+    holder = batch_gate._Lock(batch_gate.lock_path())
+    assert holder.try_acquire()
+    try:
+        gate = batch_gate.acquire("nightly", name, window_min=None, wait_max_min=minutes,
+                                  log=lines.append, now=lambda: t[0], sleep=sleep)
+        assert gate.gave_up
+    finally:
+        holder.close()
+    return lines
+
+
 def _overview(directory, **kw):
     return batch_status.build_overview(now=NOW, directory=directory, get=_get({}),
                                        queue_reader=lambda: QUEUE, **kw)
@@ -89,6 +108,36 @@ class TestOverview:
         assert night["state"] == "running" and night["step"] == "pipeline"
         assert [r["outcome"] for r in night["runs"]] == ["failed", "running"]
         assert night["last"]["outcome"] == "running"
+
+    # 同じバッチの 2 本目が、1 本目の実行中に門で見送った晩（#1517）。1 本目は 17:20、2 本目は 17:30 から
+    FIRST = ["[2026-12-20T08:20:04+00:00] 夜間バッチ開始（正本=ローカル・#503）",
+             "[2026-12-20T08:20:06+00:00] START pipeline: 差分収集"]
+    FIRST_END = ["[2026-12-20T09:50:00+00:00] END   pipeline: exit=0 (89.9分) | ok",
+                 "[2026-12-20T09:50:01+00:00] 夜間バッチ終了"]
+
+    def _second(self):
+        return _gave_up_lines("夜間バッチ", datetime(2026, 12, 20, 8, 30, tzinfo=timezone.utc), 60)
+
+    def test_a_gave_up_second_attempt_does_not_hide_the_running_one(self, tmp_path):
+        _write_log(tmp_path, "nightly", "20261220", self.FIRST + self._second())
+        _marker(tmp_path, "nightly", NOW - timedelta(seconds=30))
+        night = _overview(tmp_path)["batches"][0]
+        assert [r["outcome"] for r in night["runs"]] == ["running", "gave_up"]
+        assert night["last"]["outcome"] == "running"
+
+    def test_the_first_attempt_is_the_last_result_once_it_ends(self, tmp_path):
+        """「前回」は最後に**終わった**実行。見送りの方が後に始まっていても、正常に終わった夜を警告にしない。"""
+        _write_log(tmp_path, "nightly", "20261220", self.FIRST + self._second() + self.FIRST_END)
+        night = _overview(tmp_path)["batches"][0]
+        assert [r["outcome"] for r in night["runs"]] == ["ok", "gave_up"]
+        assert night["last"]["outcome"] == "ok"
+        assert [s["exit"] for s in night["last"]["steps"]] == [0]
+
+    def test_a_gave_up_alone_is_the_last_result(self, tmp_path):
+        """ほかのバッチに塞がれて見送っただけの回は、今までどおり「前回」に出す。"""
+        _nightly_log(tmp_path)
+        _write_log(tmp_path, "nightly", "20261220", self._second())
+        assert _overview(tmp_path)["batches"][0]["last"]["outcome"] == "gave_up"
 
     def test_unfinished_run_without_a_marker_is_interrupted(self, tmp_path):
         _nightly_log(tmp_path)

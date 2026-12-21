@@ -186,11 +186,16 @@ def build_overview(db=None, now: Optional[datetime] = None, past_days: int = VIE
                 all_runs = []
                 errors.append(f"{w.label} のログを読めない: {e}")
             is_running = w.log_prefix in running
-            # 終わっていない実行のうち、いま走っているのは最後の1本だけ（それより前は途中で消えた）
-            dicts = [r.to_dict(running=is_running and i == len(all_runs) - 1)
-                     for i, r in enumerate(all_runs)]
+            # いま走っているのは、見送りを除いた最後の1本だけ（それより前で終わりの無いものは途中で
+            # 消えた）。同じバッチの 2 本目が門で見送ると、走っている実行は並びの最後ではない（#1517）
+            live = max((i for i, r in enumerate(all_runs) if not r.gave_up), default=None) \
+                if is_running else None
+            dicts = [r.to_dict(running=i == live) for i, r in enumerate(all_runs)]
             runs = [d for d, r in zip(dicts, all_runs) if (r.end or now) >= since]
-            last = dicts[-1] if dicts else None
+            # 「前回」は最後に**終わった**実行（走っていればそれ）。始まった順だと、正常に終わった夜でも
+            # 途中で見送った 2 本目が「前回」になる。途中で消えた実行は終わりが無いので始まりで比べる
+            ended = [(r.end or (now if i == live else r.start), i) for i, r in enumerate(all_runs)]
+            last = dicts[max(ended)[1]] if ended else None
         if w.log_prefix in running:
             state, mark = "running", running[w.log_prefix]
         elif w.log_prefix in waiting:

@@ -121,7 +121,8 @@ def parse_lines(lines: Iterable[str], log_prefix: str, file: str = "") -> list[R
     開始の行より前の行（日中枠の `[calendar]` 注記など）は捨てる。開始の行が来るたびに新しい実行を始め、
     前の実行に終了の行が無ければ終わりは不明のまま残す（＝途中で消えた、または走っている）。
     門の「待機開始」の行は次の開始の行へ待った区間として付け、「見送り」の行はそれだけで 1 回の
-    実行（`gave_up`）にする。
+    実行（`gave_up`）にする。**見送りは走っている実行を終わらせない**——同じバッチの 2 本目は 1 本目と
+    同じファイルへ書くので、見送りの後に来るステップと終了の行は 1 本目のもの（#1517）。
     """
     runs: list[Run] = []
     cur: Optional[Run] = None
@@ -140,7 +141,7 @@ def parse_lines(lines: Iterable[str], log_prefix: str, file: str = "") -> list[R
             at = _ts(m.group(1))
             runs.append(Run(log_prefix=log_prefix, name=m.group(2), start=waited_from or at,
                             end=at, file=file, waited_from=waited_from or at, gave_up=True))
-            cur, open_steps, waited_from = None, {}, None
+            waited_from = None
             continue
         m = _RUN_START.match(line)
         if m:
