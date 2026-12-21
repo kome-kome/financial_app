@@ -442,8 +442,6 @@ JOBS: dict[str, Job] = {
         measured_min=52.3,
         parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
     ),
-    # 銀行・保険・売上の無い医薬品の構造的な空欄を、遡る 12 か月のほかの社の中央値で埋めるか（#1466）。本番は埋めない（blank）。
-    # `gate:fin-succession` と同じ形。
     # 12 か月でない決算の扱い（#1478）。採用なら VIEW の SQL を直す PR へ進む。
     "gate:fin-period": Job(
         name="gate_fin_period",
@@ -452,11 +450,13 @@ JOBS: dict[str, Job] = {
         why="M-2 / M-6 の入力で、12 か月でない決算の成長率を年換算し ROE 系の Zスコアを空欄にする（adjusted）と、"
             "今の VIEW のまま（as_is）を共通域で比べる（#1478）。12 か月でない決算を持つ社は raw と群ごとの内訳で読む。"
             "1行も直せないときは非0で止まる。4検定・alpha 0.0125。",
-        # 見積り。2 条件で今の本番のパネルを組む形が同じ `gate:fin-succession` の実測（2026-12-18・78.9 分）を借りた。
-        measured_min=78.9,
+        # 2026-12-21 の実測（exit=0・PC の重なりなし・#1478）。見積りの 78.9 は `gate:fin-succession` の
+        # PC と重なった回（2026-12-18・WARN 付き）から借りていて、重なりの無い実走は約 2/3 だった。
+        measured_min=51.2,
         parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
     ),
-    # 財務特徴量の列を外すか（#1145）。#950（per → E/P）のマージ後に積む＝本番の財務特徴量が決まってから測る。
+    # 銀行・保険・売上の無い医薬品の構造的な空欄を、遡る 12 か月のほかの社の中央値で埋めるか（#1466）。本番は埋めない（blank）。
+    # `gate:fin-succession` と同じ形。
     "gate:fin-structural": Job(
         name="gate_fin_structural",
         argv=("{python}", "-m", "scripts.momentum_gate", "--fin-structural",
@@ -464,8 +464,8 @@ JOBS: dict[str, Job] = {
         why="M-2 / M-6 の入力で、銀行・保険・売上の無い医薬品の構造的な空欄を遡る 12 か月のほかの社の中央値で埋める（median）と、"
             "今の本番（blank）を共通域で比べる（#1466）。広がった社は raw と群ごとの内訳で読む。"
             "1つも埋められないときは非0で止まる。4検定・alpha 0.0125。",
-        # 見積り。2 条件で今の本番のパネルを組む形が同じ `gate:fin-succession` の実測（2026-12-18・78.9 分）を借りた。
-        measured_min=78.9,
+        # 2026-12-21 の実測（exit=0・PC の重なりなし・#1466）。見積りの 78.9 の出どころは `gate:fin-period` と同じ。
+        measured_min=52.6,
         parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
     ),
     # 財務特徴量の列を外すか（#1145）。#950（per → E/P）のマージ後に積む＝本番の財務特徴量が決まってから測る。
