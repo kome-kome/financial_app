@@ -639,7 +639,7 @@ watchdog をタスクスケジューラへ登録する（毎日 JST 20:00・上�
 - **遅れて来る夜間を待つ**（#1516）: 直近の 17:20 より後に夜間が動き出した跡（`nightly_YYYYMMDD.log` の更新時刻・`protected_seen()`）が無ければ、夜間以外は自分が門に着いてから `PROTECT_ARRIVAL_MIN`（15分）まで始めない（`arrival_hold_until()`）。17:20 に電源が落ちていて、追いつき起動がばらばらに始まる日のため。来なければそのまま始め、フォルダを読めないときは「来た」とみなす。**`run_batch` が門より先にログを開くことが前提**（`tests/test_batch_gate.py::TestLateNightly` が確かめる）
 - **待ち上限は各 `run_*.py` の `WAIT_MAX_MIN`**（`BatchSpec.wait_max_min`）。超えたら見送り（`Gate.gave_up`）。`run_batch` は擬似ステップ `gate_wait`（exit 75）の失敗として足跡と起票の経路に乗せる。日中は見送りが正常な日があるので `record_footprint({})` だけで終わり、キューに触れない
 - **タスクスケジューラの上限は窓＋待ち上限**。`install_*_task.ps1` の既定 `-Hours` がそれで、`tests/test_run_*.py` が照合する。watchdog の閾値も `cadence + 窓 + 待ち`（`batch_freshness.Watched.wait_min`）
-- **ロックを開けないときは開けて通す（fail-open）**: 警告1行を出して待ち合わせずに走る。止めて足跡も残らないより、門の無かった頃と同じ動きの方がましだから
+- **ロックを開けないときは開けて通す（fail-open）**: 警告1行を出して待ち合わせずに走る。止めて足跡も残らないより、門の無かった頃と同じ動きの方がましだから。この回も `_HELD` に残し、離すまで取り直さない（取り直して見送ると、日中バッチが取り出した仕事を落とす・#1518）
 - ログには `待機開始（<名前>）: <理由>`・`待機終了（<名前>）: N分待った`・`見送り（<名前>）: …` を書き、`batch_history` がそれを読んで画面 `/batches` に待った区間を描く。書式を変えるときは `tests/test_batch_gate.py::TestLogLinesRoundTrip` を通す
 - `--dry-run` は待たずに `describe()` の判定（空き／〇〇の終了待ち／夜間に間に合わないので後で）だけを出す
 - **バッチを足したら `PRIORITY` へ1行**（`tests/test_batch_gate.py::TestPriorityRegistry` が `BatchSpec` と照合する）

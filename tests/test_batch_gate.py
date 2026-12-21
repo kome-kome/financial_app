@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import subprocess
@@ -378,6 +379,39 @@ class TestGiveUpAndFailOpen:
                                   log=lines.append)
         assert gate.outcome == "failopen" and not gate.gave_up
         assert any("門のロックを開けない" in x for x in lines)
+
+    @pytest.mark.parametrize("where", ["open", "lock"])
+    def test_fail_open_is_not_taken_again_until_released(self, monkeypatch, where):
+        """開けて通した後は、同じプロセスで門を取り直さない。離せば次は普通に取り合う（#1518）。"""
+        class Broken(batch_gate._Lock):
+            def __init__(self, path):
+                if where == "open":
+                    raise PermissionError("denied")
+                super().__init__(path)
+
+            def try_acquire(self):
+                raise OSError(errno.EIO, "I/O error")
+
+        def acquire():
+            return batch_gate.acquire("daytime", "日中バッチ", window_min=None, wait_max_min=0,
+                                      log=lambda s: None)
+
+        with monkeypatch.context() as m:
+            m.setattr(batch_gate, "_Lock", Broken)
+            gate = acquire()
+        assert gate.outcome == "failopen"
+        holder = batch_gate._Lock(batch_gate.lock_path())     # この間に別のバッチが門を取った
+        assert holder.try_acquire()
+        try:
+            again = acquire()
+            assert again.outcome == "reentrant", "開けて通した後に門を取り直した"
+            again.release()
+            assert batch_gate.held() is gate, "再入の側が記録を消した"
+            gate.release()
+            assert batch_gate.held() is None, "離したのに記録が残っている"
+            assert acquire().gave_up, "離した後は普通に取り合う"
+        finally:
+            holder.close()
 
     def test_reentrant_in_the_same_process(self):
         gate = batch_gate.acquire("daytime", "日中バッチ", window_min=None, wait_max_min=0,
