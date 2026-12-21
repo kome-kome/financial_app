@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import batch_history as bh  # noqa: E402
 from scripts import batch_common as bc  # noqa: E402
+from scripts import batch_gate  # noqa: E402
 
 SPEC = bc.BatchSpec(name="テストバッチ", log_prefix="nightly", key_run="k_run",
                     key_success="k_ok", job_label="test", issue_title="t {failed}",
@@ -73,6 +74,55 @@ class TestRoundTripWithTheRealWriter:
         _run(tmp_path, monkeypatch, [0], name=f"nightly_{today}.log")
         runs = bh.runs_since("nightly", datetime.now(timezone.utc) - timedelta(hours=1), tmp_path)
         assert len(runs) == 1 and runs[0].outcome() == "ok"
+
+
+class TestSecondAttemptGaveUp:
+    """走っている間に、手で叩いた同じバッチの 2 本目が門で見送る（#1517）。2 本は同じログへ書く。"""
+
+    @staticmethod
+    def _second_attempt(log):
+        """2 本目を本物の門で待たせて見送らせる。別プロセスの代わりに、再入の印だけを外して叩く。"""
+        t = [datetime.now(timezone.utc)]
+
+        def sleep(sec):
+            t[0] += timedelta(seconds=sec)
+
+        held, batch_gate._HELD = batch_gate._HELD, None
+        try:
+            assert held is not None and held.outcome == "acquired"      # 1 本目が門を持っている
+            with bc.Runner(log) as runner:
+                gate = batch_gate.acquire(SPEC.log_prefix, SPEC.name, window_min=None, wait_max_min=2,
+                                          log=runner.write, now=lambda: t[0], sleep=sleep)
+            assert gate.gave_up
+        finally:
+            batch_gate._HELD = held
+
+    def _run_with_a_second_attempt(self, tmp_path, monkeypatch, codes, during):
+        """`during` 番目（1 始まり）のステップの最中に 2 本目を叩く。"""
+        log = tmp_path / "nightly_20261220.log"
+        original, seen = _FakeProc.wait, []
+
+        def wait(proc, timeout=None):
+            seen.append(proc)
+            if len(seen) == during:
+                self._second_attempt(log)
+            return original(proc, timeout)
+
+        monkeypatch.setattr(_FakeProc, "wait", wait)
+        return bh.read_file(_run(tmp_path, monkeypatch, codes, name=log.name), "nightly")
+
+    def test_the_running_run_keeps_its_steps_and_its_end(self, tmp_path, monkeypatch):
+        runs = self._run_with_a_second_attempt(tmp_path, monkeypatch, [0, 0], during=1)
+        assert [r.outcome() for r in runs] == ["ok", "gave_up"]
+        first, second = runs
+        assert [(s.name, s.exit) for s in first.steps] == [("s1", 0), ("s2", 0)]
+        assert first.end is not None and first.waited_from is None
+        assert second.steps == [] and second.waited_from == second.start < second.end
+
+    def test_a_failure_after_the_gave_up_line_is_still_a_failure(self, tmp_path, monkeypatch):
+        """見送りの後で落ちたステップも 1 本目のもの（捨てると「途中で消えた」に化ける）。"""
+        runs = self._run_with_a_second_attempt(tmp_path, monkeypatch, [0, 3], during=1)
+        assert [r.outcome() for r in runs] == ["failed", "gave_up"]
 
 
 def test_timeout_exit_matches_the_writer():
