@@ -7,7 +7,7 @@
 import pytest
 
 from collector_prices import (
-    format_yahoo_http_stats, local_exchange_step_log_line, roundtrip_log_line, scale_rejection_log_line,
+    format_yahoo_http_stats, local_exchange_step_log_line, scale_rejection_log_line,
     scale_step_log_line, unadjusted_split_log_line,
 )
 from nightly_scores import ridge_high_edge_log_line
@@ -18,7 +18,7 @@ from scripts.check_nightly_collect import (
     warnings_for,
 )
 
-# #622／#620 の適用前（2026-09-07 の実ログ）。並行度・HTTP失敗・往復段差の行がまだ無い。
+# #622／#620 の適用前（2026-09-07 の実ログ）。並行度・HTTP失敗の行と、スケール不一致の記載がまだ無い。
 LOG_BEFORE = """\
 2026-09-07 17:38:52,357 INFO fill_recent_stock_price_gap_yahoo: 4078/4440社を補完（基準セッション 2026-09-07 / JST 2026-09-07 17:38 ・最古起点 20260308 〜 20260907 ・価格ゼロ 416社（うち解決済み 0社））
 [17:44:16] [Yahoo gap-fill 500/4078]
@@ -44,20 +44,12 @@ LOG_AFTER = """\n2026-09-08 17:36:10,507 INFO fill_recent_stock_price_gap_yahoo:
 [17:49:05]   往復段差: なし（調整差のある 44社を検査）
 """
 
-# 2026-09-11 の実ログ（`.logs/nightly_20260911.log`）の往復段差の行。判定済みの非該当が
-# 毎晩ここに出続けていた（#644）。
-LINE_RT_HIT_0911 = "[17:50:19]   **往復段差 3社**（例: E01332, E01717, E34165）＝調整差のある社の日次に「飛んで戻る」帯がある。1つの列に2つのスケールが混ざった疑い。`python -m scripts.repair_scale_mixture` で確認する（#620）"
-
 
 def _night_with(line: str) -> str:
-    """LOG_AFTER の往復段差の行を差し替える。行は `_pipeline_incremental.py` と同じく
-    `roundtrip_log_line` の**実出力**を渡す——推測で写した検体は、書式が変わったときに
-    読めなくなったことを検出できない。"""
+    """LOG_AFTER の最後の行（#775 で退役した往復段差の行）を差し替えて、調べたい行を1本入れる。
+    行は `_pipeline_incremental.py` と同じく書式関数の**実出力**を渡す——推測で写した検体は、
+    書式が変わったときに読めなくなったことを検出できない。"""
     return LOG_AFTER.replace("往復段差: なし（調整差のある 44社を検査）", line)
-
-
-_BAND = {"start": "2026-08-20", "end": "2026-08-28", "days": 8,
-         "ratio_out": 0.85, "ratio_back": 1.17}
 
 
 class TestParse:
@@ -88,10 +80,9 @@ class TestParse:
         assert r["concurrency"] == 4
         assert (r["http_429"], r["http_5xx"], r["http_4xx"]) == (0, 0, 350)
 
-    def test_scale_mismatch_and_roundtrip(self):
+    def test_scale_mismatch(self):
         r = parse_nightly_log(LOG_AFTER)
         assert (r["scale_mismatch_rows"], r["scale_mismatch_companies"]) == (218, 44)
-        assert r["roundtrip"] == "なし" and r["roundtrip_companies"] == 0
 
 
 class TestUnknownIsNotZero:
@@ -103,24 +94,19 @@ class TestUnknownIsNotZero:
         # #622 適用前なので並行フェッチの行が無い＝0件成功ではなく「不明」
         assert r["concurrency"] is None
         assert r["http_429"] is None and r["http_5xx"] is None
-        # #620 適用前なので往復段差の検知そのものが無い
-        assert r["roundtrip"] is None and r["roundtrip_companies"] is None
 
-    def test_scale_mismatch_unknown_before_the_guard_shipped(self):
-        """catchup 行はあるが `スケール不一致…` は 0 件のとき**行ごと出ない**。
+    def test_scale_mismatch_without_the_mention_is_unknown(self):
+        """catchup 行はあるが「スケール不一致…」の記載が無い晩は、0 ではなく不明。
 
-        catchup 行の存在だけで 0 と決めると、#620 以前の晩（選別が存在しない）まで
-        「0件で健全」に見える。往復段差の行——同じ PR で入った1組——を手掛かりにする。
+        #620 以前の晩（選別が存在しない）まで「0件で健全」に見せない。
         """
         assert parse_nightly_log(LOG_BEFORE)["catchup_upserted"] == 18470
         assert parse_nightly_log(LOG_BEFORE)["scale_mismatch_rows"] is None
 
-    def test_scale_mismatch_zero_after_the_guard_shipped(self):
-        log = LOG_AFTER.replace("・スケール不一致で不採用 218行（44社）", "")
-        r = parse_nightly_log(log)
-        assert r["roundtrip"] == "なし"            # #620 が入っている晩である証拠
-        assert r["scale_mismatch_rows"] == 0        # 記載が無い＝本物の 0
-        assert r["scale_mismatch_companies"] == 0
+    def test_scale_mismatch_zero_is_read_as_zero(self):
+        """0 の晩も書き手が行に出す（#775）。書き手側は test_pipeline_incremental.py が押さえる。"""
+        r = parse_nightly_log(LOG_AFTER.replace("不採用 218行（44社）", "不採用 0行（0社）"))
+        assert (r["scale_mismatch_rows"], r["scale_mismatch_companies"]) == (0, 0)
 
     def test_empty_log_yields_all_none(self):
         r = parse_nightly_log("")
@@ -145,22 +131,6 @@ class TestWarnings:
         r = parse_nightly_log(LOG_AFTER.replace("429=0", "429=17"))
         assert any("429" in w for w in warnings_for(r))
 
-    def test_roundtrip_band_is_flagged(self):
-        log = LOG_AFTER.replace(
-            "往復段差: なし（調整差のある 44社を検査）",
-            "**往復段差 2社**（例: E01332, E01717）＝調整差のある社の日次に")
-        r = parse_nightly_log(log)
-        assert r["roundtrip_companies"] == 2
-        assert any("repair_scale_mixture" in w for w in warnings_for(r))
-
-    def test_roundtrip_hit_line_from_a_real_night(self):
-        """2026-09-11 の実ログの検出行（#644 の前の書式）。除外数は書式に無い＝不明。"""
-        log = LOG_AFTER.replace(
-            "[17:49:05]   往復段差: なし（調整差のある 44社を検査）", LINE_RT_HIT_0911)
-        r = parse_nightly_log(log)
-        assert r["roundtrip"] == "検出" and r["roundtrip_companies"] == 3
-        assert r["roundtrip_excluded"] is None
-
     def test_stale_freshness_is_flagged(self):
         r = parse_nightly_log(LOG_AFTER.replace("level=fresh", "level=stale"))
         assert any("stale" in w for w in warnings_for(r))
@@ -169,81 +139,6 @@ class TestWarnings:
         """社数や所要の増減は警告にしない——夜ごとに ±45% 振れた前例がある（#556）。"""
         r = parse_nightly_log(LOG_AFTER.replace("4105/4441", "120/4441"))
         assert warnings_for(r) == []
-
-
-class TestJudgedBandsExcluded:
-    """#644: 夜間は判定済みの非該当の帯を除いて数え、除いた数を行に残す。"""
-
-    def test_none_line_with_exclusions_is_read(self):
-        line = roundtrip_log_line(45, {"companies": [], "steps": 9}, 5, n_unmixable=0)
-        r = parse_nightly_log(_night_with(line))
-        assert r["roundtrip"] == "なし" and r["roundtrip_companies"] == 0
-        assert r["roundtrip_excluded"] == 5
-        assert warnings_for(r) == []      # 判定済みしか無い晩は警告しない（完了条件1）
-
-    def test_hit_line_with_exclusions_is_read_and_flagged(self):
-        found = {"companies": [{"edinet_code": "E01717", "bands": [_BAND]}], "steps": 9}
-        r = parse_nightly_log(_night_with(roundtrip_log_line(45, found, 5, n_unmixable=0)))
-        assert r["roundtrip"] == "検出" and r["roundtrip_companies"] == 1
-        assert r["roundtrip_excluded"] == 5
-        assert any("repair_scale_mixture" in w for w in warnings_for(r))   # 完了条件2
-
-    def test_zero_exclusions_is_zero_not_unknown(self):
-        """0 のときも行に出す＝記載の無い晩（旧書式）だけが `None` になる。"""
-        r = parse_nightly_log(_night_with(
-            roundtrip_log_line(45, {"companies": [], "steps": 9}, 0, n_unmixable=0)))
-        assert r["roundtrip_excluded"] == 0
-
-    def test_old_format_is_unknown(self):
-        assert parse_nightly_log(LOG_AFTER)["roundtrip_excluded"] is None
-        assert parse_nightly_log(LOG_BEFORE)["roundtrip_excluded"] is None
-
-    def test_scale_mismatch_zero_inference_still_works_on_the_new_format(self):
-        """スケール不一致の「0 と不明」の区別は往復段差の行を手掛かりにしている。"""
-        log = _night_with(roundtrip_log_line(45, {"companies": [], "steps": 9}, 5, n_unmixable=0)) \
-            .replace("・スケール不一致で不採用 218行（44社）", "")
-        assert parse_nightly_log(log)["scale_mismatch_rows"] == 0
-
-
-# #644 の書式（#773 の区切りが入る前）の実ログ。9/30 は警告が出た晩、10/01 は判定の記録で黙った晩。
-LINE_RT_HIT_0930 = "**往復段差 4社**（例: E00024, E04980, E35948, E40060）＝調整差のある社の日次に「飛んで戻る」帯がある。1つの列に2つのスケールが混ざった疑い。`python -m scripts.repair_scale_mixture` で確認する（#620）・判定済みの非該当 3帯を除外"
-LINE_RT_NONE_1001 = "往復段差: なし（調整差のある 68社を検査・判定済みの非該当 16帯を除外）"
-
-
-class TestUnmixableBandsLogged:
-    """#773: 構造上混ざりようのない帯の数を、判定済みの除外とは別に読む。"""
-
-    def test_both_counts_are_read(self):
-        line = roundtrip_log_line(68, {"companies": [], "steps": 9}, 7, n_unmixable=9)
-        r = parse_nightly_log(_night_with(line))
-        assert r["roundtrip_unmixable"] == 9 and r["roundtrip_excluded"] == 7
-        assert r["roundtrip"] == "なし" and warnings_for(r) == []
-
-    def test_hit_line_is_still_flagged(self):
-        found = {"companies": [{"edinet_code": "E00024", "bands": [_BAND]}], "steps": 9}
-        r = parse_nightly_log(_night_with(roundtrip_log_line(68, found, 0, n_unmixable=9)))
-        assert r["roundtrip"] == "検出" and r["roundtrip_companies"] == 1
-        assert r["roundtrip_unmixable"] == 9
-        assert any("repair_scale_mixture" in w for w in warnings_for(r))
-
-    def test_zero_is_zero_not_unknown(self):
-        r = parse_nightly_log(_night_with(
-            roundtrip_log_line(45, {"companies": [], "steps": 9}, 0, n_unmixable=0)))
-        assert r["roundtrip_unmixable"] == 0
-
-    @pytest.mark.parametrize("line, judged", [(LINE_RT_HIT_0930, 3), (LINE_RT_NONE_1001, 16)])
-    def test_the_judged_only_format_is_unknown(self, line, judged):
-        """#773 より前の晩は「構造除外 0」ではなく不明。判定済みの数はそのまま読める。"""
-        r = parse_nightly_log(_night_with(line))
-        assert r["roundtrip_unmixable"] is None and r["roundtrip_excluded"] == judged
-
-    def test_table_column(self):
-        from scripts.check_nightly_collect import ROWS
-
-        get = dict(ROWS)["往復段差 構造除外"]
-        line = roundtrip_log_line(68, {"companies": [], "steps": 9}, 7, n_unmixable=9)
-        assert get(parse_nightly_log(_night_with(line))) == "9"
-        assert get(parse_nightly_log(_night_with(LINE_RT_NONE_1001))) == "-"
 
 
 class TestHttp404Breakdown:
@@ -466,7 +361,8 @@ class TestLocalExchangeStepRules:
 
 
 # 2026-09-29 の実ログ（`.logs/nightly_20260929.log`）から写した。往復段差 4社・解決済みなのに空
-# 1社が出ていたが `END pipeline: exit=0` で何も起票されなかった晩（#767 の発端）。
+# 1社が出ていたが `END pipeline: exit=0` で何も起票されなかった晩（#767 の発端）。往復段差の検知は
+# #775 で退役したので、今この晩を読むと警告は「解決済みなのに空」だけになる。
 LOG_0929 = """\
 [2026-09-29T08:48:43+00:00] 夜間バッチ開始（正本=ローカル・#503）
 2026-09-29 18:07:30,954 INFO fill_recent_stock_price_gap_yahoo: 3878/4446社を補完（基準セッション 2026-09-29 / JST 2026-09-29 18:07 ・最古起点 20260330 〜 20260929 ・価格ゼロ 418社（うち解決済み 0社））
@@ -489,7 +385,6 @@ class TestWarningKinds:
         logs = (
             "", LOG_0929,
             LOG_AFTER.replace("429=0", "429=3").replace("level=fresh", "level=stale"),
-            _night_with("[17:49:05]   往復段差の検知に失敗（継続します）: RuntimeError: x"),
             guard._night(rejected=4, new=1, steps=guard._steps(2)),
             _night_with(TestRidgeHighEdge.line(high=1)),
             TestUnadjustedSplitRules.night(2),
@@ -497,7 +392,7 @@ class TestWarningKinds:
         )
         kinds = {k for t in logs for k, _ in warning_items(parse_nightly_log(t))}
         assert kinds <= set(WARNING_KINDS)
-        assert {"collect_incomplete", "yahoo_http", "exchange_rejected", "roundtrip",
+        assert {"collect_incomplete", "yahoo_http", "exchange_rejected",
                 "price_freshness", "scale_rejected", "scale_steps", "ridge_high_edge",
                 "unadjusted_splits", "local_exchange_steps"} == kinds
 
@@ -505,9 +400,10 @@ class TestWarningKinds:
         r = parse_nightly_log(LOG_0929)
         assert warnings_for(r) == [m for _, m in warning_items(r)]
 
-    def test_the_0929_night_warns_on_two_kinds(self):
-        assert [k for k, _ in warning_items(parse_nightly_log(LOG_0929))] \
-            == ["exchange_rejected", "roundtrip"]
+    def test_the_retired_roundtrip_line_is_read_past(self):
+        """退役前のログの往復段差の行は、警告にも例外にもならずに読み飛ばす（#775）。"""
+        assert "**往復段差 4社**" in LOG_0929
+        assert [k for k, _ in warning_items(parse_nightly_log(LOG_0929))] == ["exchange_rejected"]
 
     def test_labels_have_no_digits(self):
         """ラベルは Issue タイトルになる。数字が入ると一致で既存の起票を探せない。"""
@@ -517,8 +413,8 @@ class TestWarningKinds:
     def test_unknown_is_not_known(self):
         """行が無い晩は ok と言えない（閉じる根拠にしない）。"""
         r = parse_nightly_log(LOG_BEFORE)
-        assert not WARNING_KINDS["roundtrip"].known(r)
-        assert WARNING_KINDS["roundtrip"].known(parse_nightly_log(LOG_0929))
+        assert not WARNING_KINDS["yahoo_http"].known(r)
+        assert WARNING_KINDS["yahoo_http"].known(parse_nightly_log(LOG_0929))
 
 
 class TestRidgeHighEdge:

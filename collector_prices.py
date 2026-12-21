@@ -24,8 +24,7 @@ from database import (
     StockPriceDaily, StockPriceWeekly, DAILY_WINDOW_DAYS,
     record_prices_batch, trim_daily, latest_prices, prices_on_or_after,
     upsert_macro_batch, sync_active_status, db_timeouts,
-    get_setting, upsert_setting, KEY_JQUANTS_PENDING_ADJ, KEY_SCALE_BAND_VERDICTS,
-    KEY_YAHOO_SCALE_REJECTIONS,
+    get_setting, upsert_setting, KEY_JQUANTS_PENDING_ADJ, KEY_YAHOO_SCALE_REJECTIONS,
     upsert_jquants_adj_factor_events,
 )
 
@@ -37,11 +36,10 @@ from collector_utils import (
     JQuantsAccessError, JQuantsOutOfCoverage, JST, LOCAL_STEP_ACCEPTED, LOCAL_STEP_RATIO,
     LOCAL_STEP_RETURN_BARS, MACRO_SPIKE_MAX_RUN,
     MACRO_SPIKE_NEIGHBOR_TOL, MACRO_SPIKE_RATIO, MARKET_CLOSE_JST, MAX_GAP_DAYS,
-    NIGHTLY_PRICE_BREAK_PROBE_MONTHS, OFFICIAL_SCALE_WRITABLE_UNTIL, PRICE_BATCH_MAX_ATTEMPTS,
+    NIGHTLY_PRICE_BREAK_PROBE_MONTHS, PRICE_BATCH_MAX_ATTEMPTS,
     PRE_LISTING_CHECK_FROM, PRICE_BATCH_RETRY_SLEEP, PRICE_BREAK_ACCEPTED,
     PRICE_BREAK_MAX_REPAIR, PRICE_BREAK_PROBE_MONTHS, PRICE_BREAK_THRESHOLD,
     PRICE_COMMIT_BATCH, PRICE_REFRESH_TAIL_DAYS, PROGRESS_REPORT_BATCH,
-    ROUNDTRIP_MAX_GAP_DAYS, ROUNDTRIP_MIN_GAP_DAYS, ROUNDTRIP_NET_TOL, ROUNDTRIP_THRESHOLD,
     SCALE_BREAK_RATIO, SESSION_SANITY_DAYS, YAHOO_BACKFILL_PROGRESS_BATCH,
     YAHOO_STOCK_CONCURRENCY, YAHOO_STOCK_RATE_SLEEP, classify_jquants_forbidden,
     first_scale_break, is_common_stock_code, is_scale_break, log, merge_with_anchor,
@@ -690,7 +688,7 @@ async def collect_stock_price_history_jquants(
 
     # 公式 AdjFactor のイベントを残す（#661・ADR-0055 決定4-5）。停止された回も取れた分は残す。
     # **ここで落ちても価格収集の結果は返す**——書けなかった晩は分割補正が「倍率待ち」のまま
-    # 残るだけで（採らない側）、往復段差の検知へ渡す `scale_mismatch_companies` まで道連れに
+    # 残るだけで（採らない側）、夜間ログへ出す `scale_mismatch_companies` まで道連れに
     # しない。失敗は件数ではなく None で返し、「0件だった」と区別する。
     adj_factor_events: Optional[int] = 0
     if adj_events:
@@ -1825,294 +1823,6 @@ def compare_official_vs_weekly(db, official: dict, threshold: float) -> dict:
 
     breaks = sorted(worst.values(), key=lambda r: (-r["max_dev"], r["edinet_code"]))
     return {"compared": compared, "breaks": breaks}
-
-
-def _steps_from_closes(rows: list, threshold: float = ROUNDTRIP_THRESHOLD) -> list:
-    """1社ぶんの日次終値から「隣接営業日の大きな段差」を抜き出す（#620）。
-
-    `rows`: `[(trade_date "YYYY-MM-DD", close)]` の昇順。
-    戻り値: `[(前日, 当日, 比)]`。比は `当日 / 前日`。
-
-    `detect_roundtrip_scale_bands` の SQL（`LAG` で同じものを DB 側で計算する）と
-    **同じ定義**であること。ここはその等価物をテストへ置くために切り出してある。
-    """
-    steps = []
-    for (d0, c0), (d1, c1) in zip(rows, rows[1:]):
-        if c0 is None or c1 is None:
-            continue
-        c0, c1 = float(c0), float(c1)
-        if c0 <= 0 or c1 <= 0:
-            continue
-        r = c1 / c0
-        if abs(r - 1.0) >= threshold:
-            steps.append((d0, d1, r))
-    return steps
-
-
-def _pair_roundtrip_steps(
-    steps: list,
-    *,
-    min_gap_days: int = ROUNDTRIP_MIN_GAP_DAYS,
-    max_gap_days: int = ROUNDTRIP_MAX_GAP_DAYS,
-    net_tol: float = ROUNDTRIP_NET_TOL,
-) -> list:
-    """段差を「飛んで戻る帯」へ組む（#620）。`steps` は `_steps_from_closes` の出力。
-
-    帯とみなす条件は3つ。**企業イベントでは1つも説明できない形**であることが要点で、
-    分割も無償割当も併合も「戻らない」——戻るのは、その区間だけ別のスケールで書かれた
-    ときだけである。
-
-    1. 2つの段差の向きが逆（片方が下げ、もう片方が上げ）
-    2. 間隔が `min_gap_days` 以上 `max_gap_days` 以内——下限があるのは、catchup が作る帯は
-       必ず窓ぶん（実測 11営業日）の長さを持つのに対し、**1日下げて翌日戻す形は
-       ただの値動き**だからで、実測ではここが雑音の大半を占めた
-    3. 2つの比の積が 1.0 の近傍（`net_tol`）＝往復して元へ戻っている
-
-    **これは候補を出す道具**で、実際の値動きで往復した社も拾う（#620 の E02293 は
-    `C == AdjC` ＝調整差が無く、6/16 の 808→1108 は本物の値動きだった）。確定は
-    公式値との突合が要る。1つの段差は1つの帯にしか使わず、相手が複数成立するときは
-    **最も戻り切っている（積が 1.0 に最も近い）相手**を採る——先着で確定させると、
-    帯の内側にもう1つ段差があったときに誤った組を掴む。
-    """
-    bands, used = [], set()
-    for i, (a0, a1, r_out) in enumerate(steps):
-        if i in used:
-            continue
-        best = None
-        for j in range(i + 1, len(steps)):
-            if j in used:
-                continue
-            b0, b1, r_back = steps[j]
-            gap = (date.fromisoformat(b1) - date.fromisoformat(a1)).days
-            if gap > max_gap_days:
-                break            # steps は日付昇順＝これ以降はもっと遠い
-            if gap < min_gap_days:
-                continue         # 数日で往復するのは値動き
-            if (r_out - 1.0) * (r_back - 1.0) >= 0:
-                continue         # 同じ向き＝往復ではない
-            net = abs(r_out * r_back - 1.0)
-            if net > net_tol:
-                continue         # 戻り切っていない
-            if best is None or net < best[0]:
-                best = (net, j, b0, gap, r_back)
-        if best is None:
-            continue
-        _, j, b0, gap, r_back = best
-        bands.append({"start": a1, "end": b0, "days": gap,
-                      "ratio_out": r_out, "ratio_back": r_back})
-        used.update({i, j})
-    return bands
-
-
-def detect_roundtrip_scale_bands(
-    db,
-    *,
-    only_ecs: Optional[list] = None,
-    threshold: float = ROUNDTRIP_THRESHOLD,
-    min_gap_days: int = ROUNDTRIP_MIN_GAP_DAYS,
-    max_gap_days: int = ROUNDTRIP_MAX_GAP_DAYS,
-    net_tol: float = ROUNDTRIP_NET_TOL,
-) -> dict:
-    """`stock_price_daily` から往復段差の帯を探す（読み取りのみ・#620）。
-
-    段差の抽出は **SQL の `LAG` で DB 側に寄せる**。全社の日次を素で引くと約68万行を
-    毎晩転送することになり、拾いたいのはそのうち数十行しかない。
-
-    `only_ecs` を渡すとその社だけを見る。**毎晩の再発検知はこれを使う**——形だけでは
-    「1つの列に2つのスケール」と「実際の値動きの往復」を分けられず（実測: 全社走査で
-    283社が候補になり、そのうち本物は2社だった）、`AdjC != C` を今夜観測した社
-    （`collect_stock_price_history_jquants` の `scale_mismatch_companies`）と
-    交差させて初めて意味のある集合になる。
-
-    戻り値: `{"companies": [{"edinet_code", "bands": [...]}], "steps": 段差の総数}`。
-    """
-    where_ec = "AND edinet_code = ANY(:ecs)" if only_ecs else ""
-    params: dict = {"threshold": threshold}
-    if only_ecs:
-        params["ecs"] = list(only_ecs)
-    rows = db.execute(sqla_text(f"""
-        WITH d AS (
-            SELECT edinet_code, trade_date, close,
-                   LAG(close)      OVER w AS prev_close,
-                   LAG(trade_date) OVER w AS prev_date
-            FROM stock_price_daily
-            WHERE TRUE {where_ec}
-            WINDOW w AS (PARTITION BY edinet_code ORDER BY trade_date)
-        )
-        SELECT edinet_code, prev_date, trade_date, close / prev_close AS ratio
-        FROM d
-        WHERE prev_close > 0 AND close > 0
-          AND ABS(close / prev_close - 1) >= :threshold
-        ORDER BY edinet_code, trade_date
-    """), params).all()
-
-    by_ec: dict = defaultdict(list)
-    for r in rows:
-        by_ec[r.edinet_code].append((r.prev_date, r.trade_date, float(r.ratio)))
-
-    companies = []
-    for ec, steps in by_ec.items():
-        bands = _pair_roundtrip_steps(steps, min_gap_days=min_gap_days,
-                                      max_gap_days=max_gap_days, net_tol=net_tol)
-        if bands:
-            companies.append({"edinet_code": ec, "bands": bands})
-    companies.sort(key=lambda c: c["edinet_code"])
-    return {"companies": companies, "steps": len(rows)}
-
-
-# ── 判定済みの帯の記録（#644）───────────────────────────────────────────────────
-#
-# 毎晩の検知は「形 ∩ 今夜 `AdjC != C` を報告した社」で、交差が**社単位**である。ADR-0053 の
-# 確定条件のうち「帯の中に `AdjC≠C` の日がある」「その日の Yahoo 値が `AdjC` と食い違う」を
-# 見ていないので、分割のある社で実際の値動きが往復すると毎晩警告される（実測 9/8〜9/11 に
-# E01332・E01717・E34165）。常に点灯している警告は、本物が出ても見分けがつかない。
-#
-# そこで `repair_scale_mixture` の公式突合で**非該当**と決まった帯を記録し、夜間はそれを除いて
-# 数える。記録するのは**社ではなく帯**で、鍵に帯の端の比を含める——同じ社に新しい帯が出れば、
-# あるいは帯の値が書き換われば（再取得・分割修復）鍵が変わって再び警告される。ADR-0053 が
-# 退けた「社の名簿」（古くなったことが失敗として現れない）とはここが違う。
-
-def scale_band_key(ec: str, band: dict) -> tuple:
-    """往復段差の帯の同一性。`(edinet_code, start, end, 往き比, 戻り比)`（比は小数4桁）。"""
-    return (ec, str(band["start"]), str(band["end"]),
-            round(float(band["ratio_out"]), 4), round(float(band["ratio_back"]), 4))
-
-
-def _read_scale_band_verdicts(db) -> list:
-    """記録の中身（帯の dict の一覧）。未設定は空。**壊れていたら送出する**——空扱いに
-    すると「記録が読めない」が「判定済みが無い」に化ける（警告が増えるだけで済むが、
-    読めなくなったこと自体に誰も気づかない）。"""
-    raw = get_setting(db, KEY_SCALE_BAND_VERDICTS)
-    if raw is None:
-        return []
-    doc = json.loads(raw)
-    bands = doc.get("bands") if isinstance(doc, dict) else None
-    if not isinstance(bands, list):
-        raise ValueError(f"app_settings.{KEY_SCALE_BAND_VERDICTS} の書式が不正（bands が無い）")
-    return bands
-
-
-def load_judged_scale_bands(db) -> set:
-    """非該当と判定済みの帯の鍵（`scale_band_key`）の集合。"""
-    return {scale_band_key(e["edinet_code"], e) for e in _read_scale_band_verdicts(db)}
-
-
-def record_scale_band_verdicts(db, rejected: list, confirmed: list = (), *,
-                               today: Optional[date] = None) -> dict:
-    """公式突合の結果を記録へ反映してコミットする。
-
-    `rejected`: `[(edinet_code, band, reason)]`——非該当と決まった帯。追加（同じ鍵は上書き）。
-    `confirmed`: `[(edinet_code, band)]`——確定した帯。記録にあれば外す。
-    **判定不能の帯は渡さない**（取れなかったことを「非該当」と記録すると警告が消える）。
-    保持窓（`DAILY_WINDOW_DAYS`）より古い帯は検知に現れようがないので、ここで掃除する。
-    """
-    today = today or date.today()
-    horizon = (today - timedelta(days=DAILY_WINDOW_DAYS)).isoformat()
-    entries = {scale_band_key(e["edinet_code"], e): e for e in _read_scale_band_verdicts(db)}
-
-    cleared = sum(1 for ec, band in confirmed
-                  if entries.pop(scale_band_key(ec, band), None) is not None)
-    judged_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    for ec, band, reason in rejected:
-        k = scale_band_key(ec, band)
-        entries[k] = {"edinet_code": ec, "start": k[1], "end": k[2],
-                      "ratio_out": k[3], "ratio_back": k[4],
-                      "reason": reason, "judged_at": judged_at}
-    stale = [k for k, e in entries.items() if e["end"] < horizon]
-    for k in stale:
-        del entries[k]
-
-    doc = {"version": 1,
-           "bands": sorted(entries.values(),
-                           key=lambda e: (e["edinet_code"], e["start"], e["end"]))}
-    upsert_setting(db, KEY_SCALE_BAND_VERDICTS, json.dumps(doc, ensure_ascii=False))
-    return {"recorded": len(rejected), "cleared": cleared,
-            "pruned": len(stale), "total": len(entries)}
-
-
-def oldest_daily_trade_date(db) -> Optional[str]:
-    """`stock_price_daily` に残っている最古の日（保持窓の端・`exclude_judged_bands` の `oldest`）。"""
-    v = db.execute(sqla_text("SELECT MIN(trade_date) FROM stock_price_daily")).scalar()
-    return str(v)[:10] if v is not None else None
-
-
-def _is_clipped_judged_band(ec: str, band: dict, judged: set, oldest: Optional[str]) -> bool:
-    """記録の帯が保持窓の端で切り詰められたものか（#1086）。
-
-    段差は前日の終値と比べるので、前日が窓から消えるとその日の段差も組めず、帯の始まりが
-    後ろへずれる（往き比も変わる）。終わりの日と戻り比が同じで、記録の始まりが表の最古の日
-    以前＝もう組めない日なら、同じ帯とみなす。始まりが表に残っているのに値が変わった帯
-    （再取得・分割修復）は従来どおり判定をやり直させる。
-    """
-    if oldest is None:
-        return False
-    k = scale_band_key(ec, band)
-    return any(j[0] == ec and j[2] == k[2] and j[4] == k[4]
-               and j[1] < k[1] and j[1] <= oldest
-               for j in judged)
-
-
-def exclude_judged_bands(found: dict, judged: set, *, oldest: Optional[str] = None) -> tuple:
-    """`detect_roundtrip_scale_bands` の結果から判定済みの帯を落とす。`(結果, 除いた帯の数)`。
-
-    落とすのは**帯**であって社ではない。帯が1本も残らない社だけが一覧から消える。
-    `oldest`（`oldest_daily_trade_date`）を渡すと、保持窓の端で始まりが切り詰められた
-    判定済みの帯も落とす（#1086）。渡さなければ鍵の完全一致だけで判定する。
-    """
-    companies, n_excluded = [], 0
-    for c in found["companies"]:
-        ec = c["edinet_code"]
-        keep = [b for b in c["bands"]
-                if scale_band_key(ec, b) not in judged
-                and not _is_clipped_judged_band(ec, b, judged, oldest)]
-        n_excluded += len(c["bands"]) - len(keep)
-        if keep:
-            companies.append({**c, "bands": keep})
-    return {**found, "companies": companies}, n_excluded
-
-
-# ── #620 以降は混ざりようがない帯（#773）──────────────────────────────────────────
-#
-# 分割の波が来ると `AdjC≠C` の社が急増し、社単位の交差が実際の往復まで拾う（実測 9/29 に
-# 15→68社、4社・13帯が警告され、公式突合で13帯すべて非該当）。そのうち開始日が
-# `OFFICIAL_SCALE_WRITABLE_UNTIL` より後の帯は、突合しなくても混在ではありえない——その日付を
-# 公式スケールで書いた者がいない。状態を持たない日付の線引きなので、保持窓（183日）が
-# 境界を過ぎる 2026-12-21 以降はすべての帯がここで落ち、検知は鳴らなくなる。
-
-def exclude_unmixable_bands(found: dict,
-                            until: date = OFFICIAL_SCALE_WRITABLE_UNTIL) -> tuple:
-    """開始日が `until` より後の帯を落とす。`(結果, 除いた帯の数)`（`exclude_judged_bands` と同じ形）。
-
-    境界を跨ぐ帯（開始が `until` 以前）は残す——中に公式スケールで書かれえた日を含む。
-    """
-    limit = until.isoformat()
-    companies, n_excluded = [], 0
-    for c in found["companies"]:
-        keep = [b for b in c["bands"] if str(b["start"])[:10] <= limit]
-        n_excluded += len(c["bands"]) - len(keep)
-        if keep:
-            companies.append({**c, "bands": keep})
-    return {**found, "companies": companies}, n_excluded
-
-
-def roundtrip_log_line(n_checked: int, found: dict, n_excluded: int, *,
-                       n_unmixable: int) -> str:
-    """夜間ログの往復段差の1行（`scripts/check_nightly_collect.py` が読む）。
-
-    **除いた帯の数は 0 でも必ず出す。** 出ていない晩＝この記録が入る前の書式＝「不明」と
-    読めるようにするため（0 のとき行を省くと、旧書式の晩まで「除外 0」に見える）。
-    `n_unmixable` は `exclude_unmixable_bands`（#773）、`n_excluded` は判定済みの記録（#644）が
-    除いた帯の数。
-    """
-    excluded = (f"{OFFICIAL_SCALE_WRITABLE_UNTIL.isoformat()} より後に始まる帯 {n_unmixable}帯を除外"
-                f"・判定済みの非該当 {n_excluded}帯を除外")
-    comps = found["companies"]
-    if not comps:
-        return f"往復段差: なし（調整差のある {n_checked}社を検査・{excluded}）"
-    names = ", ".join(c["edinet_code"] for c in comps[:5])
-    return (f"**往復段差 {len(comps)}社**（例: {names}）＝調整差のある社の日次に"
-            f"「飛んで戻る」帯がある。1つの列に2つのスケールが混ざった疑い。"
-            f"`python -m scripts.repair_scale_mixture` で確認する（#620）・{excluded}")
 
 
 # ── 取引では起こりえない段差（#765）─────────────────────────────────────────────

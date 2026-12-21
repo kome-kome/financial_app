@@ -703,6 +703,11 @@ def record_prices_batch(db, rows: list, *, trim: bool = True) -> int:
     手順: ① daily upsert → ② 触れた週のみ daily から weekly を再集約 upsert → ③ daily の trim。
     Postgres 専用（pg_insert ON CONFLICT）。集約ロジックは aggregate_weeks（純粋・テスト済）に委譲。
     戻り値: upsert した daily 行数。
+
+    **ここは値のスケールを確かめない。** `AdjC≠C` の行を書かない選別（#620・ADR-0053）は
+    `collector_prices._jquants_batch_gen` にあるので、J-Quants の値は必ず
+    `collect_stock_price_history_jquants` を通して渡す。直接渡すと選別を素通りし、混ざっても
+    気づく検知は無い（夜間の検知は #775 で退役した）。
     """
     rows = [r for r in rows if r.get("close") is not None and r.get("trade_date")]
     if not rows:
@@ -2085,11 +2090,6 @@ KEY_JPX_INDUSTRY_LAST_SUCCESS = "jpx_industry_last_success"
 # EDINET コードリストで業種の空欄を補完できた時刻（#784）。書き手は
 # `fill_industry_from_edinet_codelist`、読み手は同じく `batch_freshness.PRODUCERS`。
 KEY_EDINET_CODELIST_LAST_SUCCESS = "edinet_codelist_last_success"
-
-# 公式突合で**非該当**と判定済みの往復段差の帯（JSON・#644）。書き手は
-# `scripts/repair_scale_mixture.py`、読み手は夜間の往復段差の検知（`_pipeline_incremental.py`）。
-# 書式は `collector_prices.record_scale_band_verdicts` / `load_judged_scale_bands` が一手に持つ。
-KEY_SCALE_BAND_VERDICTS = "scale_band_verdicts"
 
 # Yahoo の gap-fill が DB の直前値と100倍以上離れたバーを**書かなかった**社（JSON・#765）。
 # 「新しく起きたか」を判定するためだけの記録で、書く・書かないの判断には使わない。書き手も

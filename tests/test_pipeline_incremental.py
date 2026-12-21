@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import _pipeline_incremental as pinc
 from collector_utils import EdinetAccessError
+from scripts.check_nightly_collect import parse_nightly_log
 
 # 未調整の分割・併合の検知（#1253）が何も見つけなかった晩の戻り
 _EMPTY_UNADJ = {"companies": [], "n_breaks": 0, "n_withheld": 0, "n_accepted": 0,
@@ -192,7 +193,7 @@ class TestTtmRebuildFailureIsContainedButReported:
     """TTM の作り直し（#424 子2）が失敗しても、後続の自己検証は続けて最後に非0で抜ける。
 
     TTM は既定では誰も読まない側の表（学習パネルが `use_fin_rows("with_ttm")` の内側でだけ
-    読む）なので、ここで抜けると株価鮮度と往復段差の検知——**本番の画面が依存する側**——まで
+    読む）なので、ここで抜けると株価鮮度と段差の走査——**本番の画面が依存する側**——まで
     巻き添えで止まる。一方、黙って成功にすると前夜の TTM 行が「新しい半期を反映したもの」に
     見え続ける（#504 と同型）。
     """
@@ -246,7 +247,7 @@ class TestScaleGuardLines:
     """#765 の2行（Yahoo の不採用・株価表の段差の走査）が毎晩ログに出る。
 
     書式は `collector_prices` の書式関数が唯一の源で、`scripts/check_nightly_collect.py` が
-    それを読む。走査の失敗は収集を止めない（往復段差の検知と同じ扱い）。
+    それを読む。走査の失敗は収集を止めない。
     """
 
     def _run(self, gap_result, scan):
@@ -292,6 +293,42 @@ class TestScaleGuardLines:
         assert any("差分収集パイプライン完了" in l for l in lines)
 
 
+class TestScaleMismatchIsAlwaysWritten:
+    """公式値を書かなかった行数（#620 の選別）を、0 の晩もログに出す（#775）。
+
+    混ざった後に気づく夜間の検知は退役したので、選別が働いているかを見る手がかりはこの行だけ。
+    0 を省くと「選別が 0 件」と「選別が走らなかった・書式が変わった」を見分けられない。
+    """
+
+    def _catchup(self, result):
+        mocks = {
+            "log": MagicMock(),
+            "init_db": MagicMock(),
+            "SessionLocal": MagicMock(return_value=MagicMock()),
+            "run_full_collection": AsyncMock(return_value=False),
+            "collect_macro_data": AsyncMock(return_value=0),
+            "collect_stock_price_history_jquants": AsyncMock(return_value=result),
+            "fill_recent_stock_price_gap_yahoo": AsyncMock(
+                return_value={"skipped": False, "upserted": 0, "from": "a", "to": "b"}),
+            "update_market_data_from_history": MagicMock(return_value=0),
+        }
+        with patch.multiple(pinc, **mocks):
+            asyncio.run(pinc.main())
+        lines = [str(c.args[0]) for c in mocks["log"].call_args_list if c.args]
+        return parse_nightly_log("\n".join(lines))
+
+    @pytest.mark.parametrize("rows, companies", [(0, []), (3, ["E00001", "E00002"])])
+    def test_count_is_logged_and_read_back(self, rows, companies):
+        r = self._catchup({"upserted": 10, "scale_mismatch": rows,
+                           "scale_mismatch_companies": companies})
+        assert r["catchup_upserted"] == 10
+        assert (r["scale_mismatch_rows"], r["scale_mismatch_companies"]) == (rows, len(companies))
+
+    def test_result_without_the_count_stays_unknown(self):
+        r = self._catchup({"upserted": 10})
+        assert r["catchup_upserted"] == 10 and r["scale_mismatch_rows"] is None
+
+
 class TestUnadjustedSplitLine:
     """未調整の分割・併合の検知（#1253）の行が毎晩出る。失敗しても収集は止めない。"""
 
@@ -335,5 +372,5 @@ class TestUnadjustedSplitLine:
     def test_failure_does_not_stop_the_pipeline(self):
         lines = self._run(AsyncMock(side_effect=RuntimeError("JQUANTS_API_KEY が未設定")))
         assert any("未調整の分割・併合の検知に失敗（継続します）: RuntimeError" in l for l in lines)
-        assert any("往復段差" in l for l in lines)                 # 後続の検知も回る
+        assert any("札証・福証の分割・併合" in l for l in lines)      # 後続の検知も回る
         assert any("差分収集パイプライン完了" in l for l in lines)
