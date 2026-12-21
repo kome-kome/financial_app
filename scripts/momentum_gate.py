@@ -164,6 +164,25 @@ TTM 行は成長率などの欠けが通期より多く（前年の TTM が無�
 判定文は他の軸と同じく中立（`FIN ROWS AXIS`）。**既定を切り替えるかは実測を見て人が決め、
 ADR-0051 に記録する**（決定9「既定を切り替えるのはゲートを通ってから」）。
 
+## 空欄のある TTM 行を通期の行へ戻すモード（`--fin-rows-fallback`・#1530）
+
+`--fin-rows` の TTM 側は、TTM 行に空欄がある月にその社を行ごと落とすので、学習の行が約 10% 減る（2026-12-16・
+ADR-0051）。このモードは空欄のある TTM 行をパネルを組む前に除き、その月は直前の通期の行を使う:
+
+    annual       … 通期の行だけ（本番の既定）＝基準
+    ttm_fallback … 通期＋財務特徴量が全部そろった TTM 行だけ
+
+    python -m scripts.momentum_gate --fin-rows-fallback --prereg docs/prereg/ttm-fallback.md --prereg-sha <凍結値>
+
+**行を選ぶ関数（`_find_applicable_fin`）は変えない。** 候補から除けば、同じ関数がそのまま直前の通期の行を返す。
+M-6 の規模の中立化の時価総額も同じ関数で行を選ぶが、読むのは埋める前の財務（`fins`）なので、**除く行は1回だけ決めて
+（`incomplete_ttm_keys`）特徴量の財務と時価総額の財務の両方から除く**——片方だけだと、同じ社の同じ月で特徴量は通期・
+時価総額は TTM の決算になり、例外は出ない。空欄の判定は 0 埋め・E/P への差し替えの後で行う（前に見ると、埋まるはずの
+行まで除く）。通期の行は1行も除かないので、`ttm_fallback` のパネルは `annual` の行を必ず全部含む。欠けていたら止める
+（`lost_base_rows`・間引いた回は照合しない）。止まる条件（TTM 行が0行・特徴量が1行も変わらない）は `--fin-rows` と同じ。
+M-2 と M-6 は必ず両方測る。**採否は事前登録の規則（`ttm_fallback_decision`・EWC・ADR-0084）で読み**、下の検定の表と
+verdict の行は他のモードと同じ形の参考。日中キューの名前は `gate:ttm-fallback`（計測と採否は #1531）。
+
 ## 目的変数の月平均除去モード（`--demean-target`・#615）
 
 M-1 の目的変数は市場平均を引かない素の52週先対数リターンで、BIC（二乗誤差）は全銘柄に共通する
@@ -761,6 +780,9 @@ class Cond(NamedTuple):
     # 12 か月でない決算の成長率を年換算し、ROE 系の Zスコアを空欄にするか（#1478）。本番（VIEW）は直していない＝False。
     # M-2 / M-6 のパネルにだけ効く（`fin_source_key`）
     fin_period: bool = _PROD_FIN_PERIOD
+    # 空欄のある TTM 行を除き、その月は通期の行を使うか（#1530）。`fin_rows="with_ttm"` のときだけ意味を持つ。除くのは
+    # `main`（`fall_back_to_annual`）で、`fin_source_key` には入らない＝同じ `fin_rows` の条件を2つ並べない
+    ttm_fallback: bool = False
 
 
 CONDS: dict[str, bool] = {"off": False, "on": True}
@@ -811,6 +833,17 @@ MAXFEAT_BASE_PREFIX = "mf"
 FIN_ROWS_CONDS: tuple[str, ...] = FIN_ROW_SOURCES
 FIN_ROWS_BASE_COND = "annual"
 FIN_ROWS_MODELS = ["xgb_m2", "elasticnet"]
+
+# 空欄のある TTM 行を通期の行へ戻すモード（`--fin-rows-fallback`・#1530）。条件名は {名前: 戻すか}。基準は `--fin-rows` と
+# 同じ本番の構成（`annual`）。検定の数と alpha は決定9 を引き継ぎ、検定の方法だけを EWC（ADR-0084）に替える。
+# **値を変えるなら事前登録（docs/prereg/ttm-fallback.md）を凍結し直す。**
+TTM_FALLBACK_COND = "ttm_fallback"
+TTM_FALLBACK_CONDS: dict[str, bool] = {FIN_ROWS_BASE_COND: False, TTM_FALLBACK_COND: True}
+TTM_FALLBACK_MODELS = ["xgb_m2", "elasticnet"]
+TTM_FALLBACK_PREREG = "docs/prereg/ttm-fallback.md"
+TTM_FALLBACK_ALPHA = 0.0125
+# TTM 行を足す側を持つモード。財務をキャッシュせずに読み、TTM 行が断面まで届いたかを確かめる
+TTM_MODES = ("fin_rows", "fin_rows_fallback")
 
 # 目的変数の月平均除去モード（`--demean-target`・#615）。**基準は本番の構成（素の目的変数）**。
 # この軸は行を1行も落とさない（母集団は同一）ので、`--max-features` / `--fin-rows` と同じく
@@ -1098,10 +1131,11 @@ def build_conditions(windows: list[int] | None = None,
                     macro_demean: bool = False,
                     fin_succession: bool = False,
                     fin_structural: bool = False,
-                    fin_period: bool = False) -> dict[str, Cond]:
+                    fin_period: bool = False,
+                    fin_rows_fallback: bool = False) -> dict[str, Cond]:
     """条件集合 {名前: Cond} を作る。
 
-    24のモードがある。**同時に使えるのは1つだけ**（下記）:
+    25のモードがある。**同時に使えるのは1つだけ**（下記）:
 
       既定           … ADR-0045 の昇格ゲートと完全に同じ2条件（`off` / `on`・マクロは ON のまま）
       `windows`      … モメンタム無し ＋ 各窓（#592・ADR-0050）
@@ -1127,6 +1161,7 @@ def build_conditions(windows: list[int] | None = None,
       `fin_succession` … 株式移転の新会社の前年比を空欄のまま ＋ 前身から埋める（#1465）。他の軸は本番構成に固定
       `fin_structural` … 銀行・保険・売上の無い医薬品の空欄の行を捨てる ＋ 中央値で埋める（#1466）。他の軸は本番構成に固定
       `fin_period`  … 12 か月でない決算を今の VIEW のまま ＋ 年換算・ROE 系の Zスコアを空欄（#1478）。他の軸は本番構成に固定
+      `fin_rows_fallback` … 通期のみ ＋ 通期＋空欄の無い TTM 行（#1530）。他の軸は本番構成に固定・M-2 と M-6 の両方が要る
 
     `inner_cv_purge` / `inner_cv_score` / `valid_split` / `subsample` の `Cond` は2条件で違うが、違うのは CV へ渡す opts だけで、
     パネルの鍵からは外す（`panel_cond`）。`models` を渡したときはその軸を持つモデルだけであることを確かめる。
@@ -1167,7 +1202,7 @@ def build_conditions(windows: list[int] | None = None,
              ("--inner-cv-score", inner_cv_score), ("--fin-drop", fin_drop),
              ("--value-asof", value_asof), ("--macro-demean", macro_demean),
              ("--fin-succession", fin_succession), ("--fin-structural", fin_structural),
-             ("--fin-period", fin_period)]
+             ("--fin-period", fin_period), ("--fin-rows-fallback", fin_rows_fallback)]
     picked = [name for name, on in modes if on]
     if len(picked) > 1:
         raise ValueError(
@@ -1203,6 +1238,13 @@ def build_conditions(windows: list[int] | None = None,
         # 行の基準だけを差し替える。他の軸はすべて本番構成（モメンタム OFF・マクロ ON・
         # 交互作用と列数はプラグインの既定）＝決定9 は「本番の断面に TTM を足すか」を問う。
         return {src: Cond(False, MOM_WINDOW, fin_rows=src) for src in FIN_ROWS_CONDS}
+    if fin_rows_fallback:
+        # `fin_rows` の TTM 側から、空欄のある TTM 行を除くだけ（#1530）。他の軸はすべて本番構成。
+        if models and set(models) != set(TTM_FALLBACK_MODELS):
+            raise ValueError(f"--fin-rows-fallback は M-2 と M-6（{', '.join(TTM_FALLBACK_MODELS)}）を必ず両方測る。採否は"
+                             "両方の結果で決め、M-1 はパネルが別物（#1530・docs/prereg/ttm-fallback.md）")
+        return {name: Cond(False, MOM_WINDOW, fin_rows="with_ttm" if fallback else "annual", ttm_fallback=fallback)
+                for name, fallback in TTM_FALLBACK_CONDS.items()}
     if demean_target:
         # 目的変数だけを差し替える。他の軸はすべて本番構成（モメンタム OFF・マクロ ON・
         # 交互作用と列数はプラグインの既定・通期のみ）＝「本番の M-1 の学習目標を変えたら」を問う。
@@ -1369,6 +1411,7 @@ def base_of(conds: dict[str, Cond], default_max_features: int | None = None) -> 
     （比較の向きが読み手に伝わればよく、どれを選んでも母集団は同じ）。
 
     行の基準モードの分母も**本番の構成**（`annual`）。TTM を足したときに本番から何が変わるかを見る。
+    空欄のある TTM 行を通期へ戻すモード（#1530）の分母も同じ `annual`。
     目的変数モードの分母も**本番の構成**（`raw`）。この軸も母集団を動かさない。
     財務の空欄モードの分母も**本番の構成**（`drop`）。こちらは母集団を広げる側が本番ではないが、
     `drop` 側は `nan` 側に含まれる＝分母に置いた側が「母集団の狭い側」になる点に注意（共通域で揃える）。
@@ -1435,7 +1478,8 @@ MODE_SUFFIX: dict[str, str] = {"default": "", "windows": "", "macro": "_macro",
                                "macro_demean": "_macro_demean",
                                "fin_succession": "_fin_succession",
                                "fin_structural": "_fin_structural",
-                               "fin_period": "_fin_period"}
+                               "fin_period": "_fin_period",
+                               "fin_rows_fallback": "_fin_rows_fallback"}
 
 
 def mode_of(windows: list[int] | None = None, macro: bool = False,
@@ -1448,7 +1492,7 @@ def mode_of(windows: list[int] | None = None, macro: bool = False,
             earnings_yield: bool = False, inner_cv_score: bool = False,
             fin_drop: bool = False, value_asof: bool = False, macro_demean: bool = False,
             fin_succession: bool = False, fin_structural: bool = False,
-            fin_period: bool = False) -> str:
+            fin_period: bool = False, fin_rows_fallback: bool = False) -> str:
     """測定モードの名前を返す（`build_conditions` と同じ引数から1箇所で導出する）。
 
     **#615 で足した2モードは、ここを持たないまま別モードの名前で出力されていた**——
@@ -1465,6 +1509,8 @@ def mode_of(windows: list[int] | None = None, macro: bool = False,
         return "max_features"
     if fin_rows:
         return "fin_rows"
+    if fin_rows_fallback:
+        return "fin_rows_fallback"
     if demean_target:
         return "demean_target"
     if risk_axis:
@@ -1520,6 +1566,9 @@ _AXIS_VERDICTS: dict[str, tuple[str, str]] = {
                 "no window beat the no-momentum baseline"),
     "fin_rows": ("FIN ROWS AXIS",
                  "with_ttm did not beat the annual-only baseline"),
+    # 共通域は通期側の行の全部（annual 側 ⊂ ttm_fallback 側）。採否は事前登録の規則で読む——この行は差が残ったかだけを言う（#1530）。
+    "fin_rows_fallback": ("FIN ROWS FALLBACK AXIS [incomplete TTM rows fall back to annual; judged by docs/prereg/ttm-fallback.md]",
+                          "adding only the complete TTM rows did not beat the annual-only baseline"),
     "demean_target": ("DEMEAN TARGET AXIS",
                       "the month-demeaned target did not beat the raw target"),
     # 共通域は財務が揃った行だけ（drop 側 ⊂ nan 側）。空欄の社に予測が出る効果は raw の水準で読む（#938）。
@@ -1768,6 +1817,42 @@ def complete_ttm_rows(annual: dict, with_ttm: dict, features: list[str]) -> tupl
     have = {(ec, _iso(r.period_end)) for ec, rows in annual.items() for r in rows}
     ttm = [r for ec, rows in with_ttm.items() for r in rows if (ec, _iso(r.period_end)) not in have]
     return len(ttm), sum(1 for r in ttm if all(getattr(r, f, None) is not None for f in features))
+
+
+def incomplete_ttm_keys(annual: dict, with_ttm: dict, features: list[str]) -> set[tuple[str, str]]:
+    """財務特徴量が1つでも空欄の TTM 行の (社, 期末) の集合（#1530）。
+
+    TTM 行は「通期＋TTM」側にだけある行（`complete_ttm_rows` と同じ見分け方）。**通期の行は空欄があっても入らない**——
+    通期の行まで除くと、その社はさらに1年前の決算で測られる。渡すのは 0 埋め・差し替えの後の財務（`build_fin_sources`
+    の出力）。月末の株価で計算する材料（`value_sources`）が無いことは見ない: 材料の無い行は落ちず、元の値のまま残る。
+    """
+    have = {(ec, _iso(r.period_end)) for ec, rows in annual.items() for r in rows}
+    return {(ec, _iso(r.period_end)) for ec, rows in with_ttm.items() for r in rows
+            if (ec, _iso(r.period_end)) not in have and any(getattr(r, f, None) is None for f in features)}
+
+
+def fall_back_to_annual(annual: dict, with_ttm: dict, raw_with_ttm: dict, features: list[str]) -> tuple[dict, dict, int]:
+    """空欄のある TTM 行を「通期＋TTM」の財務から除き、その月は直前の通期の行が選ばれるようにする（#1530）。
+
+    戻り値は (特徴量の財務, 時価総額の行選びが読む埋める前の財務, 除いた行数)。候補から除けば、断面の行選び
+    （`_find_applicable_fin`＝期末＋45 日で最新の行）がそのまま直前の通期の行を返す。**必ず両方から同じ行を除く**——片方
+    だけだと、同じ社の同じ月で特徴量は通期・時価総額は TTM の決算になり、例外は出ない。並びは保ち、元は書き換えない。
+    """
+    dropped = incomplete_ttm_keys(annual, with_ttm, features)
+    kept, raw_kept = ({ec: [r for r in rows if (ec, _iso(r.period_end)) not in dropped] for ec, rows in fins.items()}
+                      for fins in (with_ttm, raw_with_ttm))
+    return kept, raw_kept, len(dropped)
+
+
+def lost_base_rows(panel_base: tuple, panel_cond: tuple) -> int:
+    """基準のパネルにあって、条件のパネルに無い (ym, ec) の数（#1530）。パネルは `_build` の返り値。
+
+    空欄のある TTM 行を通期へ戻す条件では必ず 0 になる: 通期の行は1行も除かず、残す TTM 行は財務特徴量が全部そろって
+    いるので、どちらが選ばれても行は落ちない。**0 でなければ、空欄のある TTM 行がまだ選ばれている**（`--fin-rows` と
+    同じものを測ることになる）。行数の合計では、TTM 行で新しく入る社の分と相殺して見えない。
+    """
+    ids_base, ids_cond = panel_base[2], panel_cond[2]
+    return sum(len(set(ecs) - set(ids_cond.get(ym, []))) for ym, ecs in ids_base.items())
 
 
 def _same_value(a, b) -> bool:
@@ -2752,6 +2837,38 @@ def flat_prediction_periods(resid_by_ym: dict) -> list[str]:
                   if pairs and min(p for p, _y in pairs) == max(p for p, _y in pairs))
 
 
+def ttm_fallback_decision(common_results: dict, flat_periods: dict[str, list[str]],
+                          models: list[str] = TTM_FALLBACK_MODELS) -> dict:
+    """事前登録（`docs/prereg/ttm-fallback.md` §4）の判定を、共通域の期別系列から機械的に出す（#1530）。
+
+    モデルごとに rank-IC と売り側spread の差（`ttm_fallback` − `annual`）を EWC で検定する（ADR-0084・両側・
+    `TTM_FALLBACK_ALPHA`＝ADR-0051 決定9 の4検定の補正）。`flat_periods` は {"条件|モデル": 予測が全社で同じ期}
+    （`flat_prediction_periods`）で、その期の値は 0 として数える（`macro_demean_decision` と同じ・#1421）。規則:
+
+      1. どれか1つでも有意に負なら `keep`（据え置き）
+      2. 検定が出ない組（共通の期が 15 未満）があれば `undecidable`（差なしとは書かない）
+      3. 1つ以上が有意に正なら `candidate`（本番に入れる候補。切り替えるかは人が決める）
+      4. それ以外は `keep`
+
+    **規則を変えるなら文書を凍結し直す**（この関数は文書の §4 を写したもの）。
+    """
+    def _series(cond, model, key):
+        name = f"{cond}|{model}"
+        return {**(common_results[name].get(key) or {}), **{ym: 0.0 for ym in flat_periods[name]}}
+
+    tests = {f"{model}|{metric}": paired_ewc_significance(_series(TTM_FALLBACK_COND, model, key),
+                                                          _series(FIN_ROWS_BASE_COND, model, key),
+                                                          alpha=TTM_FALLBACK_ALPHA)
+             for model in models for metric, key in METRICS}
+    missing = [k for k, sig in tests.items() if sig is None]
+    worse = [k for k, sig in tests.items() if sig and sig["significant"] and sig["mean"] < 0]
+    better = [k for k, sig in tests.items() if sig and sig["significant"] and sig["mean"] > 0]
+    decision = "keep" if worse else "undecidable" if missing else "candidate" if better else "keep"
+    return {"decision": decision, "worse": worse, "better": better, "undecidable_tests": missing, "tests": tests,
+            "flat_periods": {f"{c}|{m}": flat_periods[f"{c}|{m}"] for c in TTM_FALLBACK_CONDS for m in models},
+            "alpha": TTM_FALLBACK_ALPHA}
+
+
 def macro_demean_decision(common_results: dict, flat_periods: dict[str, list[str]],
                           model: str = MACRO_DEMEAN_MODELS[0]) -> dict:
     """事前登録（`docs/prereg/macro-demean.md` §4）の判定を、共通域の期別系列から機械的に出す（#1421）。
@@ -2813,6 +2930,7 @@ PREREG_MODES: dict[str, tuple[str, str]] = {
     "--inner-cv-score": ("inner_cv_score", INNER_CV_SCORE_PREREG),
     "--value-asof": ("value_asof", VALUE_ASOF_PREREG),
     "--macro-demean": ("macro_demean", MACRO_DEMEAN_PREREG),
+    "--fin-rows-fallback": ("fin_rows_fallback", TTM_FALLBACK_PREREG),
 }
 
 
@@ -3228,6 +3346,10 @@ def main() -> None:
                     help="行の基準モード（通期のみ と 通期＋TTM を共通域で比べる・#424 子3・"
                          f"ADR-0051 決定9）。モデル既定は {','.join(FIN_ROWS_MODELS)}。"
                          "財務はキャッシュせずに読む。他モードと併用不可")
+    ap.add_argument("--fin-rows-fallback", dest="fin_rows_fallback", action="store_true",
+                    help="空欄のある TTM 行を通期の行へ戻すモード（通期のみの annual＝本番と、空欄の無い TTM 行だけを足した "
+                         f"ttm_fallback を共通域で比べる・#1530）。モデルは {','.join(TTM_FALLBACK_MODELS)} の両方。財務は"
+                         f"キャッシュせずに読む。--prereg {TTM_FALLBACK_PREREG} と --prereg-sha が必須。他モードと併用不可")
     ap.add_argument("--risk-axis", dest="risk_axis", action="store_true",
                     help="U = μ − λR の R を振る（#709）。mu_only / r2 / r_macro の3条件を"
                          "同一パネル・同一 CV で比べる。分母は各モデルの画面の既定の並び"
@@ -3347,6 +3469,8 @@ def main() -> None:
         default_models = MAXFEAT_MODELS
     elif args.fin_rows:
         default_models = FIN_ROWS_MODELS
+    elif args.fin_rows_fallback:
+        default_models = TTM_FALLBACK_MODELS
     elif args.demean_target:
         default_models = DEMEAN_MODELS
     elif args.risk_axis:
@@ -3423,7 +3547,8 @@ def main() -> None:
                                  macro_demean=args.macro_demean,
                                  fin_succession=args.fin_succession,
                                  fin_structural=args.fin_structural,
-                                 fin_period=args.fin_period)
+                                 fin_period=args.fin_period,
+                                 fin_rows_fallback=args.fin_rows_fallback)
     except ValueError as e:
         raise SystemExit(str(e))
     require_earnings_yield_for_value_asof(conds, models)
@@ -3484,7 +3609,7 @@ def main() -> None:
                    fin_drop=args.fin_drop, value_asof=args.value_asof,
                    macro_demean=args.macro_demean, fin_succession=args.fin_succession,
                    fin_structural=args.fin_structural,
-                   fin_period=args.fin_period)
+                   fin_period=args.fin_period, fin_rows_fallback=args.fin_rows_fallback)
     default_out = f"momentum_gate{MODE_SUFFIX[mode]}.json"
     if mode == "risk_axis" and models != RISK_MODELS:
         # M-1 と M-6 は分母が違い別々に回す（#808）。同じファイルへ書くと後の run が前の結果を消す。
@@ -3522,7 +3647,7 @@ def main() -> None:
         companies: dict = {}
         for src in [x for x in FIN_ROW_SOURCES if any(c.fin_rows == x for c in conds.values())]:
             with use_fin_rows(src):
-                fins[src], companies = _load_financials(db, use_cache=(mode != "fin_rows"))
+                fins[src], companies = _load_financials(db, use_cache=(mode not in TTM_MODES))
             n_rows = sum(len(rows) for rows in fins[src].values())
             print(f"panel src[{src}]: fin_cos={len(fins[src])} fin_rows={n_rows} "
                   f"companies={len(companies)}", flush=True)
@@ -3569,7 +3694,7 @@ def main() -> None:
             index_calendar = S.pressure_calendar(IE.STEPS_2022)
             print(f"[train_exclude_index] {TRAIN_EXCLUDE_INDEX_GROUP}: members={len(index_members)} "
                   f"pressure days={len(index_calendar)}", flush=True)
-        if mode == "fin_rows":
+        if mode in TTM_MODES:
             if not ttm_rows or ttm_rows <= 0:
                 raise SystemExit(
                     f"中止: 通期＋TTM 側に TTM 行が読めていません（差 {ttm_rows} 行）。"
@@ -3602,17 +3727,27 @@ def main() -> None:
         fin_srcs, de_nulled_rows, fin_filled_by_rows = build_fin_sources(conds, kinds, fins, fill_sources,
                                                                           ey_sources, succession_sources,
                                                                           period_sources)
-        if mode == "fin_rows":
+        ttm_fallback_info: dict = {}     # 空欄のある TTM 行を通期へ戻すモード（#1530）だけが使う
+        if mode in TTM_MODES:
+            ttm_cond = next(c for c in conds.values() if c.fin_rows == "with_ttm")
             for kind in kinds:
                 features = coerce_params(get_plugin("macro_risk_return" if kind == "m1" else "macro_gbdt")
                                          .params_schema(), {})["fin_features"]
-                n_ttm, n_complete = complete_ttm_rows(
-                    *(fin_srcs[fin_source_key(conds[src], kind)] for src in FIN_ROWS_CONDS), features)
-                print(f"[fin_rows/{kind}] ttm rows with every financial feature present: {n_complete} / {n_ttm}",
+                annual_src = fin_srcs[fin_source_key(conds[FIN_ROWS_BASE_COND], kind)]
+                ttm_key = fin_source_key(ttm_cond, kind)
+                n_ttm, n_complete = complete_ttm_rows(annual_src, fin_srcs[ttm_key], features)
+                print(f"[{mode}/{kind}] ttm rows with every financial feature present: {n_complete} / {n_ttm}",
                       flush=True)
                 if not n_complete:
                     raise SystemExit(f"中止: 財務特徴量がそろった TTM 行が1行もありません（{kind}・TTM 行 {n_ttm}）。"
                                      "TTM 行が断面へ1行も入らないまま比べることになる（#1444）")
+                if ttm_cond.ttm_fallback:
+                    # 時価総額の行選びは埋める前の財務（`fins`）を読むので、両方を差し替える（#1530）
+                    fin_srcs[ttm_key], fins[ttm_cond.fin_rows], n_dropped = fall_back_to_annual(
+                        annual_src, fin_srcs[ttm_key], fins[ttm_cond.fin_rows], features)
+                    ttm_fallback_info[kind] = {"dropped_rows": n_dropped, "kept_rows": n_complete}
+                    print(f"[{mode}/{kind}] incomplete ttm rows removed (those months use the annual row): "
+                          f"{n_dropped}", flush=True)
         built: dict[tuple, tuple] = {}
         for cond, c in conds.items():
             # 鍵は CV だけに効く欄を外した `Cond`（#971）。内側 CV のモードは2条件で1枚を共有する。
@@ -3637,7 +3772,7 @@ def main() -> None:
                 head = ", ".join(feats[:_FEATURE_PREVIEW])
                 more = f", +{len(feats) - _FEATURE_PREVIEW}" if len(feats) > _FEATURE_PREVIEW else ""
                 print(f"[{cond}/{kind}] mw={c.momentum_window if c.use_momentum else '-'} "
-                      f"rows={c.fin_rows} "
+                      f"rows={c.fin_rows}{'(complete only)' if c.ttm_fallback else ''} "
                       f"macro={'on' if c.use_macro else 'off'} "
                       f"inter={'on' if c.build_interactions else 'off'} "
                       f"maxfeat={c.max_features or '-'} "
@@ -3669,7 +3804,7 @@ def main() -> None:
         # 行の基準モードでは、切替が**断面まで届いたか**を確かめてから CV に入る。TTM 行が
         # 表にあっても1行も選ばれなければ両条件は同じパネルで、「差なし」だけが残る。
         changed_rows: dict[str, int] = {}
-        if mode == "fin_rows":
+        if mode in TTM_MODES:
             for cond in conds:
                 if cond == base:
                     continue
@@ -3682,6 +3817,19 @@ def main() -> None:
                 raise SystemExit(
                     f"中止: 行の基準を切り替えても特徴量が1行も変わっていません {changed_rows}。"
                     "TTM 行が as-of の選択で1行も選ばれていない可能性がある")
+        # 空欄のある TTM 行を戻すモードでは、通期側の行が1行も失われていないことも確かめる（#1530）。間引いた回
+        # （--smoke・--stride）は月の中の並びで社を間引くので、2条件で残る社がずれる＝照合しない。
+        if mode == "fin_rows_fallback":
+            for kind in kinds:
+                n_base, n_cond = (stats[f"{c}|{kind}"]["samples"] for c in (base, TTM_FALLBACK_COND))
+                lost = lost_base_rows(panels[(base, kind)], panels[(TTM_FALLBACK_COND, kind)]) if args.stride == 1 else None
+                ttm_fallback_info[kind].update(samples={base: n_base, TTM_FALLBACK_COND: n_cond}, lost_base_rows=lost)
+                print(f"[{mode}/{kind}] samples {base}={n_base} {TTM_FALLBACK_COND}={n_cond} "
+                      f"{base} rows missing from {TTM_FALLBACK_COND}: {'not checked (thinned)' if lost is None else lost}",
+                      flush=True)
+                if lost:
+                    raise SystemExit(f"中止: 空欄のある TTM 行が通期の行へ戻っていません（{kind}: {base} の {lost} 行が "
+                                     f"{TTM_FALLBACK_COND} に無い）")
 
         # 割安の指標のモードも同じ（#1420）。作り直した値が1行も違わなければ「差なし」だけが残る。
         if mode == "value_asof":
@@ -3980,7 +4128,7 @@ def main() -> None:
                for cond in conds for kind in kinds}
     cparts: dict[str, tuple] = {}
     cruns: dict[str, dict] = {}
-    flat_periods: dict[str, list[str]] = {}     # `macro_demean` だけが使う（#1421）
+    flat_periods: dict[str, list[str]] = {}     # `macro_demean`（#1421）と `fin_rows_fallback`（#1530）だけが使う
     cran: dict[tuple, tuple] = {}       # 共通月パネルでも `Cond` 単位に畳む（上と同じ理由）
     for cond in conds:
         for kind in kinds:
@@ -4000,7 +4148,7 @@ def main() -> None:
                                                                  index_calendar))
                 cran[memo] = (fresh, fresh.pop("_parts"))
             out, part = cran[memo]
-            if mode == "macro_demean":
+            if mode in ("macro_demean", "fin_rows_fallback"):
                 # 判定が 0 として数える期。規模の中立化の前の予測で見る（#1421）。
                 flat_periods[f"{cond}|{model}"] = flat_prediction_periods(part[0])
             if m6_production_post(model, mode):
@@ -4184,6 +4332,21 @@ def main() -> None:
         print(f"=== preregistered decision ({VALUE_ASOF_PREREG}) === {prereg_decision['decision']} "
               f"(worse: {', '.join(prereg_decision['worse']) or '-'} / "
               f"cannot judge: {', '.join(prereg_decision['undecidable_tests']) or '-'})", flush=True)
+    if mode == "fin_rows_fallback":
+        # 事前登録の判定（EWC・上の表とは検定が違う）と、参考の上位10社超過（検定しない・ADR-0069・#1530）。
+        prereg_decision = ttm_fallback_decision(common_results, flat_periods, models)
+        print("\n=== periods where every company gets the same prediction (counted as 0 below) === "
+              + " ".join(f"{name}={len(yms)}" for name, yms in prereg_decision["flat_periods"].items()), flush=True)
+        print_prereg_tests(TTM_FALLBACK_PREREG, TTM_FALLBACK_ALPHA, prereg_decision["tests"])
+        top_k_reference = {m: top_k_paired_reference(common_results[f"{TTM_FALLBACK_COND}|{m}"],
+                                                     common_results[f"{base}|{m}"], OPERATIONAL_TOP_K) for m in models}
+        print(f"=== reference (not tested): top-{OPERATIONAL_TOP_K} excess return {TTM_FALLBACK_COND} - {base} "
+              + " ".join(f"{m}={_num(r['mean_diff'])}(n={r['n_common']})" for m, r in top_k_reference.items())
+              + " ===", flush=True)
+        print(f"=== preregistered decision ({TTM_FALLBACK_PREREG}) === {prereg_decision['decision']} "
+              f"(better: {', '.join(prereg_decision['better']) or '-'} / "
+              f"worse: {', '.join(prereg_decision['worse']) or '-'} / "
+              f"cannot judge: {', '.join(prereg_decision['undecidable_tests']) or '-'})", flush=True)
     if mode == "macro_demean":
         # 事前登録の判定（EWC）と、参考（判定に使わない）の「月平均を引いて取り戻した分」と上位10社超過（#1421）。
         prereg_decision = macro_demean_decision(common_results, flat_periods)
@@ -4359,7 +4522,8 @@ def main() -> None:
                               "value_asof": c.value_asof,
                               "fin_succession": c.fin_succession,
                               "fin_structural": c.fin_structural,
-                              "fin_period": c.fin_period}
+                              "fin_period": c.fin_period,
+                              "ttm_fallback": c.ttm_fallback}
                        for name, c in conds.items()},
         "mode": mode,
         "base_cond": base,
@@ -4371,6 +4535,8 @@ def main() -> None:
         # 行の基準モードの健全性（#424 子3）。他モードでは None / 空。
         "ttm_rows": ttm_rows,
         "changed_rows": changed_rows,
+        # 空欄のある TTM 行を通期へ戻すモード（#1530）。{種別: {dropped_rows, kept_rows, samples, lost_base_rows}}。他モードでは空。
+        "ttm_fallback": ttm_fallback_info,
         "fin_nan_samples": fin_nan_samples,
         # 財務の空欄の内訳（#916）。{"条件|モデル": {群: 指標}}。他モードでは空。
         "fin_blank_groups": FIN_BLANK_GROUPS if mode == "fin_nan" else {},

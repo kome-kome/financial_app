@@ -384,6 +384,20 @@ JOBS: dict[str, Job] = {
         measured_min=47.5,
         parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
     ),
+    # 空欄のある TTM 行を通期の行へ戻す形（#1530）。**積むのは #1531**（結果の採否は人が決める）。
+    "gate:ttm-fallback": Job(
+        name="gate_ttm_fallback",
+        argv=("{python}", "-m", "scripts.momentum_gate", "--fin-rows-fallback",
+              "--stride", "1", "--allow-full-pull", "--refresh-cache",
+              "--prereg", "docs/prereg/ttm-fallback.md",
+              "--prereg-sha", "1c0c8d090a9f2089ec3a1ec5fbc208572957849ddb432568a9bf1be488e1ec3a"),
+        why="M-2 / M-6 の学習パネルで、通期の行だけ（annual＝本番）と、財務特徴量が全部そろった TTM 行だけを足して空欄のある"
+            "月は通期の行を使う形（ttm_fallback）を共通域で比べる（#1530・ADR-0051）。判定は事前登録の規則（EWC・4検定・"
+            "alpha 0.0125）。TTM 行が届かない・通期側の行が失われたときは非0で止まり、凍結値が合わなければ exit 2。",
+        # 見積り。2 条件で `financial_metrics_with_ttm` を読み直す形が同じ `gate:ttm` の実測（2026-12-16・47.5 分）を借りた。
+        measured_min=47.5,
+        parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
+    ),
     # #900 の後、IFRS の約3割と US-GAAP の全社で営業利益などが空欄になり、M-2/M-6 から丸ごと外れる。
     # 空欄を NaN で通すか（#916）を測る道具（#938）。**積むのは人**（#918 の取り直しの完了後）。
     "gate:fin-nan": Job(
