@@ -1,8 +1,10 @@
 """仮想運用（#1424・ADR-0085）。予測も株価もすべて作り物。"""
 import os
 import random
+import re
 import sys
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -74,6 +76,38 @@ class TestSameRuleAsTheReplay:
         assert V.tie_order("2027-01", "E1") == R.tie_order("2027-01", "E1")
         assert V.S2 == prediction_snapshots.S2_SOURCE
         assert set(V.LEGS) <= set(prediction_snapshots.MU_SOURCES)
+
+
+class TestReviewWindow:
+    """実際の売買を見直す時期（朝の画面の 1 行目・#1539 / ADR-0091）。"""
+
+    @pytest.mark.parametrize("today, is_open, start, end", [
+        ("2027-01-15", False, "2027-02-26", "2027-03-04"),    # 見直しの無い月の平日
+        ("2027-02-25", False, "2027-02-26", "2027-03-04"),    # 最終営業日の前の日
+        ("2027-02-26", True,  "2027-02-26", "2027-03-04"),    # 最終営業日（2/28 は日曜なので金曜）
+        ("2027-02-28", True,  "2027-02-26", "2027-03-04"),    # 期間の中の土日
+        ("2027-03-04", True,  "2027-02-26", "2027-03-04"),    # 5 営業日目
+        ("2027-03-05", False, "2027-05-31", "2027-06-04"),    # 6 営業日目からは、次の時期を出す
+        ("2026-12-04", True,  "2026-11-30", "2026-12-04"),    # 月末が平日。月をまたぐ
+        ("2026-12-23", False, "2027-02-26", "2027-03-04"),    # 年をまたいで次を探す
+        ("2028-02-29", True,  "2028-02-29", "2028-03-06"),    # うるう年
+    ])
+    def test_opens_on_the_last_business_day_for_five_business_days(self, today, is_open, start, end):
+        assert V.review_window(date.fromisoformat(today)) == {
+            "open": is_open, "start": date.fromisoformat(start), "end": date.fromisoformat(end)}
+
+    def test_the_months_are_one_rebalance_apart(self):
+        """仮想運用の入れ替えの間隔（3 か月）と、実際の見直しの間隔が食い違わない。"""
+        ms = V.REVIEW_CALENDAR_MONTHS
+        assert all((b - a) % 12 == V.REBALANCE_MONTHS for a, b in zip(ms, ms[1:] + ms[:1]))
+
+    @pytest.mark.parametrize("path", ["docs/VISION.md", "CONTEXT.md", "templates/analysis.html", "templates/guide.html"])
+    def test_the_documents_state_the_same_period(self, path):
+        """決まりは文書と画面にも書いてある。定数だけ・文だけを変えると、画面の 1 行目と説明が食い違う。"""
+        text = (Path(__file__).resolve().parent.parent / path).read_text(encoding="utf-8")
+        months = "・".join(map(str, V.REVIEW_CALENDAR_MONTHS))
+        assert f"{months} 月の最終営業日から {V.REVIEW_BDAYS} 営業日" in text
+        assert not re.search(r"\d+・\d+・\d+・\d+ 月の末", text), "期間の長さが分からない古い書き方"
 
 
 class TestNoLookAhead:
