@@ -18,17 +18,15 @@ notify-failure でも macro-health でも拾えない。ADR-0031 が防ごうと
 ## ステップの並び
 
     vacuum → deps_smoke → deps_smoke_wsl → price_suffix → factor_premia
-      → model_macro_transformer（M-7・WSL2）→ tune:macro_dlm（M-3）
+      → model_macro_transformer（M-7・WSL2）→ tune:macro_risk_return（M-1）→ tune:macro_dlm（M-3）
 
 **M-2（macro_gbdt）の探索はここに無い**（#1118・ADR-0070 決定 5）。日中枠の残りで固定の候補集合を
 回し切る「探索の周回」（`scripts/run_daytime.py` の `tune_cycle:macro_gbdt`・#1114）が唯一の更新経路。
 月次は締切で 150 件中 73 件ほどしか測れずに本番の設定を書いていた。
 
-**M-1（macro_risk_return）の探索もここに無い**。実測 約752分で窓（960分）に入らない。
-「完走見込みのあるステップにだけ予算を与える」を原則に、`scripts/run_monthly_m1.py`
-（毎月2日 01:00）へ切り出した（#584）。**#638・ADR-0054 で打ち切りは全損ではなくなったが、
-この切り出しは覆さない**——畳んで残るのは探索空間の一部を見た結果であって、毎月それでよい
-わけではない。
+**M-1（macro_risk_return）の探索は #1514 でここへ戻した**。288 候補・約752分だった頃は窓に入らず専用タスクへ
+出していたが（#584）、効かない軸を外して候補が 1 つになり、実測は 1.1分（2026-12-03）。軸を足して候補が
+増えたら、この前提（`tests/test_run_monthly.py` が縛る）から見直す（ADR-0046 の追記）。
 
 `deps_smoke` は**重い依存を import できるかだけを確かめる軽いステップ**。2026-09-01 の初実走で
 Smart App Control が未評価の jaxlib DLL を初回ロードで弾き、`macro_beta` が exit=1 で落ちた
@@ -43,14 +41,11 @@ Control が jaxlib の部品を止め続けたため。WSL の venv で jax が�
 置かないのは、暦が仕事をキューの先頭へ割り込ませるもので「並走に敏感でない収集」に限る決まりだから
 （ADR-0056）。M-7 の学習は並走で保存する順位が変わりうる。月次は人のいない夜中に1本ずつ回る。
 
-残りは2つの制約の積:
-
-1. **依存順**: `macro_beta_loadings` は M-1（`macro_risk_return`）の入力なので、
-   推論が tune より先。
-2. **軽い順**: 途中で打ち切られても先に終わったものは当月分が揃う（`nightly_scores.py`
-   の `NIGHTLY_MODELS` と同じ思想）。実測 factor_premia は約2分、tune は GHA で
-   300〜355分の timeout を積んでいた。tune の中では M-1 を先に置く——止まって困る
-   度合いが最も高いのが M-1 の μ̂ だから。
+残りは**軽い順**: 途中で打ち切られても先に終わったものは当月分が揃う（`nightly_scores.py`
+の `NIGHTLY_MODELS` と同じ思想）。実測 factor_premia は約2分、M-1 の探索は約1分、M-3 の探索は300分台。
+探索（`TUNE_MATRIX`）は軽い M-1 も含めて M-7 の後ろにまとめて置く。
+`macro_beta` の推論（毎月2日）との前後は問わない——M-1 の探索は `macro_beta_loadings` を読まない
+（読んでいたのは `--persist-scores` の最終 execute だけで、#1179 で渡すのをやめた）。
 
 `vacuum` を先頭に置くのは、**ACCESS EXCLUSIVE ロックを取るから**である。後ろに置くと
 tune が長引いたぶんだけ実行機会が減り、上限（既定16時間）で打ち切られると一度も走らない。
@@ -105,12 +100,12 @@ KEY_LAST_SUCCESS = "monthly_last_success"
 ISSUE_LABELS = bc.ISSUE_LABELS
 
 # tune の matrix（GHA の tune-hyperparameters.yml から移設）。
-# (モデル名, 探索戦略, 追加引数) — 並びがそのまま実行順になる。
+# (モデル名, 探索戦略, 何を保存するか) — 並びがそのまま実行順になる。
 TUNE_MATRIX: tuple[tuple[str, str, tuple[str, ...]], ...] = (
-    # **M-1（macro_risk_return）はここに無い**——実測 2.61分/件 × 288件 ＝ 約752分で月次の窓に
-    # 入らない。`scripts/run_monthly_m1.py`（毎月3日・`TRIGGER_DAY`）へ切り出した（#584）。中途半端な予算は
-    # #638 以後も「毎月ごく一部しか見ない探索」になるだけで、切り出しの根拠は変わらない。
-    ("macro_dlm", "grid", ()),
+    # M-1 は軸なし・1 候補（#1514 で専用タスクから戻した）。**`--persist-scores` は渡さない**——M-1 の execute は
+    # 何も保存せず（`writes = ()`）、μ̂ と as-of は macro_beta 推論バッチ（run_monthly_beta.py）が作る（#1179）。
+    ("macro_risk_return", "grid", ("--persist",)),
+    ("macro_dlm", "grid", ("--persist", "--persist-scores")),
     # **M-2（macro_gbdt）は #1118 で外した**。日中枠の探索の周回（`run_daytime.CYCLE_ARGV`）が唯一の更新経路で、
     # 固定の候補集合（random・150 件・確かめ直す段）の唯一の源は `run_daytime.JOBS["tune:macro_gbdt"]`。
     # ここへ戻すと、締切で途中まで測った結果と周回の結果が同じ `plugin_tuned_params` を書き合う。
@@ -160,8 +155,7 @@ TRIGGER_TIME = "01:00"
 # 予算は 180分で、増やす空きも窓に無かった（Σ863 + マージン30）。所要が縮む見込みが無いことは
 # #600 で確定している（`target_accept` を下げる案も `max_tree_depth` を上げる案も実測で棄却・
 # そもそも「1023 への張り付き」は上限ではなく深さ10の U ターンだった）。
-# 実体は `scripts/run_monthly_beta.py`（毎月2日 01:00）。**M-1 探索より前**でなければ
-# ならないので、`run_monthly_m1.py` は2日から3日へずらしてある。
+# 実体は `scripts/run_monthly_beta.py`（毎月2日 01:00）。
 BUDGET_MIN: dict[str, float] = {
     # 実測 0.3分（2026-09-01 の初実走・DB 839→831MB）／0.25分（2026-08-25 の手動 1回目）。
     # ADR-0040 は「予算値は実測が出たら見直す。特に vacuum はローカルでの実測を持っていない」
@@ -190,6 +184,9 @@ BUDGET_MIN: dict[str, float] = {
     # 読み込みが重くなりうる。実測の唯一の源は `run_daytime.JOBS["model:macro_transformer"].measured_min`
     # （書き写さない）で、`tests/test_run_monthly.py` がこの予算との余裕を照合する。
     M7_STEP: 60,
+    # 実測 1.1分（2026-12-03・候補 1 つ）、候補が 6 つだった 2026-10-03 でも 5.0分。探索は締切の 15分前
+    # （`hyperparameter_search.FINAL_RESERVE_MIN`）に畳むので、30分のうち探索が使えるのは 15分。
+    "tune:macro_risk_return": 30,
     # 実測 1.04分/件（クリーンな状態・12候補）〜1.26分/件（9/1 実走・M-1 と同居でメモリ枯渇下）。
     # 294件で 306〜369分。**9/1 の打ち切り（exit=124・199/294 まで）は当時の予算 250分での
     # 話**で、400分での結果ではない——その後 #584 で M-1 が出ていったぶんを 400 へ振ってある。
@@ -204,7 +201,7 @@ BUDGET_MIN: dict[str, float] = {
     "tune:macro_dlm": 500,
     # **`tune:macro_gbdt`（340分）は #1118 で外した**（M-2 は日中枠の探索の周回へ・ADR-0070 決定 5）。返った 340分は
     # どのステップにも回さず窓の余白に残す（M-3 の 500分は実測に約 36% の余裕があり、増やす根拠の実測が無い）。
-    # M-7 と WSL の import 確認（#1342）で 65分足した。Σ 625 ＋ マージン 30 ＝ 655 ≤ 窓 960。
+    # M-7 と WSL の import 確認（#1342）で 65分、M-1 の探索（#1514）で 30分足した。Σ 655 ＋ マージン 30 ＝ 685 ≤ 窓 960。
 }
 
 SPEC = bc.BatchSpec(
@@ -221,7 +218,7 @@ SPEC = bc.BatchSpec(
 
 
 def steps_for(python: str) -> tuple[Step, ...]:
-    """実行するステップ列。**順序に意味がある**（依存順 ∧ 軽い順・モジュール docstring 参照）。"""
+    """実行するステップ列。**順序に意味がある**（軽い順・モジュール docstring 参照）。"""
     steps: list[Step] = [
         Step("vacuum", (python, "_pipeline_vacuum.py"),
              why="stock_price_daily / stock_price_weekly の index bloat 回収と "
@@ -272,13 +269,16 @@ def steps_for(python: str) -> tuple[Step, ...]:
                  "止め続けたので WSL2 で回す（ADR-0080）。M-3 の探索（数百分）より軽いので前に置く",
              runner=bc.RUNNER_WSL),
     ]
-    for model, strategy, extra in TUNE_MATRIX:
+    for model, strategy, persist in TUNE_MATRIX:
         steps.append(Step(
             f"tune:{model}",
             (python, "hyperparameter_search.py", "--model", model,
-             "--strategy", strategy, *extra,
-             "--objective", "rank_ic", "--persist", "--persist-scores", "--seed", "0"),
-            why=f"{model} の best params 探索と mu-hat の永続化（--persist-scores）"))
+             "--strategy", strategy,
+             "--objective", "rank_ic", *persist, "--seed", "0"),
+            why=(f"{model} の best params 探索（--persist）と mu-hat の永続化（--persist-scores）"
+                 if "--persist-scores" in persist else
+                 f"{model} の base params と rank-IC を plugin_tuned_params へ書く（--persist）。"
+                 "watchdog の足跡と分析画面の初期値になる")))
     # 予算は**名前で引く**（Step の定義に直書きしない）。ステップを足して `BUDGET_MIN` へ
     # 入れ忘れると `budget_min=None` のまま残り、`window_problem` が CI で落とす（#530）。
     # 直書きだと「予算を付け忘れた」ことを機械的に検出できない。

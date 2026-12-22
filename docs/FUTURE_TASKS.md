@@ -81,7 +81,7 @@ Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'python.exe' -and $_.
 
 判定を書き換えたら、0件だけでなく**陽性も確かめる**（#823 の検証はバッチが止まっている時間帯だけで、陽性を一度も見ていなかった）。
 
-- 1 の名前の絞り込み: `State` の条件だけ外して実行し、`daytime` / `monthly` / `monthly-beta` / `monthly-m1` / `nightly` の5本が出て、`backup` / `watchdog` が出ないこと
+- 1 の名前の絞り込み: `State` の条件だけ外して実行し、`daytime` / `monthly` / `monthly-beta` / `nightly` の4本が出て、`backup` / `watchdog` が出ないこと
 - 2: 引数に `scripts.run_daytime` という文字列を含むだけで何もしない python を下のように立て、行が出ること、60秒後に自然に終わったら消えることを見る。**本物の `scripts.run_daytime` は起動しない**（日中キューを実際に消費する）
 
 ```powershell

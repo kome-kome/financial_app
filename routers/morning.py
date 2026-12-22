@@ -187,7 +187,7 @@ def _mu_driver(mu_source: str) -> tuple[Optional[str], Optional[str]]:
     **推測しない。** 以前は「既定の macro_enet なら夜間、それ以外は月次」と決め打ちしていた。
     引くのは `MU_PRODUCER_OVERRIDES`（μ̂ を作るバッチがプラグインを回すバッチと違う源）→
     `HEAVY_AUTOMATION` の順。M-1 の μ̂ は macro_beta 推論バッチ（`run_monthly_beta.py`）が作り、
-    M-1 の探索（`run_monthly_m1.py`）は何も保存しない（#1179。以前はこちらを案内していた）。
+    月次バッチの M-1 探索は μ̂ を保存しない（#1179。以前はこちらを案内していた）。
     コマンドはスクリプト名から導く（コマンドの対応表を書くと登録簿と二重管理になる）。
     `exempt:` や未登録の producer は自動で前進させる経路が無いので `(None, None)`。
     """

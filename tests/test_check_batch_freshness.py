@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import batch_freshness as bf
 from scripts import check_batch_freshness as cbf
 from scripts import (run_backup, run_daytime, run_monthly, run_monthly_beta,
-                     run_monthly_m1, run_nightly, run_render_sync)
+                     run_nightly, run_render_sync)
 
 ROOT = Path(__file__).resolve().parent.parent
 NOW = datetime(2026, 8, 26, 11, 0, 0, tzinfo=timezone.utc)      # JST 20:00 = watchdog の起動時刻
@@ -63,8 +63,6 @@ def settings(monkeypatch, tmp_path):
         run_monthly.KEY_LAST_SUCCESS: _iso(90 * 24),   # #512 で成功はずっと古い（正常）
         run_monthly_beta.KEY_LAST_RUN: _iso(25 * 24),
         run_monthly_beta.KEY_LAST_SUCCESS: _iso(25 * 24),
-        run_monthly_m1.KEY_LAST_RUN: _iso(25 * 24),
-        run_monthly_m1.KEY_LAST_SUCCESS: _iso(25 * 24),
         run_backup.KEY_LAST_RUN: _iso(24.0),          # 週次（閾値 170時間）
         run_backup.KEY_LAST_SUCCESS: _iso(24.0),
         run_daytime.KEY_LAST_RUN: _iso(24.0),         # 平日（閾値 72 + 8 = 80時間）
@@ -555,7 +553,7 @@ class TestEveryLocalBatchIsWatched:
     def test_the_table_covers_the_run_scripts_on_disk(self):
         """`scripts/run_*.py` が増えたら監視表も増える（ADR-0031 型の穴を塞ぐ）。"""
         found = {p.stem for p in (ROOT / "scripts").glob("run_*.py")}
-        assert found == {"run_nightly", "run_monthly", "run_monthly_beta", "run_monthly_m1",
+        assert found == {"run_nightly", "run_monthly", "run_monthly_beta",
                          "run_backup", "run_daytime", "run_render_sync"}, (
             f"ローカル駆動バッチが増減した: {found}。cbf.WATCHED を見直すこと")
 
@@ -643,7 +641,7 @@ class TestProducerThresholdIsDerived:
         """書き写すと、窓を広げたときに閾値だけが古いまま残る。"""
         assert _by_label(M3_LABEL).window_min == run_monthly.WINDOW_MIN
         assert _by_label("マクロ・ベータの推論結果").window_min == run_monthly_beta.WINDOW_MIN
-        assert _by_label("マクロ×リスク-リターン探索の結果").window_min == run_monthly_m1.WINDOW_MIN
+        assert _by_label("マクロ×リスク-リターン探索の結果").window_min == run_monthly.WINDOW_MIN
         # 唯一、月次ではなく夜間バッチが更新する producer（#632）
         assert _by_label("JPX 業種マスタ").window_min == run_nightly.WINDOW_MIN
 

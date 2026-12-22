@@ -25,9 +25,8 @@
 | 種別 | 処理内容 | 実行タイミング | 実行場所 |
 |---|---|---|---|
 | **自動（毎日）** | 差分収集（新規書類 + 株価更新）→ 夜間スコア更新（`sector_ols` → `regression_results`、M-6 → `macro_enet_scores`） | 毎日（夜間） | ローカル `run_nightly.ps1` → `scripts/run_nightly.py` |
-| **自動（毎月）** | M-3 ハイパーパラメータ探索・永続化 ＋ M-7 の保存済み予測の作り直し（WSL2・#1342）＋ Fama-MacBeth ファクタープレミアム（producer）＋ VACUUM。M-2 の探索は日中枠の周回（#1118） | 毎月（月初） | ローカル `run_monthly.ps1` → `scripts/run_monthly.py` |
+| **自動（毎月）** | M-1・M-3 ハイパーパラメータ探索・永続化 ＋ M-7 の保存済み予測の作り直し（WSL2・#1342）＋ Fama-MacBeth ファクタープレミアム（producer）＋ VACUUM。M-2 の探索は日中枠の周回（#1118） | 毎月（月初） | ローカル `run_monthly.ps1` → `scripts/run_monthly.py` |
 | **自動（毎月）** | M-1 per-stock 階層マクロβ推論・永続化（producer） | 毎月（月初・本体の翌日） | ローカル `run_monthly_beta.ps1` |
-| **自動（毎月）** | M-1 ハイパーパラメータ探索・永続化 | 毎月（月初・β推論の翌日＝その出力を入力に使う） | ローカル `run_monthly_m1.ps1` |
 | **自動（平日）** | 重い計算をキューから**窓に収まるだけ**（`beta` / `tune:*` / `interim` / `disclosures` / `gate:*`）。短い仕事が並ぶ日は1回で複数件進む（#707・ADR-0060）。キューの後ろの窓の残りで M-2 の探索の周回を回す（#1114・ADR-0070） | 平日（日中） | ローカル `run_daytime.ps1` |
 | **手動（前倒し）** | 上記の次の回ぶんを枠を待たずに消化（休暇などで平日昼に PC を触れる日） | 随時。**タスク経由で起動＝セッション0** | ローカル `run_daytime.ps1 -Now`（並走に敏感な仕事は `-Force` が要る） |
 | **自動（毎月）** | `stock_price_daily` / `stock_price_weekly` の VACUUM FULL（index bloat 対策・#290） | 毎月（月初）の月次バッチの**先頭ステップ** | ローカル `run_monthly.ps1` → `_pipeline_vacuum.py` |
@@ -57,14 +56,13 @@
 | **17:20** | `financial_app-nightly`（`run_nightly.ps1` → `scripts/run_nightly.py`） | 毎日 | `_pipeline_incremental.py`（XBRL 差分＋マクロ＋市場データ）→ `scripts/check_macro_health.py`（マクロ鮮度ゲート・#876）→ `nightly_scores.py` | 大引 15:30・J-Quants 四本値 16:30・EDINET 受付終了 17:15 の後（#476 の確定時刻表）。`StartWhenAvailable` で停止していた日は次回起動時に追いつく。窓6時間（最悪 23:20 終了）。タスクの上限は窓＋門の待ち上限1時間＝7時間（ADR-0090）。**窓はステップ予算へ分割**（pipeline 240分 / macro_health 10分 / scores 60分・#530・ADR-0040）＝超過は `exit=124` で起票され、後続ステップは走る。既定モデルが使うマクロ系列が古ければ `macro_health` が exit 2 で起票される（`scores` は走る） |
 | **17:25** | `financial_app-render-sync`（`run_render_sync.ps1` → `scripts/run_render_sync.py`） | 毎日 | `scripts/render_sync.py --apply`（Render が読む表を Supabase の写しへ丸ごと入れ替え・#1329・[ADR-0081](adr/0081-render-replica-is-replaced-nightly-from-local.md)） | 夜間バッチの成果を写すのでその後。**夜間の直後に起き、門で夜間の終わりを待ってから始める**（[ADR-0090](adr/0090-batches-wait-at-one-gate.md)・2026-12-20 までは 21:30 起動で毎日約3時間20分空いていた）。夜間バッチの最後のステップにしないのは、Supabase 側の失敗でローカルの `nightly_last_success` が進まなくなるから。窓1時間・予算30分は窓から導出。門の待ち上限は8時間（夜間が窓いっぱいの 23:20 まで延びても収まる）で、タスクの上限は窓＋待ち＝9時間。`render_sync` 自身の「他のバッチが走っていれば exit 3」は手で叩いたときの守りとして残る。使い捨てクラスタでの予行は書き出し 1.6分・流し込み 1.0分・照合 0.1分（2026-11-29）。**登録は初回の手動同期で Usage の Egress が増えないと確かめてから**（`scripts/install_render_sync_task.ps1`・管理者） |
 | **日曜 17:30** | `financial_app-backup`（`run_backup.ps1` → `scripts/run_backup.py`） | 毎週 | `scripts/backup_push.py --apply --dest storage`（17表を `--compress=9` でダンプ → Storage へ） | 夜間バッチと**別タスク**にする（失敗が道連れにならない）。**夜間・同期の後に門で順番を待って始まる**（ADR-0090・2026-12-20 までは 21:00）。待つのは始まりだけで、成否は夜間と独立のまま。実測 38.1MB/世代・所要は数分規模だが、窓2時間・ステップ予算90分は**窓から導出**する（ADR-0040・実測へ寄せると伸びた週に打ち切られて世代が残らない）。門の待ち上限は8時間・タスクの上限は10時間。自動化前は手動 CLI で、実効 RPO が「最後に人が思い出した日」だった（#606） |
-| **1日 01:00** | `financial_app-monthly`（`run_monthly.ps1` → `scripts/run_monthly.py`） | 毎月 | `_pipeline_vacuum.py` → `scripts/check_heavy_imports`（Windows → WSL2）→ `scripts/resolve_price_suffix` → `recommend_factor_premia.py` → `scripts/refresh_producer --model macro_transformer`（M-7・WSL2・#1342）→ `hyperparameter_search.py`（M-3。M-2 は日中枠の周回・#1118）。**macro_beta は 2日・M-1 探索は 3日の別タスク**（#579・#584） | 日次の最悪ケース（23:20）の後で、翌日の日次 17:20 までの**16時間の窓**。タスクの上限は窓＋門の待ち上限24時間＝40時間（ADR-0090。門は夜間に間に合わない月次を夜間の後へ回すので、待ちが1晩をまたぎうる）。GHA 時代の4本（vacuum / tune / macro-beta / factor-premia）の移設先（#504・#290）。**窓はステップ予算へ分割**（値の正本は `scripts/run_monthly.py` の `BUDGET_MIN`・Σ＋マージン ≤ 窓・#530・ADR-0040）。ステップを足すときは必ず `window_problem()` を通すこと。予算が無いと1ステップが窓を食い尽くし後続が**一度も起動しない**（打ち切りは failure として現れないので気づけない。#579 以前は `macro_beta` がこれを起こした） |
-| **2日 01:00** | `financial_app-monthly-beta`（`run_monthly_beta.ps1` → `scripts/run_monthly_beta.py`） | 毎月 | `scripts/check_heavy_imports` → `macro_beta_inference.py`（M-1 の入力 `macro_beta_loadings` を作る） | 窓16時間。所要（実測 360〜419分）が本体の予算に収まらず切り出した（#579）。**M-1 探索（3日）より前**でなければならない＝日付の順序がそのまま依存順 |
-| **3日 01:00** | `financial_app-monthly-m1`（`run_monthly_m1.ps1` → `scripts/run_monthly_m1.py`） | 毎月 | `scripts/check_heavy_imports` → `hyperparameter_search.py --model macro_risk_return` | 窓16時間。所要が本体の窓に入らず切り出した（#584・[ADR-0046](adr/0046-steps-that-cannot-finish-get-their-own-task.md)）。2日に作られた `macro_beta_loadings` を入力に使う |
-| **平日 08:00** | `financial_app-daytime`（`run_daytime.ps1` → `scripts/run_daytime.py`） | 月〜金 | 重い計算のキュー（`beta` / `tune:*` / `interim` / `disclosures` / `gate:*`）を窓に収まるだけ消化（#618・#707・ADR-0060）。残りの時間で M-2 の探索の周回（`tune_cycle:macro_gbdt`・毎月始まり平日 2 日ほどで終わる見込み・今月の周回が済んだ日は走らない・#1114） | 窓8時間。**走っている間は何も並走させない**（並走は所要を延ばし、答えが変わらないと測れたのは小規模の macro_beta だけ・[GOTCHAS](GOTCHAS.md#ローカルバッチの実行環境windowsタスクスケジューラ)・#1388）。月次系の起動日（1〜3日は 01:00 から16時間の窓と重なる）と祝日・年末年始は、並走に敏感な仕事を取り出さない（#681・#684・`run_daytime.MONTHLY_BATCHES` / `HOLIDAYS`）。他のバッチ（月次系など）が走っていれば門で待つのは1時間まで（08:00＋1時間＋8時間 ≦ 17:20・ADR-0090）で、待ちきれない日は見送る（キューに触れず、起票もしない）。タスクの上限は9時間 |
+| **1日 01:00** | `financial_app-monthly`（`run_monthly.ps1` → `scripts/run_monthly.py`） | 毎月 | `_pipeline_vacuum.py` → `scripts/check_heavy_imports`（Windows → WSL2）→ `scripts/resolve_price_suffix` → `recommend_factor_premia.py` → `scripts/refresh_producer --model macro_transformer`（M-7・WSL2・#1342）→ `hyperparameter_search.py`（M-1 → M-3。M-2 は日中枠の周回・#1118）。**macro_beta は 2日の別タスク**（#579）。M-1 の探索は 2026-12 まで 3日の別タスクだった（#1514 で本体へ戻した） | 日次の最悪ケース（23:20）の後で、翌日の日次 17:20 までの**16時間の窓**。タスクの上限は窓＋門の待ち上限24時間＝40時間（ADR-0090。門は夜間に間に合わない月次を夜間の後へ回すので、待ちが1晩をまたぎうる）。GHA 時代の4本（vacuum / tune / macro-beta / factor-premia）の移設先（#504・#290）。**窓はステップ予算へ分割**（値の正本は `scripts/run_monthly.py` の `BUDGET_MIN`・Σ＋マージン ≤ 窓・#530・ADR-0040）。ステップを足すときは必ず `window_problem()` を通すこと。予算が無いと1ステップが窓を食い尽くし後続が**一度も起動しない**（打ち切りは failure として現れないので気づけない。#579 以前は `macro_beta` がこれを起こした） |
+| **2日 01:00** | `financial_app-monthly-beta`（`run_monthly_beta.ps1` → `scripts/run_monthly_beta.py`） | 毎月 | `scripts/check_heavy_imports` → `macro_beta_inference.py`（M-1 の入力 `macro_beta_loadings` を作る） | 窓16時間。所要（実測 360〜419分）が本体の予算に収まらず切り出した（#579）。前倒ししない理由は [ADR-0090](adr/0090-batches-wait-at-one-gate.md) の追記（#1514） |
+| **平日 08:00** | `financial_app-daytime`（`run_daytime.ps1` → `scripts/run_daytime.py`） | 月〜金 | 重い計算のキュー（`beta` / `tune:*` / `interim` / `disclosures` / `gate:*`）を窓に収まるだけ消化（#618・#707・ADR-0060）。残りの時間で M-2 の探索の周回（`tune_cycle:macro_gbdt`・毎月始まり平日 2 日ほどで終わる見込み・今月の周回が済んだ日は走らない・#1114） | 窓8時間。**走っている間は何も並走させない**（並走は所要を延ばし、答えが変わらないと測れたのは小規模の macro_beta だけ・[GOTCHAS](GOTCHAS.md#ローカルバッチの実行環境windowsタスクスケジューラ)・#1388）。月次系の起動日（1日・2日は 01:00 から16時間の窓と重なる）と祝日・年末年始は、並走に敏感な仕事を取り出さない（#681・#684・`run_daytime.MONTHLY_BATCHES` / `HOLIDAYS`）。他のバッチ（月次系など）が走っていれば門で待つのは1時間まで（08:00＋1時間＋8時間 ≦ 17:20・ADR-0090）で、待ちきれない日は見送る（キューに触れず、起票もしない）。タスクの上限は9時間 |
 | **20:00** | `financial_app-watchdog`（`run_watchdog.ps1` → `scripts/check_batch_freshness.py`） | 毎日 | `app_settings` の `*_last_run` を読み、閾値超過なら Issue へ起票（既存 open があればコメント追記） | **走らなかったことを検知する唯一の役**（#515 手順3・ADR-0042）。バッチが起動前に死ぬと failure が出ないので `batch_common.notify` は発火しない。上限15分。時刻は判定に影響しない（閾値が観測時刻に依存しない導出）ので、選ぶ基準は**その時刻に PC が点いている確率**だけ |
 
-**バッチ同士は1つの門で待ち合わせる**（[ADR-0090](adr/0090-batches-wait-at-one-gate.md)・`scripts/batch_gate.py`・2026-12-20〜）。起動時刻はそのままで、先に走っているバッチがあれば後のバッチは門の前で待ち、終わった直後に始まる。待つ順は優先（夜間 → 同期 → バックアップ → 日中 → 月次・β・M-1）。夜間以外は「今＋自分の窓 ≦ 次の 17:20」のときだけ始めるので、門が夜間を遅らせることはない（17:20 から10分は夜間が並ぶのを待つ。17:20 に電源が落ちていた日は、夜間がまだ来ていなければ、門に着いてから最長15分待って夜間を先に通す・#1516）。待ち上限を超えたら見送り、日中以外は `gate_wait`（exit 75）として起票する。タスクスケジューラの上限（`ExecutionTimeLimit`）は**窓＋待ち上限**で、各 `install_*_task.ps1` の既定値がそれ（`tests/test_run_*.py` が照合）。
-- **戻し方**: 門を入れた PR を revert すると、各 `install_*_task.ps1` の既定値が旧値（同期 21:30・1時間／バックアップ 日曜 21:00・2時間／夜間 6時間／日中 8時間／月次・β・M-1 16時間）へ戻る。管理者 PowerShell で7本を既定値のまま登録し直す。revert せずに時刻だけ戻すなら `install_render_sync_task.ps1 -Time 21:30`・`install_backup_task.ps1 -Time 21:00`（上限は今の既定のまま）。
+**バッチ同士は1つの門で待ち合わせる**（[ADR-0090](adr/0090-batches-wait-at-one-gate.md)・`scripts/batch_gate.py`・2026-12-20〜）。起動時刻はそのままで、先に走っているバッチがあれば後のバッチは門の前で待ち、終わった直後に始まる。待つ順は優先（夜間 → 同期 → バックアップ → 日中 → 月次 → β）。夜間以外は「今＋自分の窓 ≦ 次の 17:20」のときだけ始めるので、門が夜間を遅らせることはない（17:20 から10分は夜間が並ぶのを待つ。17:20 に電源が落ちていた日は、夜間がまだ来ていなければ、門に着いてから最長15分待って夜間を先に通す・#1516）。待ち上限を超えたら見送り、日中以外は `gate_wait`（exit 75）として起票する。タスクスケジューラの上限（`ExecutionTimeLimit`）は**窓＋待ち上限**で、各 `install_*_task.ps1` の既定値がそれ（`tests/test_run_*.py` が照合）。
+- **戻し方**: 門を入れた PR を revert すると、各 `install_*_task.ps1` の既定値が旧値（同期 21:30・1時間／バックアップ 日曜 21:00・2時間／夜間 6時間／日中 8時間／月次・β 16時間）へ戻る。管理者 PowerShell で6本を既定値のまま登録し直す。revert せずに時刻だけ戻すなら `install_render_sync_task.ps1 -Time 21:30`・`install_backup_task.ps1 -Time 21:00`（上限は今の既定のまま）。
 
 **暦の図**（帯の長さは**窓**＝タスクの打ち切りまでの上限で、実測の所要ではない。`python -m batch_status --calendar` が各 `run_*.py` の起動時刻と窓から作るので、手で直さず貼り直す。食い違いは `tests/test_batch_status.py` が拾う。いまの状態と過去の実行は画面 `/batches` と `.logs/BATCH_STATUS.md`）
 
@@ -88,31 +86,25 @@ gantt
 
 ```mermaid
 gantt
-  title 月初の3日間（JST・帯は起動から窓の長さ。重なる帯は門で順に始まる）
+  title 月初の2日間（JST・帯は起動から窓の長さ。重なる帯は門で順に始まる）
   dateFormat YYYY-MM-DD HH:mm
   axisFormat %d日 %H:%M
   section 月次バッチ
   毎月1日 01時00分・窓16時間 :crit, 2000-01-01 01:00, 2000-01-01 17:00
   section 月次バッチ（マクロ・ベータ）
   毎月2日 01時00分・窓16時間 :crit, 2000-01-02 01:00, 2000-01-02 17:00
-  section 月次バッチ（M-1 探索）
-  毎月3日 01時00分・窓16時間 :crit, 2000-01-03 01:00, 2000-01-03 17:00
   section 日中バッチ
   1日 08時00分（平日なら） :active, 2000-01-01 08:00, 2000-01-01 16:00
   2日 08時00分（平日なら） :active, 2000-01-02 08:00, 2000-01-02 16:00
-  3日 08時00分（平日なら） :active, 2000-01-03 08:00, 2000-01-03 16:00
   section 夜間バッチ
   1日 17時20分 :active, 2000-01-01 17:20, 2000-01-01 23:20
   2日 17時20分 :active, 2000-01-02 17:20, 2000-01-02 23:20
-  3日 17時20分 :active, 2000-01-03 17:20, 2000-01-03 23:20
   section Render 用の写しの同期
   1日 17時25分 :active, 2000-01-01 17:25, 2000-01-01 18:25
   2日 17時25分 :active, 2000-01-02 17:25, 2000-01-02 18:25
-  3日 17時25分 :active, 2000-01-03 17:25, 2000-01-03 18:25
   section watchdog 自身
   1日 20時00分 :active, 2000-01-01 20:00, 2000-01-01 20:15
   2日 20時00分 :active, 2000-01-02 20:00, 2000-01-02 20:15
-  3日 20時00分 :active, 2000-01-03 20:00, 2000-01-03 20:15
 ```
 <!-- batch-calendar:end -->
 
@@ -144,7 +136,7 @@ gantt
 - **ログの先頭に実行環境が出る**（`batch_common.env_lines()`・#550）＝python パス（venv か否か）・cwd・**DB 接続先の表示名**・セッション ID・`FINAPP_*`。S4U はセッション0で走るので、`session: 0（S4U/サービス側）` と出るのが自動実行、`1（対話）` が手動実行。**接続先が想定と違っても書き込みは成功して静かに正常終了する**ので、切り分けの最初にここを見る。`./run_nightly.ps1 -DryRun` なら実走せずに同じ行が出る。
 - **実行中のログはエクスプローラ上のサイズが 0 のまま**（Windows がオープン中ファイルのサイズをメタデータへ反映しない）。`Get-ChildItem` の `Length` を見て「空＝即死」と読まないこと。中身は `[System.IO.File]::Open($f,'Open','Read','ReadWrite')` で読める。
 - 「走らなかった」ことは **毎日 20:00 の `financial_app-watchdog`（`scripts/check_batch_freshness.py`）が `app_settings` の `*_last_run` を見て起票する**（#515 手順3）。`/api/morning` の as-of ブロック（#416/#417）は人が開いたときの最後の環として残る。**閾値は `cadence + 窓` の導出**（夜間 30h／月次 760h）で、窓を広げれば閾値も自動で広がる。導出の表・「実行中は鳴らない」が構造的に成立する理由・`*_last_success` ではなく `*_last_run` を見る理由は [ADR-0042](adr/0042-batch-footprints-need-a-reader.md) の決定1・2 と [SCRIPTS_REFERENCE.md](SCRIPTS_REFERENCE.md#scriptscheck_batch_freshnesspy)。
-- **月次の並びは「依存順 ∧ 軽い順」**＝打ち切られても前方が揃うよう軽い順（factor_premia 実測 2.6分 → tune）。`macro_beta_loadings` は M-1 の入力なので、その推論（2日）は M-1 探索（3日）より前の日に置く（#579・#584＝依存順を日付の順序で表す）。
+- **月次の並びは「軽い順」**＝打ち切られても前方が揃うよう軽い順（factor_premia 実測 2.6分 → tune）。`macro_beta_loadings` の推論（2日）との前後は問わない——M-1 の探索はこの表を読まない（#1179・#1514）。
 - **`vacuum` だけは別枠で先頭**（#290）。`VACUUM FULL` は ACCESS EXCLUSIVE ロックを取るので、後ろに置くと tune が長引いたぶん実行機会が減り、上限で打ち切られると一度も走らない。**週次ではなく月次で足りる**のは、`_pipeline_vacuum.py` が前段で per-table の `autovacuum_vacuum_scale_factor` を 0.02 へ較正するため dead tuple は 2% で回収され続け、月次で要るのは物理サイズの頭打ちだけだから。Supabase 時代に週次だったのは**枠を超えた瞬間 read-only になる崖**があったからで、ローカルにその崖は無い。
 - **上限で打ち切られても「失敗」としては現れない**（タスクスケジューラがプロセスを止めるだけで Issue も起票されない）。ただし**打ち切られると `record_footprint` に到達しない＝足跡が1つも進まない**ので、`*_last_run` の鮮度としては現れる——ADR-0040 が「検知できない」と書き残した穴は watchdog（#515・ADR-0042）が塞いだ。
 - **月次タスクの登録は XML 直渡し**（`scripts/install_monthly_task.ps1`）。PowerShell の標準の口では毎月のトリガを登録できず、しかも失敗が非終了エラーで「登録しました」と嘘が出るので、登録後に読み直して検証している（理由と手順は [SCRIPTS_REFERENCE.md](SCRIPTS_REFERENCE.md#scriptsinstall_monthly_taskps1)）。
@@ -346,10 +338,10 @@ M-1（`macro_risk_return`）・M-2（`macro_gbdt`）・M-3（`macro_dlm`）の�
 （`tune-hyperparameters.yml`）が回していた。現在はローカルのタスクスケジューラが回し、
 **yml は #504 で削除した**。GUI からの手動トリガーは Issue #293 で廃止済み。
 
-- **実行**: M-3 は月次本体（`run_monthly.ps1`・時刻は「バッチ暦」）の `tune:macro_dlm`
-  ステップ。M-2 は日中枠の残りで固定の候補集合を回し切る探索の周回（`tune_cycle:macro_gbdt`・毎月・#1114）で、
-  #1118 で月次から外した（月次は締切で 150 件中 73 件ほどしか測れずに本番の設定を書いていた・ADR-0070 決定 5）。M-1 は実測 約752分で本体の窓（960分）に入らないため専用タスク
-  （`run_monthly_m1.ps1`・毎月3日・#584・[ADR-0046](adr/0046-steps-that-cannot-finish-get-their-own-task.md)）。
+- **実行**: M-1 と M-3 は月次本体（`run_monthly.ps1`・時刻は「バッチ暦」）の `tune:macro_risk_return`・
+  `tune:macro_dlm` ステップ。M-2 は日中枠の残りで固定の候補集合を回し切る探索の周回（`tune_cycle:macro_gbdt`・毎月・#1114）で、
+  #1118 で月次から外した（月次は締切で 150 件中 73 件ほどしか測れずに本番の設定を書いていた・ADR-0070 決定 5）。M-1 は約752分かかっていた頃は専用タスクだったが、候補が 1 つになって約1分で終わるので
+  #1514 で本体へ戻した（[ADR-0046](adr/0046-steps-that-cannot-finish-get-their-own-task.md) の追記）。
   ステップ予算は `scripts/run_monthly.py::BUDGET_MIN` が持ち、**Σ予算＋マージン ≤ 窓** を CI が照合する。
 - **品質ゲート（[ADR-0047](adr/0047-tuning-gate-compares-on-one-panel.md)）**: champion を候補と
   **同じパネルで**測り直して候補プールへ入れるので `best >= champion` が構造的に成り立ち、
@@ -357,7 +349,7 @@ M-1（`macro_risk_return`）・M-2（`macro_gbdt`）・M-3（`macro_dlm`）の�
   `prev_objective_value` / `champion_objective_value` / `n_periods` / `n_oof_samples` に残す。
   保存値と比べていた旧実装（#291）が固着した経緯は ADR-0047。
 - **失敗時の対応手順**:
-  1. `.logs/monthly_YYYYMMDD.log`（M-1 は `monthly_m1_*`）の `END tune:<model>: exit=...` を見る。
+  1. `.logs/monthly_YYYYMMDD.log`（M-1 の 2026-12 までは `monthly_m1_*`）の `END tune:<model>: exit=...` を見る。
      **`exit=124` はステップ予算での打ち切り**。#638・ADR-0054 以後は、その手前で子が自分から
      探索を畳んで永続化まで終える（`WARNING 予算の手前で探索を畳みます` が出る）ので、
      `exit=124` はむしろ**畳む判断が間に合わなかった**（1候補が取り置き15分より長い等）ことを

@@ -25,7 +25,6 @@ from scripts import batch_common as bc  # noqa: E402
 from scripts import run_backup as rb  # noqa: E402
 from scripts import run_monthly as rm  # noqa: E402
 from scripts import run_monthly_beta as rmb  # noqa: E402
-from scripts import run_monthly_m1 as rm1  # noqa: E402
 from scripts import run_nightly as rn  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,7 +87,7 @@ class TestWatched:
     def test_footprint_keys_do_not_collide(self):
         """足跡キーが他バッチと衝突すると、片方の実行がもう片方の鮮度を偽装する。"""
         keys = {rb.KEY_LAST_RUN, rb.KEY_LAST_SUCCESS}
-        for mod in (rn, rm, rmb, rm1):
+        for mod in (rn, rm, rmb):
             assert not keys & {mod.KEY_LAST_RUN, mod.KEY_LAST_SUCCESS}
 
     def test_watched_by_the_freshness_check(self):

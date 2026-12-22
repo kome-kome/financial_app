@@ -5,7 +5,7 @@
 `macro_beta`（PyMC/NUTS 階層マクロ・ベータ）の本番規模の実測は **360分**（2026-09-05・
 3,837銘柄・n_obs 95,010・draws=800・`.logs/bench_600_argmin.jsonl`）。月次本体の
 `BUDGET_MIN["macro_beta"]` は 180分で、**予算を増やそうにも本体の窓（960分）に空きが無い**
-（Σ863 + マージン30）。#584 が M-1 探索を切り出したのと同じ形で、ここへ出す。
+（Σ863 + マージン30）。そこで専用タスクとしてここへ出した。
 
 **所要が縮む見込みは無い**ことは #600 で確定した:
 
@@ -14,17 +14,15 @@
   いる」という前提自体が誤り**で、上限を倍にしても歩数も ESS もビット単位で同一だった
   （深さ10の自然な U ターン）＝**軌道長のレバーは最初から存在しなかった**
 
-## 起動日と依存順
+## 起動日
 
 | タスク | 日 | 中身 |
 |---|---|---|
-| `financial_app-monthly` | 1日 | 収集・vacuum・factor_premia・M-2/M-3 探索 |
+| `financial_app-monthly` | 1日 | vacuum・株価の再プローブ・factor_premia・M-7・M-1/M-3 探索 |
 | **`financial_app-monthly-beta`（これ）** | **2日** | `macro_beta` |
-| `financial_app-monthly-m1` | **3日** | M-1 探索（`tune:macro_risk_return`） |
 
-**M-1 探索より前でなければならない**——`macro_beta_loadings` は `tune:macro_risk_return` の
-入力なので、後ろに置くと探索は常に1か月前の loadings を見ることになる（#584 が2日に置いた
-M-1 探索を3日へずらしたのはこのため）。
+月次本体の M-1 探索との前後は問わない——探索は `macro_beta_loadings` を読まない（#1179・#1514）。
+2日 01:00 を前倒ししない理由は ADR-0090 の追記（#1514）にある。
 
 ## 落ちても結果を捨てない（#609）
 
@@ -204,7 +202,7 @@ def heavy_models() -> tuple[str, ...]:
     """このバッチが回す heavy プラグイン名（`HEAVY_AUTOMATION` の照合先）。
 
     `macro_beta` は分析プラグインではなく推論バッチなので `--model` を持たず、ここは空になる。
-    ステップの argv から抜き出す形は月次本体・M-1 探索と揃える（列挙を二重に持たない）。
+    ステップの argv から抜き出す形は月次本体と揃える（列挙を二重に持たない）。
     """
     return bc.models_from_steps(steps_for(sys.executable))
 

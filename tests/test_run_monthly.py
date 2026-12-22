@@ -8,8 +8,7 @@
 
 1. **移設漏れが無い**。GHA で回していた3本（tune / macro-beta / factor-premia）が
    すべてステップとして載っていること
-2. **ステップ順**（依存順 ∧ 軽い順）。`macro_beta_loadings` は M-1 の入力なので推論が先。
-   打ち切られても前方が揃うよう軽い順に並べる
+2. **ステップ順**（軽い順）。打ち切られても前方は当月分が揃う
 3. **GHA と同じ引数**で回すこと。探索規模を移設のついでに変えると `objective_value` の
    品質ゲート（#291）が別条件の値と比較される
 4. **足跡・ログが日次と混ざらない**。月次は1か月に1度しか機会が無く、混ざると
@@ -70,11 +69,10 @@ class TestMigrationIsComplete:
         """
         from scripts import batch_common as bc
         from scripts import run_monthly_beta as rmb
-        from scripts import run_monthly_m1 as rm1
 
         # WSL のステップ（macro_beta・#1323）は argv の先頭が wsl.exe なので、python へ渡す引数で見る
         entrypoints = {Path(bc.python_args(s)[0]).name
-                       for mod in (rm, rmb, rm1)
+                       for mod in (rm, rmb)
                        for s in mod.steps_for("py")}
         assert script in entrypoints, (
             f"{script} を回すステップが無い＝GHA を止めたぶんの穴が空いたまま"
@@ -99,16 +97,14 @@ class TestMigrationIsComplete:
     def test_tune_covers_the_same_three_models(self):
         """tune-hyperparameters.yml の matrix と同じ3モデルを回すこと。
 
-        **M-1 は別タスク**（`scripts/run_monthly_m1.py`・#584）なので、網羅は2本の合併で見る。
-        片方だけを見ると「M-1 が消えた」ことに気づけない——移設の穴は失敗として現れない。
-        **M-2 は日中枠の探索の周回**（`scripts/run_daytime.py`・#1118）なので、3 本の合併で見る。
+        **M-2 は日中枠の探索の周回**（`scripts/run_daytime.py`・#1118）なので、網羅は2本の合併で見る。
+        片方だけを見ると「M-2 が消えた」ことに気づけない——移設の穴は失敗として現れない。
         """
         from scripts import run_daytime as rd
-        from scripts import run_monthly_m1 as rm1
 
         # 月次本体は M-7 の作り直し（探索ではない・#1342）も回すので、本体からは探索の行だけを数える。
         tunes = {s.name.split(":", 1)[1] for s in rm.steps_for("py") if s.name.startswith("tune:")}
-        assert tunes | set(rm1.heavy_models()) | {rd.CYCLE_MODEL} == {
+        assert tunes | {rd.CYCLE_MODEL} == {
             "macro_risk_return", "macro_gbdt", "macro_dlm"}
 
     def test_m2_is_not_in_the_monthly_body(self):
@@ -117,14 +113,23 @@ class TestMigrationIsComplete:
         assert "macro_gbdt" not in rm.heavy_models()
         assert "tune:macro_gbdt" not in rm.BUDGET_MIN
 
-    def test_m1_is_not_in_the_monthly_body(self):
-        """M-1 は月次本体に**居ない**（#584）。
+    def test_m1_is_in_the_monthly_body(self):
+        """M-1 の探索は月次本体が回す（#1514 で専用タスクから戻した）。
 
-        実測 2.61分/件 × 288件 ＝ 約752分で窓（960分）に入らない。当時は完走してからしか
-        永続化しなかったので月次に置くと 250分を使って何も残さなかった。#638・ADR-0054 で
-        畳んで残すようにしたが**切り出しは覆さない**——残るのは探索空間のごく一部を見た結果。
+        落とすと `plugin_tuned_params` の行が黙って古くなる（watchdog が気づくのは1か月以上先）。
         """
-        assert "macro_risk_return" not in rm.heavy_models()
+        assert _names().count("tune:macro_risk_return") == 1
+
+    def test_m1_stays_a_single_candidate(self):
+        """M-1 を月次本体に置いてよい前提＝**候補が 1 つ**であること（#1514・ADR-0046 の追記）。
+
+        軸が 288 候補だった頃は約752分かかって窓に入らず、専用タスクへ出していた（#584）。軸を足すなら、
+        先に所要を測り、予算（`BUDGET_MIN`）と置き場所を決め直してからここを直す。
+        """
+        from plugins.macro_risk_return import MacroRiskReturnPlugin
+
+        _base, dims = MacroRiskReturnPlugin().tuning_search_space()
+        assert list(dims) == []
 
     def test_heavy_models_come_from_the_steps_not_a_copy(self):
         """`heavy_models()` は argv から導く＝列挙を二重に持たない（ADR-0031 の照合先）。"""
@@ -145,35 +150,16 @@ class TestMigrationIsComplete:
 
 
 class TestStepOrder:
-    def test_inference_runs_before_tuning(self):
-        """`macro_beta_loadings` は M-1 の入力。推論が後だと当月の tune が前月の β を使う。
+    def test_macro_beta_runs_in_its_own_batch_only(self):
+        """macro_beta を複数のバッチで回すと、同じ月に2回推論することになる（#579）。
 
-        **推論も探索も別タスクへ出た**（#584 / #579）ので、この依存は日をまたぐ形で成立する:
-        macro_beta は毎月2日・M-1 探索は毎月3日。順序の根拠は `install_*_task.ps1` の既定 Day で、
-        **ここを読まずに「本体にあるか」で代用すると、切り出したときに黙って壊れる**
-        （実際 #579 で本体から出したときこのテストが落ちた）。
+        かつてはここで「β の推論（2日）が M-1 の探索（3日）より前」も縛っていた。#1179 で探索から
+        `--persist-scores` を外してから、探索は `macro_beta_loadings` を読まない＝前後は問わない（#1514）。
         """
-        import re
-
         from scripts import run_monthly_beta as rmb
-        from scripts import run_monthly_m1 as rm1
 
-        owners = {name: [s.name for s in mod.steps_for("py")]
-                  for name, mod in (("beta", rmb), ("m1", rm1), ("monthly", rm))}
-        assert "macro_beta" in owners["beta"]
-        assert "macro_beta" not in owners["m1"] and "macro_beta" not in owners["monthly"], (
-            "macro_beta を複数のバッチで回すと同じ月に2回推論することになる"
-        )
-
-        def _day(ps1_name: str) -> int:
-            text = (ROOT / "scripts" / ps1_name).read_text(encoding="utf-8-sig")
-            m = re.search(r"\[int\]\$Day\s*=\s*(\d+)", text)
-            assert m, f"{ps1_name} から既定 Day を読めない（書式が変わった）"
-            return int(m.group(1))
-
-        assert _day("install_monthly_beta_task.ps1") < _day("install_monthly_m1_task.ps1"), (
-            "macro_beta が M-1 探索より後の日に起動する＝探索が常に前月の loadings を見る"
-        )
+        assert "macro_beta" in [s.name for s in rmb.steps_for("py")]
+        assert "macro_beta" not in _names()
 
     def test_vacuum_runs_first(self):
         """VACUUM FULL は ACCESS EXCLUSIVE ロックを取るので先頭（#290）。
@@ -247,13 +233,12 @@ class TestStepOrder:
         assert not any(name.startswith("macro_beta") for name in _names())
 
     def test_remaining_tunes_are_ordered_lightest_first(self):
-        """M-1 が別タスクへ出（#584）、M-2 が日中枠の周回へ移った（#1118）後、本体に残る tune は M-3 だけ。
+        """本体の tune は M-1（約1分）と M-3（300分台）。M-2 は日中枠の周回へ移った（#1118）。
 
         打ち切られても前方は当月分が揃う、という「軽い順」の思想は変わらない。
-        M-1 の「止まって最も困る」優先は、専用タスクを持たせたことで満たされている。
         """
         names = [n for n in _names() if n.startswith("tune:")]
-        assert names == ["tune:macro_dlm"]
+        assert names == ["tune:macro_risk_return", "tune:macro_dlm"]
 
     def test_every_step_states_why(self):
         for s in rm.steps_for(sys.executable):
@@ -271,21 +256,31 @@ class TestStepOrder:
 class TestArgsMatchTheWorkflowsTheyReplace:
     """移設のついでに探索条件を変えない（#291 の品質ゲートが別条件の値と比較される）。"""
 
-    def test_tune_persists_both_params_and_scores(self):
-        """`--persist-scores` が μ̂ の唯一の更新経路。落とすと鮮度が止まる。
+    def test_every_tune_persists_the_params(self):
+        """`--persist` が `plugin_tuned_params` を書く（watchdog の足跡はこの `tuned_at`）。
 
         見るのは探索の行（`TUNE_MATRIX`）だけ。`heavy_models()` は M-7 の作り直し（#1342・探索ではない）も含む。
         """
-        for model, _strategy, _extra in rm.TUNE_MATRIX:
-            argv = _argv(f"tune:{model}")
-            assert "--persist" in argv and "--persist-scores" in argv
+        for model, _strategy, _persist in rm.TUNE_MATRIX:
+            assert "--persist" in _argv(f"tune:{model}"), model
+
+    def test_m3_persists_the_scores(self):
+        """M-3 は `--persist-scores` が μ̂ の唯一の更新経路。落とすと鮮度が止まる。"""
+        assert "--persist-scores" in _argv("tune:macro_dlm")
+
+    def test_m1_does_not_persist_scores(self):
+        """M-1 の execute は何も保存しない（`writes = ()`）ので、`--persist-scores` を渡しても最後に
+        1 回 execute するだけで μ̂ は進まない。M-1 の μ̂ は macro_beta 推論バッチが作る（#1179）。"""
+        from plugins.macro_risk_return import MacroRiskReturnPlugin
+
+        assert "--persist-scores" not in _argv("tune:macro_risk_return")
+        assert MacroRiskReturnPlugin.writes == ()
 
     def test_monthly_tunes_use_grid_search(self):
         """random で探すのは M-2 だけで、M-2 は #1118 で日中枠へ移った（その引数は `tests/test_run_daytime.py`）。"""
-        for model, _strategy, _extra in rm.TUNE_MATRIX:
+        for model, _strategy, _persist in rm.TUNE_MATRIX:
             argv = _argv(f"tune:{model}")
             assert argv[argv.index("--strategy") + 1] == "grid"
-
 
 
 class TestFootprintIsSeparateFromNightly:
@@ -377,7 +372,7 @@ class TestTaskInstaller:
         for path in sorted((ROOT / "scripts").glob("install_*_task.ps1")):
             text = path.read_text(encoding="utf-8-sig")
             if "$limit" not in text:
-                continue   # β・M-1 は install_monthly_task.ps1 へ委譲していて自分では照合しない
+                continue   # β は install_monthly_task.ps1 へ委譲していて自分では照合しない
             checked.append(path.name)
             assert not re.search(r'\$limit\s+-(?:ne|eq)\s+"P', text), (
                 f"{path.name}: 上限を文字列で比べている（24時間以上や60分以上で正しい登録を弾く）"
@@ -475,6 +470,14 @@ FOLDS_BY_DESIGN: dict[str, str] = {
     # 2026-11-05 まで `tune:macro_gbdt` が居た（締切で畳み、実測が予算に張り付く）。#1118 で月次から外れたので空。
 }
 
+# 日中枠に `Job` を持たない tune ステップの実測（分）と理由（`exempt:`・空理由は不可・#1514）。
+# 実測の唯一の源は `run_daytime.JOBS` だが、日中枠で回さない軽いステップまで `Job` を作ると、積む理由の
+# 無い仕事が `JOBS` に並ぶ。ここへ書いた実測も、下の余裕の照合の対象になる。
+MEASURED_WITHOUT_A_JOB: dict[str, tuple[float, str]] = {
+    "tune:macro_risk_return": (
+        1.1, "exempt: 候補が 1 つで約1分。日中枠へ積む理由が無い（実測は .logs/monthly_m1_20261203.log の END 行）"),
+}
+
 
 class TestTuneBudgetsMatchTheMeasurement:
     """月次の tune 予算を、日中枠が持つ**実測**（`run_daytime.JOBS[...].measured_min`）と結ぶ。
@@ -495,19 +498,22 @@ class TestTuneBudgetsMatchTheMeasurement:
     def test_tune_budgets_keep_a_margin_over_the_measurement(self):
         jobs = self._daytime_jobs()
         thin = []
-        for model, _strategy, _extra in rm.TUNE_MATRIX:
+        for model, _strategy, _persist in rm.TUNE_MATRIX:
             name = f"tune:{model}"
-            job = jobs.get(name)
-            if job is None:
-                # 日中枠に無い＝実測が無い。ここでは判定できないので別テストの領分。
+            if name in jobs:
+                measured = jobs[name].measured_min
+            elif name in MEASURED_WITHOUT_A_JOB:
+                measured = MEASURED_WITHOUT_A_JOB[name][0]
+            else:
+                # 実測が無い。ここでは判定できないので別テストの領分。
                 continue
             budget = rm.BUDGET_MIN[name]
             ratio = 1.0 if name in FOLDS_BY_DESIGN else MIN_BUDGET_RATIO
-            need = job.measured_min * ratio
+            need = measured * ratio
             if budget < need:
                 thin.append(
-                    f"{name}: 予算 {budget}分 < 実測 {job.measured_min}分 × {ratio} "
-                    f"= {need:.0f}分（余裕 {budget / job.measured_min - 1:.1%}）")
+                    f"{name}: 予算 {budget}分 < 実測 {measured}分 × {ratio} "
+                    f"= {need:.0f}分（余裕 {budget / measured - 1:.1%}）")
         assert not thin, (
             "実測に対して予算が薄いステップがある（超過は exit=124 で打ち切られ、"
             "完走前提の永続化なのでその月ぶんが丸ごと消える・#633）:\n  " + "\n  ".join(thin))
@@ -519,10 +525,32 @@ class TestTuneBudgetsMatchTheMeasurement:
         検査対象から静かに外れ、「予算が薄い」ことが失敗として現れなくなる。
         """
         jobs = self._daytime_jobs()
-        missing = [f"tune:{m}" for m, _s, _e in rm.TUNE_MATRIX if f"tune:{m}" not in jobs]
+        missing = [f"tune:{m}" for m, _s, _p in rm.TUNE_MATRIX
+                   if f"tune:{m}" not in jobs and f"tune:{m}" not in MEASURED_WITHOUT_A_JOB]
         assert not missing, (
-            f"日中枠に対応する Job が無い tune ステップ: {missing}"
-            "（`run_daytime.JOBS` が実測の唯一の源。無いと予算の妥当性を誰も検査しない・#633）")
+            f"実測が無い tune ステップ: {missing}"
+            "（`run_daytime.JOBS` か `MEASURED_WITHOUT_A_JOB` へ。無いと予算の妥当性を誰も検査しない・#633）")
+
+    def test_measured_without_a_job_entries_are_real_and_explained(self):
+        """日中枠の外の実測は、実在する tune ステップだけを理由付きで持つ。日中枠に `Job` ができたら消す
+        （同じステップの実測が 2 か所にあると、片方だけ古くなる）。"""
+        tune_steps = {f"tune:{m}" for m, _s, _p in rm.TUNE_MATRIX}
+        assert set(MEASURED_WITHOUT_A_JOB) <= tune_steps
+        assert not set(MEASURED_WITHOUT_A_JOB) & set(self._daytime_jobs())
+        for name, (measured, why) in MEASURED_WITHOUT_A_JOB.items():
+            assert measured > 0, name
+            assert why.startswith("exempt:") and why[len("exempt:"):].strip(), name
+
+    def test_the_m1_budget_leaves_room_before_the_fold(self):
+        """探索は締切の `FINAL_RESERVE_MIN` 手前で畳む。予算からそれを引いた残りに実測が入ること。
+
+        予算だけを見ると、20分でも「実測の18倍」で通るのに、探索が使えるのは 5分しか残らない。
+        """
+        import hyperparameter_search as hs
+
+        name = "tune:macro_risk_return"
+        usable = rm.BUDGET_MIN[name] - hs.FINAL_RESERVE_MIN
+        assert usable >= MEASURED_WITHOUT_A_JOB[name][0] * MIN_BUDGET_RATIO
 
     def test_m7_budget_keeps_a_margin_over_the_measurement(self):
         """M-7 の作り直し（#1342）も、日中枠の `JOBS["model:macro_transformer"].measured_min` を実測の唯一の源にする。
@@ -539,7 +567,7 @@ class TestTuneBudgetsMatchTheMeasurement:
     def test_folds_by_design_entries_are_real_and_explained(self):
         """倍率から外す登録表（#994）は、実在する tune ステップだけを、空でない `exempt:` 理由で持つ。
         消えたステップの登録が残ると、同じ名前で足し直したステップが黙って倍率の外へ出る。"""
-        tune_steps = {f"tune:{m}" for m, _s, _e in rm.TUNE_MATRIX}
+        tune_steps = {f"tune:{m}" for m, _s, _p in rm.TUNE_MATRIX}
         stale = sorted(set(FOLDS_BY_DESIGN) - tune_steps)
         assert not stale, f"月次に無いステップが登録されている: {stale}"
         bad = sorted(name for name, why in FOLDS_BY_DESIGN.items()

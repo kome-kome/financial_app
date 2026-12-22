@@ -66,8 +66,8 @@ import batch_activity  # noqa: E402
 
 # 門を通る順番（小さいほど先）。キーは `BatchSpec.log_prefix`。**バッチを足したらここへ 1 行**
 # （`tests/test_batch_gate.py::TestPriorityRegistry` が全 `BatchSpec` と照合する）。
-# 夜間を最優先に置く——後ろの同期・成果物の鮮度がすべて夜間に依存する。月次の 3 本は依存順
-# （月次 → β → M-1・ADR-0046）。日中は月次より先: 日中は窓が短く、月次の日には自分で見送る。
+# 夜間を最優先に置く——後ろの同期・成果物の鮮度がすべて夜間に依存する。月次の 2 本は起動日の順
+# （月次 → β）。日中は月次より先: 日中は窓が短く、月次の日には自分で見送る。
 PRIORITY: dict[str, int] = {
     "nightly": 1,
     "render_sync": 2,
@@ -75,7 +75,6 @@ PRIORITY: dict[str, int] = {
     "daytime": 4,
     "monthly": 5,
     "monthly_beta": 6,
-    "monthly_m1": 7,
 }
 # 表に無いもの（テストの仮のバッチ）は最後。
 UNKNOWN_PRIORITY = 99

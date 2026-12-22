@@ -37,14 +37,13 @@ from scripts import batch_common as bc  # noqa: E402
 from scripts import run_daytime as rd  # noqa: E402
 from scripts import run_monthly as rm  # noqa: E402
 from scripts import run_monthly_beta as rmb  # noqa: E402
-from scripts import run_monthly_m1 as rm1  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
 # 暦と月次の重なりは「今日」で結果が変わる。**テストの結果を実行日に依存させない**ため、
 # 既定では暦を空にし、月次と重ならず暦の期限も来ない日へ固定する。暦のテストは本物を戻す。
 REAL_SCHEDULE = rd.SCHEDULE
-QUIET_DAY = date(2026, 9, 10)      # 木曜・10日（月次系は 1〜3日、暦は 1日と16日）
+QUIET_DAY = date(2026, 9, 10)      # 木曜・10日（月次系は 1日と2日、暦は 1日と16日）
 
 # 探索の周回（#1114）は周回の状態が無いと「初回」としてキューの後ろに付く。既存のテストのステップ列を
 # 変えないよう既定では止め、周回のテスト（`TestTuningCycleStep`）は本物を戻す。
@@ -142,7 +141,7 @@ class TestQueue:
         assert rd.read_queue(db=fake_db) == []
 
     def test_m1_search_is_not_offerable(self):
-        """M-1 探索（752分）は日中枠に存在しない＝専用タスクのまま（ADR-0046）。"""
+        """M-1 探索は日中枠に置かない＝約1分で月次本体が回す（#1514）。置くと書き手が2つになる。"""
         assert "tune:macro_risk_return" not in rd.JOBS
         assert "m1" not in rd.JOBS
 
@@ -1188,7 +1187,7 @@ class TestWatchedByTheFreshnessCheck:
     def test_footprint_keys_do_not_collide(self):
         """足跡キーが他バッチと衝突すると、片方の実行がもう片方の鮮度を偽装する。"""
         keys = {rd.KEY_LAST_RUN, rd.KEY_LAST_SUCCESS}
-        for mod in (rm, rmb, rm1):
+        for mod in (rm, rmb):
             assert not keys & {mod.KEY_LAST_RUN, mod.KEY_LAST_SUCCESS}
 
     def test_cadence_spans_the_weekend(self):
@@ -1880,7 +1879,6 @@ class TestMonthlyOverlap:
     @pytest.mark.parametrize("mod,ps1", [
         (rm, "install_monthly_task.ps1"),
         (rmb, "install_monthly_beta_task.ps1"),
-        (rm1, "install_monthly_m1_task.ps1"),
     ])
     def test_trigger_matches_the_installer(self, mod, ps1):
         """書き写した起動日がずれると、重なる日を見送らず重ならない日を見送る。"""
@@ -1903,21 +1901,27 @@ class TestMonthlyOverlap:
         assert {m.KEY_LAST_RUN for m in rd.MONTHLY_BATCHES} == monthly
 
     def test_the_days_are_derived_from_the_promises(self):
-        assert rd.monthly_overlap_days() == frozenset({1, 2, 3})
+        assert rd.monthly_overlap_days() == frozenset({1, 2})
 
     def test_a_batch_that_ends_before_the_slot_does_not_block(self, monkeypatch):
         monkeypatch.setattr(rmb, "WINDOW_MIN", 6 * 60)       # 01:00〜07:00
         assert 2 not in rd.monthly_overlap_days()
 
     def test_a_window_crossing_midnight_blocks_the_next_day(self, monkeypatch):
-        monkeypatch.setattr(rm1, "TRIGGER_TIME", "20:00")    # 翌日 12:00 まで
+        monkeypatch.setattr(rmb, "TRIGGER_TIME", "20:00")    # 翌日 12:00 まで
         days = rd.monthly_overlap_days()
-        assert 4 in days and 3 not in days
+        assert 3 in days and 2 not in days
 
     def test_other_days_take_the_head(self):
         assert rd.select_job(["beta", "interim"], QUIET_DAY) == ("beta", None)
 
-    @pytest.mark.parametrize("day", [1, 2, 3])
+    def test_the_third_is_an_ordinary_day(self):
+        """3日は M-1 の専用タスクがあった日。月次本体へ戻したので（#1514）、平日なら重い計算に使える。"""
+        third = date(2027, 2, 3)                             # 水曜・祝日でない
+        assert third.weekday() < 5 and not rd.is_holiday(third)
+        assert rd.select_job(["beta", "interim"], third) == ("beta", None)
+
+    @pytest.mark.parametrize("day", [1, 2])
     def test_monthly_days_skip_sensitive_jobs(self, day):
         key, why = rd.select_job(["beta", "tune:macro_dlm", "interim", "disclosures"],
                                  date(2026, 10, day))

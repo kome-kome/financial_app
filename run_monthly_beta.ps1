@@ -9,9 +9,7 @@
     max_tree_depth を上げる案も実測で棄却され、そもそも「steps/draw が 1023 に張り付いて
     いる」という前提自体が誤りだった（上限を倍にしても歩数も ESS もビット単位で同一）。
 
-    そこで #584（M-1 探索）と同じ形で別タスクへ出した（#579）。起動は毎月2日 JST 01:00 で、
-    M-1 探索（3日へ移動）より前でなければならない——macro_beta_loadings は
-    tune:macro_risk_return の入力なので、後ろに置くと探索は常に1か月前の値を見る。
+    そこで別タスクへ出した（#579）。起動は毎月2日 JST 01:00。
 
     実体は scripts/run_monthly_beta.py にある（骨格は scripts/batch_common.py と共有）。
     ここが薄い起動口に徹しているのは run_monthly.ps1 と同じ理由——PowerShell だと BOM 無しで
