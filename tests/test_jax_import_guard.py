@@ -264,8 +264,9 @@ def test_real_jax_starts_with_cpu_sparse_blocked():
     blocked = _sac_blocked_extension(result.stdout)
     if blocked:
         pytest.fail(
-            f"SAC が {blocked} を遮断している（jax_import_guard の一覧外）。今 jax を使うバッチ"
-            "（月次 beta・日中枠の beta / bench）を回すと落ちる。時間を置いて"
+            f"SAC が {blocked} を遮断している（jax_import_guard の一覧外）。今はこの PC の Windows の"
+            " Python で jax を使えない（jax を使うほかのテストも落ちる）。バッチの jax の仕事（月次 beta・M-7・"
+            "日中枠の beta / bench）は WSL2 で回すので止まらない（ADR-0080）。時間を置いて"
             " `python -m scripts.check_heavy_imports` で戻ったかを確かめる（docs/GOTCHAS.md・#792）",
             pytrace=False,
         )
