@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    ローカル月次バッチ（Fama-MacBeth 重み → M-1 マクロベータ推論 → M-1/M-2/M-3 探索）を回す。
+    ローカル月次バッチ（VACUUM → Fama-MacBeth 重み → M-7 の作り直し → M-1・M-3 の探索）を回す。
 
 .DESCRIPTION
     #503 で正本がローカル PostgreSQL へ移り GHA の cron を全て止めたとき、日次だけを

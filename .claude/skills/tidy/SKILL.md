@@ -20,10 +20,12 @@ description: >
 以下の観点で横断スキャンを依頼し、結論のみ受領する:
 
 ### 1-1. doc ⇔ code 乖離チェック
-`docs/ARCHITECTURE.md` のファイル役割表・API エンドポイント一覧・プラグイン一覧を実体と照合:
+`docs/ARCHITECTURE.md` のファイル役割表・API エンドポイント一覧・プラグイン一覧を実体と照合
+（**一覧の照合は委譲しない**。`git ls-files` やルート定義と文書の集合差を、主スレッドがスクリプトで取る。
+サブエージェントの読み比べは漏れを「整合 ✅」と返す。委譲するのは、文脈を読まないと決まらない項目だけ）:
 - `plugins/` 配下のファイル一覧 vs ARCHITECTURE.md の記載
-- `templates/*.html` / `static/js/*.js` の実在ファイル vs ARCHITECTURE.md の記載
-- `tests/test_*.py` の実在ファイル vs ARCHITECTURE.md の記載
+- `scripts/`・リポジトリ直下の `*.py` / `*.ps1`・`templates/*.html` の実在ファイル vs ARCHITECTURE.md の記載
+  （`tests/` と `static/js/` は1行でまとめて載せる決まりなので、個別のファイル名は照合しない）
 - `.claude/` 配下の agents / skills 定義ファイル vs ARCHITECTURE.md の記載
 - `docs/FUTURE_TASKS.md` にタスク実体（個別の課題・完了済み項目）が書かれていないか → 残タスクの正本は GitHub Issues。見つけたら Issue 化 or 削除候補（本ファイルは Issue 運用ガイド＋設計制約に限る）
 

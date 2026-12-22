@@ -84,7 +84,7 @@ graph LR
         RR --> FM
         SAF --> FM
         FR -->|前期通期 − 前期H1 + 今期H1| TTM
-        TTM --> FMT["financial_metrics_with_ttm（VIEW）\n通期＋TTM 行・basis 列\n学習パネルが切替で読む（既定は通期）"]
+        TTM --> FMT["financial_metrics_with_ttm（VIEW）\n通期＋TTM 行・basis 列\n計測の切替だけが読む（本番は通期のみ）"]
         FR --> FMT
         SAF --> FMT
         JAF -.->|最新年の倍率| SAF
@@ -441,7 +441,7 @@ erDiagram
 > 合成）を `basis` 列（`annual` / `ttm`）付きで並べる VIEW。**`financial_metrics` は変えない**——
 > あちらは画面・スクリーニング・M-1〜M-6・推薦・バックテストの共通の入口で、TTM を混ぜると測る前に
 > 全部の結果が変わる。読むのは学習パネルが `plugins.macro_snapshots.use_fin_rows("with_ttm")` の内側で
-> 読むときだけで、**既定は通期のみ**（昇格ゲート＝子3 は未実施）。比率・Zスコア・成長率の式は
+> 読むときだけで、**既定は通期のみ**（2026-12-22 に昇格しないと決めた・ADR-0051）。比率・Zスコア・成長率の式は
 > `financial_metrics_view.sql` と同じ文面で、違いは 4 つ: ①入口が UNION ALL（通期＋`ttm_financial_records`）
 > で F と基準の遅れ（#753）が行ごとに来る（TTM 行の遅れは 1.0＝期末後分割の年は TTM の材料にならない）②窓が `(year, basis)` / `(year, industry, basis)` / `(edinet_code, basis ...)`
 > ③TTM 行の成長率・前年差は直前の行が前年度のときだけ出す ④`regression_results` は通期の行にだけ結合。
@@ -916,7 +916,7 @@ stateDiagram-v2
 
 > **グローバルナビ（`.gnav`・全サブページ共通）**: ダッシュボード以外の全ページ（朝の推奨・分析・企業詳細・収集・バッチ・DB・やさしい解説・モデル解説）の上部に、同一の横断ナビ `ホーム / 朝の推奨 / 分析 / 企業詳細 / 収集 / バッチ ｜ やさしい解説 / モデル解説 / DB` を常設。主要6導線を左、リファレンス3件を右（`gnav-spacer` で右寄せ）に分け、現在ページは `.active`（下線）で示す。これにより「分析 → 気になった銘柄を企業詳細でドリルダウン」のような横移動がホーム経由なしで可能。収集ページのみ、この下にページ内タブ（財務データ収集 / 株価・市場 / データ確認 / スクリーニング）を別バーで持つ。`/db` は以前 gnav の項目に無く、開いても現在地が光らなかったので、#851 でリファレンス側へ足した。
 >
-> **この注記は7ファイルへのコピペで実装されている**（Jinja の `extends`/`include` は使っていない＝テンプレートは `FileResponse` で素の HTML を返す）。そのため「画面を足したがナビを貼り忘れた」「HTML は貼ったが `.gnav` の CSS を貼り忘れた」「色指定だけズレた」はどれも失敗として現れない——実際に `/morning` は入口（ダッシュボードのカード）だけあって出口の無い袋小路になり、「やさしい解説」のリンク色は `models`/`guide` だけ緑・他4ファイルは青にズレていた（`--val-up` は値の騰落色であって文字色ではない。`--status-good-text` へ統一）。`tests/test_templates_nav.py` が `templates/*.html` を全件分類した上で、`.active` の位置以外の差分を CI で落とす。
+> **このナビは各ページへのコピペで実装されている**（Jinja の `extends`/`include` は使っていない＝テンプレートは `FileResponse` で素の HTML を返す）。そのため「画面を足したがナビを貼り忘れた」「HTML は貼ったが `.gnav` の CSS を貼り忘れた」「色指定だけズレた」はどれも失敗として現れない——実際に `/morning` は入口（ダッシュボードのカード）だけあって出口の無い袋小路になり、「やさしい解説」のリンク色は `models`/`guide` だけ緑・他4ファイルは青にズレていた（`--val-up` は値の騰落色であって文字色ではない。`--status-good-text` へ統一）。`tests/test_templates_nav.py` が `templates/*.html` を全件分類した上で、`.active` の位置以外の差分を CI で落とす。
 >
 > **アクセシビリティの下限（#850）**: 補足文字 `--text-muted` は両テーマの `--bg` / `--bg-elevated` / `--bg-sunken` / `--bg-hover` に対して WCAG AA（4.5:1）以上、フォーカスは `outline:none` で消さず全画面共通の `:focus-visible`（`--accent-text` の 2px 枠。`--accent` はダークのカード上で 2.93:1 と非テキストの 3:1 に届かない）に任せる、文字は 11px 未満にしない、用語ツールチップ `.gloss` は `tabindex="0"` を持ちフォーカスでも開く、`showNotif` を呼ぶ画面はトーストの CSS（`.notif-stack` 等）を持つ（#850 まで一度も無く、エラーはページ最下部に装飾なしで足されて 4 秒で消えていた。エラーは閉じるまで残し、成功だけ 4 秒で消す）。どれも破っても画面は壊れないので、`tests/test_templates_a11y.py` が CI で照合する。企業詳細の検索は combobox（↑↓で候補・Enter で開く・遅れて届いた古い語の結果は捨てる）、タブは `aria-selected` と ←→/Home/End を持つ。
 
@@ -1405,6 +1405,7 @@ graph TB
 | [`scripts/measure_label_audit.py`](SCRIPTS_REFERENCE.md#scriptsmeasure_label_auditpy) | 検証（計測） | 採点の物差しの点検（#1154・事前登録 `docs/prereg/label-audit.md`）。M-4 の共通域の OOF 予測を変えずに答えだけを配当込みへ差し替えて採点し直し、M-6 − M-2 の判定が入れ替わるかを見る。特徴量はそろうのに 52 週先の株価が無いので消えた行（`build_snapshots(return_no_future=True)`）の割合と理由を数える。日中枠 `measure:label-audit` | scripts/oof_portfolio_replay.py, scripts/sell_mu_source_bakeoff.py, scripts/ensemble_base_bakeoff.py, plugins/macro_snapshots.py, scripts/prereg.py |
 | [`scripts/measure_delisting_redesign.py`](SCRIPTS_REFERENCE.md#scriptsmeasure_delisting_redesignpy) | 検証（計測） | 上場廃止した行を採点に足すと M-6 − M-2 の判定が変わるかを測る（#1197・事前登録 `docs/prereg/delisting-redesign.md`・ADR-0074）。学習は変えない。日中枠 `measure:delisting-redesign` | scripts/measure_label_audit.py, scripts/ensemble_base_bakeoff.py, plugins/macro_snapshots.py, plugins/macro_ensemble.py, plugins/model_candidates.py, scripts/prereg.py |
 | [`scripts/measure_selection_optimism.py`](SCRIPTS_REFERENCE.md#scriptsmeasure_selection_optimismpy) | 検証（計測） | M-6 と本番の設定の M-2 を上位10社で公平に比べる（#1155・事前登録 `docs/prereg/selection-optimism.md`）。本番の探索と同じ 150 候補を 1 つのパネルで回し、各 test 期で 12 か月前までに答えが出そろった期だけを使って本番と同じ規則で設定を選び直した M-2（時間順）と、本番の設定の M-2（楽観込み）を、M-6 と上位10社超過の対比較で比べる。本番の探索の結果は変えない。日中枠 `measure:selection-optimism` | scripts/oof_portfolio_replay.py, plugins/tuning.py, scripts/ensemble_base_bakeoff.py, scripts/run_daytime.py, tuning_cycle.py, scripts/prereg.py |
+| [`scripts/measure_stale_macro_impact.py`](SCRIPTS_REFERENCE.md#scriptsmeasure_stale_macro_impactpy) | 検証（計測） | FRED が止まっていた入力と今の入力で、各月末の M-6 / M-2 の上位10社がどれだけ入れ替わっていたかを測る（#1334・#1338・親 #1333）。本番の表へは書かない。日中枠 `measure:stale-macro-impact`（M-6）・`measure:stale-macro-impact-m2`（M-2） | plugins/macro_enet.py, plugins/macro_gbdt.py, model_comparison.py, plugins/macro_snapshots.py, collector_prices.py |
 | [`scripts/measure_buy_lead_m2.py`](SCRIPTS_REFERENCE.md#scriptsmeasure_buy_lead_m2py) | 検証（計測） | 買いを合算（M-6 と M-2 の上位 10 社の和集合）から M-2 単独へ変えるかを決める（#1380・事前登録 `docs/prereg/buy-lead-m2.md`）。12/7 の `measure_selection_optimism` が各期に選んだ設定だけを回し直して時間順に選んだ M-2 を作り、合算と M-2 単独を 3 経路の運用再現で比べる。記録との照合が通らなければ判定しない。本番は変えない。日中枠 `measure:buy-lead-m2` | scripts/oof_portfolio_replay.py, scripts/measure_selection_optimism.py, scripts/ensemble_base_bakeoff.py, scripts/run_daytime.py, scripts/prereg.py |
 | [`scripts/simple_baseline_gate.py`](SCRIPTS_REFERENCE.md#scriptssimple_baseline_gatepy) | 検証（計測） | M-6・時間順に選んだ M-2 が、割安の 3 指標の順位を足すだけの並べ方（単純な基準線・定義はここの `baseline_scores`）を上回るかを測る（#1417・事前登録 `docs/prereg/simple-baseline.md`）。rank-IC は EWC 検定（ADR-0084）、上位10社超過は平均の符号。本番の買い方は変えない。日中枠 `measure:simple-baseline` | scripts/oof_portfolio_replay.py, scripts/measure_buy_lead_m2.py, scripts/measure_selection_optimism.py, model_stats.py, scripts/prereg.py |
 | [`scripts/sell_rule_gate.py`](SCRIPTS_REFERENCE.md#scriptssell_rule_gatepy) | 検証（計測） | 今も買い候補（どちらかのモデルの上位 10・20 社）の社を売らない 2 案を、今の売りの規則（保有全体の S2 の下位 1/5）と運用再現で比べる（#1419・事前登録 `docs/prereg/sell-scale.md`）。画面・仮想運用は変えない。日中枠 `measure:sell-rule` | scripts/oof_portfolio_replay.py, scripts/measure_buy_lead_m2.py, scripts/measure_selection_optimism.py, scripts/simple_baseline_gate.py, model_stats.py, scripts/prereg.py |
@@ -1451,7 +1452,7 @@ graph TB
 | [`scripts/install_monthly_task.ps1`](SCRIPTS_REFERENCE.md#scriptsinstall_monthly_taskps1) | ユーティリティ | 月次バッチをタスクスケジューラへ登録する（毎月1日 JST 01:00・窓16時間＝日次 17:20 までの幅・上限は窓＋門の待ち24時間）。 | run_monthly.ps1 |
 | [`run_monthly_beta.ps1`](SCRIPTS_REFERENCE.md#run_monthly_betaps1) | ユーティリティ | `scripts/run_monthly_beta.py` の薄い起動口（タスクスケジューラから呼ばれる・毎月2日）。 | scripts/run_monthly_beta.py |
 | [`scripts/install_monthly_beta_task.ps1`](SCRIPTS_REFERENCE.md#scriptsinstall_monthly_beta_taskps1) | ユーティリティ | macro_beta 専用タスクの登録（既定 毎月2日 JST 01:00・窓16時間・上限40時間）。 | scripts/install_monthly_task.ps1 |
-| [`scripts/run_backup.py`](SCRIPTS_REFERENCE.md#scriptsrun_backuppy) | バッチ | **週次バックアップの実体**（毎週日曜 JST 21:00・窓2h・#606。骨格は `scripts/batch_common.py` と共有）。 | scripts/batch_common.py, scripts/backup_push.py |
+| [`scripts/run_backup.py`](SCRIPTS_REFERENCE.md#scriptsrun_backuppy) | バッチ | **週次バックアップの実体**（毎週日曜 JST 17:30・夜間と同期の後に門で始まる・窓2h・#606・ADR-0090。骨格は `scripts/batch_common.py` と共有）。 | scripts/batch_common.py, scripts/backup_push.py |
 | [`run_backup.ps1` / `scripts/install_backup_task.ps1`](SCRIPTS_REFERENCE.md#run_backupps1--scriptsinstall_backup_taskps1) | ユーティリティ | 薄い起動口と、タスクスケジューラへの登録（毎週日曜 17:30・上限は窓2時間＋門の待ち8時間）。 | scripts/run_backup.py |
 | [`scripts/render_sync.py`](SCRIPTS_REFERENCE.md#scriptsrender_syncpy) | ユーティリティ | **Render 用の写し（Supabase の Postgres）をローカル正本から丸ごと入れ替える**（#1329・ADR-0081）。本番の Postgres へ書くのはこの1本だけで、書き先は本番の Supabase かつ `finapp_sync` に限る。 | scripts/mirror_common.py, scripts/check_egress_health.py |
 | [`scripts/run_render_sync.py`](SCRIPTS_REFERENCE.md#scriptsrun_render_syncpy) | バッチ | **Render 用の写しの同期の実体**（毎日 JST 17:25・夜間の後に門で始まる・窓1h・#1329。骨格は `scripts/batch_common.py` と共有）。 | scripts/batch_common.py, scripts/render_sync.py |
@@ -1461,7 +1462,7 @@ graph TB
 | [`scripts/backup_push.py`](SCRIPTS_REFERENCE.md#scriptsbackup_pushpy) | ユーティリティ | 正本を表ごとに `pg_dump --compress=9` して Supabase Storage へ置く（#503 Phase 3）。 | scripts/mirror_common.py, httpx |
 | [`scripts/backup_restore.py`](SCRIPTS_REFERENCE.md#scriptsbackup_restorepy) | ユーティリティ | バックアップ世代からローカルへ復元する（#503 Phase 3）。 | scripts/backup_push.py, scripts/mirror_common.py |
 | `macro_beta_inference.py` | ローカル月次バッチ | M-1（per-stock 階層マクロβ・ADR-0002）の推論バッチ。収束ゲートに落ちた run は `status=quarantined` で保全する。[詳細](MODULE_REFERENCE.md#macro_beta_inferencepy) | database.py, plugins/macro_snapshots.py, plugins/macro_risk_return.py |
-| `hyperparameter_search.py` | ローカル月次バッチ / ユーティリティ | M-1/M-2/M-3 のハイパーパラメータ自動探索（ADR-0007）。CLI と月次バッチが `run_search()` を共有する。[詳細](MODULE_REFERENCE.md#hyperparameter_searchpy) | database.py, plugins/tuning.py, tuning_cycle.py |
+| `hyperparameter_search.py` | バッチ / ユーティリティ | M-1/M-2/M-3/M-6 のハイパーパラメータ自動探索（ADR-0007）。M-1・M-3 は月次本体、M-2 は日中枠の周回、M-6 は手で叩く CLI だけで、どれも `run_search()` を共有する。[詳細](MODULE_REFERENCE.md#hyperparameter_searchpy) | database.py, plugins/tuning.py, tuning_cycle.py |
 | `nightly_scores.py` | GitHub Actions / ユーティリティ | 夜間スコア更新バッチ（`scripts/run_nightly.py` の `scores` ステップ）。`NIGHTLY_MODELS` の producer を回し、結果の検証と診断値の保存までを行う。[詳細](MODULE_REFERENCE.md#nightly_scorespy) | database.py, plugins/__init__.py, plugins/sector_ols.py, plugins/macro_enet.py, plugins/macro_snapshots.py |
 | `prediction_snapshots.py` | ユーティリティ | 本番予測の月次の写し（追記のみ）。`nightly_scores.py` が全モデルの後に呼ぶ。[詳細](MODULE_REFERENCE.md#prediction_snapshotspy) | database.py, plugins/__init__.py, collector_utils.py（JST） |
 | `macro_health.py` | 収集 / GitHub Actions | マクロ系列の鮮度判定（系列ごとの許容遅延と最新の `trade_date` を突き合わせる・ADR-0028）。[詳細](MODULE_REFERENCE.md#macro_healthpy) | database.py, collector_prices.py, plugins/macro_snapshots.py, plugins/macro_dlm.py |

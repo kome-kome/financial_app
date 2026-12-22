@@ -6,8 +6,9 @@
 **Supabase はバックアップの置き場**になった。ただし置くのは Postgres ではなく Storage である。
 この区別が設計の要:
 
-- Postgres へ書き戻す経路は作らない。`mirror_common.guard_dest_local()` の「dest はローカル
-  限定」（ADR-0035）を**そのまま維持できる**＝ローカルから本番 DB へ書くコードは今も存在しない。
+- バックアップを Postgres へ書き戻す経路は作らない。`mirror_common.guard_dest_local()` の「dest は
+  ローカル限定」（ADR-0035）を**そのまま維持できる**（Supabase の Postgres へ書くのは、Render 用の
+  写しを入れ替える `scripts/render_sync.py` だけ・ADR-0081）。
 - Storage はオブジェクトストアなので、DB のサイズ（395MB / NANO 実効メモリ 408MB）にも
   swap にも触らない。#500 の再発要因を増やさずにバックアップだけ置ける。
 

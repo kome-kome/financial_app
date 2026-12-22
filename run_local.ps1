@@ -16,9 +16,9 @@
 
     書き込んでよい。収集（/collection 画面のボタン・collector.py・scripts/run_nightly.py）は
     すべてこのローカル DB に対して行う——それが正本だからである。
-    Supabase 側は 2026-08-07 の断面で更新を止めてあり、Render の閲覧用に残しているだけ。
-    ミラー（scripts/mirror_*.py）の dest がローカル限定である制約（ADR-0035）は維持している
-    ＝ローカルから Supabase へ書き戻す経路はコードとして存在しない。
+    Supabase 側は Render 用の写しで、毎晩 scripts/render_sync.py がここから丸ごと入れ替える
+    （ADR-0081）。Supabase の Postgres へ書くのはその1本だけで、ミラー（scripts/mirror_*.py）の
+    dest がローカル限定である制約（ADR-0035）は維持している。
 
 .PARAMETER Console
     tkinter ランチャーを使わず、uvicorn をこのコンソールで前面起動する（ログを直接見たいとき）。

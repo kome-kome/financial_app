@@ -18,7 +18,7 @@
 - 外出先からブラウザで使えるようにする（外部サーバー運用）
 - 操作は直感的・視覚的なもののみ。コードを書かなくても使えること
 
-**定期実行はローカル PC（Windows タスクスケジューラ）に置く**（#503・[ADR-0038](adr/0038-local-postgres-is-the-primary.md)）。2026-08-20 に正本を Supabase からローカル PostgreSQL へ移したため、GitHub Actions（クラウド）からは正本 DB へ書けない。**この方針は元々「ローカル PC を 24 時間つけっぱなしにしないため定期実行は GitHub Actions へ」だった**——2回のサービス停止（通算2週間超）の真因が Supabase 無料枠のメモリ制約（#500）で、正本を置く限り周期的に再発すると分かったので、前提ごと入れ替えた。PC が停止していた日は `StartWhenAvailable` で次回起動時に追いつく。Render は外出先から結果を見るための口で、15 分アイドルでスリープする＝**常時稼働はしない**（初回アクセスのコールドスタートは許容）。**Render が見るのは 2026-08-07 で更新を止めた Supabase の断面**であり、最新はローカル GUI（`run_local.ps1`）で見る。重い分析（sector_ols・M-1〜M-6 の学習）は Render では動かず、ローカル実行が担う。詳細は [DEPLOYMENT.md](DEPLOYMENT.md)。
+**定期実行はローカル PC（Windows タスクスケジューラ）に置く**（#503・[ADR-0038](adr/0038-local-postgres-is-the-primary.md)）。2026-08-20 に正本を Supabase からローカル PostgreSQL へ移したため、GitHub Actions（クラウド）からは正本 DB へ書けない。**この方針は元々「ローカル PC を 24 時間つけっぱなしにしないため定期実行は GitHub Actions へ」だった**——2回のサービス停止（通算2週間超）の真因が Supabase 無料枠のメモリ制約（#500）で、正本を置く限り周期的に再発すると分かったので、前提ごと入れ替えた。PC が停止していた日は `StartWhenAvailable` で次回起動時に追いつく。Render は外出先から結果を見るための口で、15 分アイドルでスリープする＝**常時稼働はしない**（初回アクセスのコールドスタートは許容）。**Render が見るのは、毎晩ローカルから丸ごと入れ替える Supabase の写し**（[ADR-0081](adr/0081-render-replica-is-replaced-nightly-from-local.md)）で、内容は最後に同期した時点のもの。その後の変化はローカル GUI（`run_local.ps1`）で見る。重い分析（sector_ols・M-1〜M-6 の学習）は Render では動かず、ローカル実行が担う。詳細は [DEPLOYMENT.md](DEPLOYMENT.md)。
 
 ---
 
@@ -65,7 +65,7 @@
 - **毎日の自動データ更新** ✅ — ローカルのタスクスケジューラ（`run_nightly.ps1`・JST 17:20）で毎日自動収集。GitHub Actions の cron は #503 で全停止
 - **認証機能の追加** ✅ — HttpOnly Cookie + CSRF Double-Submit（Tier3-3）
 - **分析手法のプラグイン化** ✅ — `plugins/` ディレクトリ、自動検出方式
-- **外部サーバーへのデプロイ** ✅ — **Render にデプロイ済み**（[docs/DEPLOYMENT.md](DEPLOYMENT.md) 参照）。Render が読む DB は Supabase PostgreSQL の閲覧用断面（正本はローカル PostgreSQL・#503）
+- **外部サーバーへのデプロイ** ✅ — **Render にデプロイ済み**（[docs/DEPLOYMENT.md](DEPLOYMENT.md) 参照）。Render が読む DB は Supabase PostgreSQL にある Render 用の写し（正本はローカル PostgreSQL・#503）
 - **業種別回帰モデル** ✅ — `sector_ols` プラグイン（業種ごとの個別 OLS。業種ダミーのプール OLS は ADR-0001 で廃止）
 - **外部市場環境データの取り込み** ✅ — 金利・為替・物価・景気の先行指標・コモディティ・政策不確実性などのマクロ系列を収集し、③リターン予測の比較ファミリー（M-1〜M-6）へ組み込み済み。系列の一覧は [MODELS.md](MODELS.md) が正本
 
@@ -76,7 +76,7 @@
 
 ## デプロイ運用状況
 
-**現状**: 正本は**ローカル PostgreSQL**（#503・ADR-0038）。Supabase は 2026-08-07 の閲覧用断面（Render 専用）＋ Storage のバックアップ置き場、Render（Free Web Service）はその断面を外出先から見る口で、15 分アイドルでスリープする（常時稼働ではない）。日次の収集と夜間のスコア更新は**ローカルのタスクスケジューラ**が担う（`run_nightly.ps1`）。
+**現状**: 正本は**ローカル PostgreSQL**（#503・ADR-0038）。Supabase は Render 用の写し（毎晩ローカルから入れ替え・ADR-0081）＋ Storage のバックアップ置き場、Render（Free Web Service）はその写しを外出先から見る口で、15 分アイドルでスリープする（常時稼働ではない）。日次の収集と夜間のスコア更新は**ローカルのタスクスケジューラ**が担う（`run_nightly.ps1`）。
 詳細な運用ガイドと制約は [docs/DEPLOYMENT.md](DEPLOYMENT.md) を参照。
 
 | 課題 | 状態 | 対応 |
@@ -88,8 +88,8 @@
 | **DB が接続先固定前提** | ✅ 解決 | `FINAPP_DB_TARGET`（既定 `local`）で制御。`prod` を明示するのは `render.yaml` の1箇所だけ |
 | **EDINET / J-Quants API キー** | ✅ 解決 | Render の環境変数（`sync: false`）で管理 |
 | **アイドル時のスピンダウン** | ✅ 許容（回避はしない） | 収集はローカルで回るため Render の停止は収集に無影響。UI 初回アクセスのコールドスタート（実測 73 秒）は許容する設計 |
-| **DB バックアップ運用** | ✅ 解決 | `scripts/run_backup.py`（毎週日曜 JST 21:00・#606）が `backup_push` を回して Supabase Storage へ世代管理（実測 38.1MB/世代）、復元は `scripts/backup_restore.py`（#503 Phase 3）。走らなければ watchdog が起票する |
-| **外出先で最新ランキングが見えない** | ⚠️ 受け入れ | 正本がローカルにある以上、Render が見せるのは 2026-08-07 の凍結断面。Supabase の Postgres へ書き戻す経路は作らない（#500 の OOM 再発を避けるため・ADR-0038）。最新を見るにはローカルで `uvicorn` を起動する（#423） |
+| **DB バックアップ運用** | ✅ 解決 | `scripts/run_backup.py`（毎週日曜 JST 17:30・夜間と同期の後・#606）が `backup_push` を回して Supabase Storage へ世代管理（実測 38.1MB/世代）、復元は `scripts/backup_restore.py`（#503 Phase 3）。走らなければ watchdog が起票する |
+| **外出先で最新ランキングが見えない** | ✅ 解決 | 毎晩、夜間バッチの後に `scripts/render_sync.py` が Render 用の写しを丸ごと入れ替える（#1329・ADR-0081）。PC が止まっていた晩は入れ替わらず、最後に同期した内容のまま |
 
 ---
 

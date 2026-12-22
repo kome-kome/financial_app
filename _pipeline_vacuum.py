@@ -3,8 +3,8 @@ DB メンテナンスパイプライン。**定常の起動元はローカル月
 （`scripts/run_monthly.py` の先頭ステップ `vacuum`・毎月1日 JST 01:00・#504/ADR-0040）。
 
 GHA の `vacuum-maintenance.yml`（週次）は **2026-08-25 に schedule 停止**した（#290 / #505・
-ADR-0038 の追補）。正本がローカルへ移り Supabase 断面は 2026-08-07 で凍結された＝書き込みが
-無いので bloat も増えず、毎週 `VACUUM FULL` を打っても初回以降は何も回収しない。yml は断面を
+ADR-0038 の追補）。Supabase は Render 用の写しで、毎晩 TRUNCATE → COPY で丸ごと入れ替える
+（ADR-0081）ので bloat が溜まらず、毎週 `VACUUM FULL` を打っても回収するものが無い。yml は写しを
 手で保守するときの口としてだけ残っている。**このファイルの中身は起動元に依存しない**
 （接続先を決めるのは `FINAPP_DB_TARGET`・既定 local）。
 

@@ -145,7 +145,7 @@ class TestProblems:
 
     def test_current_size_does_not_fire_yet(self):
         """2026-11-01 の Usage 換算は約 80%（画面 79.6%）。ここで鳴ると常時 failure になり、
-        通知そのものが信用されなくなる。断面（2026-08-07）のまま増えないので、85% は当面鳴らない。"""
+        通知そのものが信用されなくなる。写しを毎晩入れ替えるようになった後（ADR-0081）も 2026-12-22 で約 80%。"""
         assert ceh.problems(self._snap(db_ratio=0.80)) == []
 
     def test_threshold_leaves_room_before_read_only(self):

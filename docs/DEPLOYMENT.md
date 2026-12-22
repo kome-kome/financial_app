@@ -213,7 +213,7 @@ workflow の一覧と役割の正本は [ARCHITECTURE.md §10](ARCHITECTURE.md#1
 - 定時（cron）で生きているのは `egress-health`（毎日）と `dependency-audit`（毎週・#723）の2本で、`ci` / `notify-failure` はイベント駆動。それ以外は `workflow_dispatch` の口だけが残る。
 - **GHA からはローカル正本の DB へ書けない。** `full-pipeline` / `backfill-*` / `collect-interim` / `collect-disclosures` / `collect-macro` / `daily-incremental` / `nightly-scores` を手で起動すると **Supabase 断面へ書く＝正本と分岐する**。
 - 手で起動するときの目安: `full-pipeline` は 200〜240分。`collect-macro` は years 既定5で、新系列のバックフィルは years=6（将来 zscore 版を足しても再バックフィルが要らない余裕幅・#358）、入力 `series` で系列を絞れる（#444・GDELT の累積クエリ制限を消費しないため）。`collect-interim` は years_back 既定6で、240分に収まらなければ years_back を分割する。
-- `vacuum-maintenance` は断面を手で保守するときの口（正本側の担い手はローカル月次の `vacuum` ステップ）。**起動するときは step env へ `FINAPP_DB_TARGET: prod` を一時的に足す**（常設すると誤起動を localhost で落とす安全弁が外れ `tests/test_db_target.py` が落ちる）。**per-table の autovacuum 設定を `init_db()` / `_ensure_tables()` へ入れない**（lifespan が無条件実行するので、ローカル API の起動だけで本番へ不可逆に反映される）。
+- `vacuum-maintenance` は Render 用の写しを手で保守するときの口（正本側の担い手はローカル月次の `vacuum` ステップ）。**起動するときは step env へ `FINAPP_DB_TARGET: prod` を一時的に足す**（常設すると誤起動を localhost で落とす安全弁が外れ `tests/test_db_target.py` が落ちる）。**per-table の autovacuum 設定を `init_db()` / `_ensure_tables()` へ入れない**（lifespan が無条件実行するので、ローカル API の起動だけで本番へ不可逆に反映される）。
 - `egress-health`（[ADR-0037](adr/0037-egress-cycle-budget-is-a-second-axis.md)）は Egress のサイクル累計（`app_settings.egress_cycle_bytes`）と Database Size を閾値と突き合わせ、超過なら exit 2 → `notify-failure` が起票する。閾値は Egress 80%（`db_egress.CYCLE_WARN_RATIO`）／DB 85%（`check_egress_health.DB_WARN_RATIO`）で、**DB 側を厳しくしてある**（Egress は翌サイクルで戻るが、Database Size 超過は read-only で収集そのものが止まるため）。**DB は Usage 画面と同じ割合で判定する**（#1109）: `pg_database_size` に Usage との差（`DB_USAGE_GAP_BYTES`・15 MiB）を足し、10 進の上限 500 MB で割る。**差は固定ではない**ので、割合が Usage 画面と数ポイント以上ずれたら測り直す。`workflow_run` チェーンにせず cron で回すのは、Egress がワークフローの成否と無関係にローカル CLI からも積まれるため。手動は `workflow_dispatch`（`warn_only` で常に exit 0）。
 - `.github/workflows/old/` 配下（一回性・完了済みの `refill-pl-bs.yml` だけ）は Actions が認識しない。再実行するときだけ `.github/workflows/` へ戻して `workflow_dispatch` で起動する。
 
@@ -369,7 +369,7 @@ M-1（`macro_risk_return`）・M-2（`macro_gbdt`）・M-3（`macro_dlm`）の�
 
 ## ローカル / Render 役割分担
 
-**両環境は別の DB を見ている**（#503・[ADR-0038](adr/0038-local-postgres-is-the-primary.md)）。ローカルは**正本**のローカル PostgreSQL（下節）を読み書きし、Render は Supabase の写し（毎晩 21:30 に `scripts/render_sync.py` がローカルから丸ごと入れ替える・[ADR-0081](adr/0081-render-replica-is-replaced-nightly-from-local.md)）を読む**閲覧専用の窓**である。下表の Render 列は「API レベルで何が通るか」。Render から写しへ書くと写しだけが前進して正本と分岐し（翌晩の同期で黙って消える）、しかも**どちらの DB でも書き込みは成功するのでエラーにならない**ため、収集・書き込み系はコードで止めている（#733）。写しへ書くのは `render_sync` だけで、書き先は本番の Supabase かつ同期専用ロール `finapp_sync` に限る（下の「外部サービス制約」の Supabase の表）。
+**両環境は別の DB を見ている**（#503・[ADR-0038](adr/0038-local-postgres-is-the-primary.md)）。ローカルは**正本**のローカル PostgreSQL（下節）を読み書きし、Render は Supabase の写し（毎晩、夜間バッチの後に `scripts/render_sync.py` がローカルから丸ごと入れ替える・[ADR-0081](adr/0081-render-replica-is-replaced-nightly-from-local.md)）を読む**閲覧専用の窓**である。下表の Render 列は「API レベルで何が通るか」。Render から写しへ書くと写しだけが前進して正本と分岐し（翌晩の同期で黙って消える）、しかも**どちらの DB でも書き込みは成功するのでエラーにならない**ため、収集・書き込み系はコードで止めている（#733）。写しへ書くのは `render_sync` だけで、書き先は本番の Supabase かつ同期専用ロール `finapp_sync` に限る（下の「外部サービス制約」の Supabase の表）。
 
 | 操作 | ローカル PC | Render（Web） |
 |---|---|---|
@@ -464,7 +464,7 @@ GUI（`launch.py`）は窓に**接続先ラジオ**を持ち、切り替える�
 **接続先は常時見えるようにしてある。** ミラーは pull/sync した時点で止まるため、どちらの DB を見ているか分からないと**古いスコアを最新と誤読する**（#438 の「静かな配信停止」と同型で、`/api/stats` の `freshness` は「データの古さ」は見るが「どちらの DB か」は見ない）。
 
 - `/api/system/info` が `db_target` / `db_is_local` / `db_label` を返す（**接続文字列そのものは返さない**・表示用ラベルのみ）
-- [static/js/common.js](../static/js/common.js) が全9画面でこれを読み、**ローカル接続時だけ**右下にバッジを出す。本番接続時は何も描画しないので普段の見た目は不変
+- [static/js/common.js](../static/js/common.js) が全画面でこれを読み、**ローカル接続時だけ**右下にバッジを出す。本番接続時は何も描画しないので普段の見た目は不変
 - ランチャー窓は稼働中ラベルを「● 稼働中（ローカルDB）」に変え、色も橙にする
 
 **ローカル接続中の書き込みは許している**（収集・分析結果の永続化）。Supabase 障害中でも作業を止めないため。ただしミラーは Supabase と乖離しうるので、乖離検知は `mirror_sync`（B-3）側で担保する。
