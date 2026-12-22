@@ -88,7 +88,7 @@ from database import (
 # 全社が183日窓を Yahoo から引き直すことになる。
 # `ttm_financial_records`（#424 子2・ADR-0051）も範囲外。**派生表で、毎晩の夜間バッチが
 # 材料（半期・通期）と分割イベントから全置換する**＝リモートから引くものが無い。むしろ引くと、
-# TTM を作らない側（Supabase の閲覧用断面）の空の表で**ローカルの TTM が全消えする**
+# TTM を作らない側（Supabase の Render 用の写し）の空の表で**ローカルの TTM が全消えする**
 # （全置換モードなので消えたことに気づく手がかりも残らない）。
 MIRROR_EXCLUDED = ("xbrl_raw_documents", "ttm_financial_records")
 
@@ -154,7 +154,7 @@ SYNC_PLAN: dict[str, TableSync] = {
     "trade_ledger": TableSync(
         MODE_WATERMARK, "created_at", 1,
         note="売買の記録（#1222）。追記のみで、訂正は取消の行を足す＝既存行の更新も削除も無い。"
-             "ローカル正本だけに積む（閲覧用の断面には行が無い）。週次のバックアップには含める"),
+             "ローカル正本だけに積む（Render 用の写しには送らない）。週次のバックアップには含める"),
     "jpx_listing_snapshots": TableSync(
         MODE_WATERMARK, "last_seen_at", 1,
         note="行の追加は月に1回（#1004）。同じ時点を見直すたびに last_seen_at だけ進むので、"
@@ -367,7 +367,7 @@ def guard_dest_local(dest: Endpoint) -> None:
 
     **#503 で正本がローカルへ反転した後も、このガードの向きは変わらない。** 反転前は
     「ミラーは Supabase を正本とする読取レプリカだから逆向きに書く用途が無い」が理由で、
-    反転後は「Supabase は 2026-08-07 の断面で凍結してあり、書けば正本と分岐する」が理由。
+    反転後は「Supabase は 2026-08-07 の断面で凍結してあり、書けば正本と分岐する」が理由だった。
     **理由が入れ替わっても結論は同じ**——このコード群は本番 DB へ書く経路を持たない
     （バックアップは Postgres ではなく Storage へ置く・ADR-0038）。
 
@@ -379,8 +379,8 @@ def guard_dest_local(dest: Endpoint) -> None:
     if not dest.is_local:
         raise SystemExit(
             "中止: 書き込み先がローカルではありません: " + mask_url(dest.url) + "\n"
-            "  正本はローカル PostgreSQL です（#503）。Supabase は凍結した閲覧用の断面で、\n"
-            "  そこへ書き戻す経路はコードとして持ちません。\n"
+            "  正本はローカル PostgreSQL です（#503）。Supabase は Render 用の写しで、\n"
+            "  書くのは scripts/render_sync.py だけです（ミラーからは書きません・ADR-0081）。\n"
             "  --dest local か、localhost / 127.0.0.1 の --dest-url を指定してください。"
         )
 

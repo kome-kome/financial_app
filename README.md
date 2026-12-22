@@ -21,8 +21,8 @@
 ## 構成の要点
 
 - **正本（唯一の正しいデータ）はローカル PostgreSQL**（#503・[ADR-0038](docs/adr/0038-local-postgres-is-the-primary.md)）。収集・重い計算・バックアップは、すべてローカルのバッチ（夜間・平日日中・月次・週次）が回す
-- **Render は閲覧専用の窓**。Supabase に残した断面（2026-08-07 時点）を読むだけで、正本の更新は反映されない
-- **Supabase は「Render が読む断面」と「Storage のバックアップ置き場」**。ローカルから Supabase の Postgres へ書き戻す経路は持たない
+- **Render は閲覧専用の窓**。Supabase にある正本の写しを読むだけで、書き込まない。見えるのは最後に同期した時点までの内容
+- **Supabase は「Render 用の写し」と「Storage のバックアップ置き場」**。写しは毎晩、夜間バッチの後に `scripts/render_sync.py` がローカルから丸ごと入れ替える（[ADR-0081](docs/adr/0081-render-replica-is-replaced-nightly-from-local.md)）。Postgres へ書くのはこの1本だけ
 - **接続先は `FINAPP_DB_TARGET` で切り替える**（既定 `local`）。`.env` に `DATABASE_URL` があるだけでは Supabase へは行かない。`prod` を明示するのは Render（`render.yaml`）だけ
 
 ```
@@ -35,10 +35,10 @@
      │               │ 外部 API       │ ←────── │ ローカルのバッチ   │
      │               │ EDINET 等      │         │ 夜間・日中・月次   │
      │               └────────────────┘         └─────────┬──────────┘
-     │                                                    │ 週次バックアップ
+     │                                                    │ 毎晩の写し・週次バックアップ
      │               ┌────────────────┐  SQL   ┌──────────▼───────────┐
      └─────────────→ │ Render         │ ─────→ │ Supabase             │
-         HTTPS       │ （閲覧専用）   │  読取  │ 断面 ＋ Storage      │
+         HTTPS       │ （閲覧専用）   │  読取  │ 写し ＋ Storage      │
                      └────────────────┘        └──────────────────────┘
 ```
 

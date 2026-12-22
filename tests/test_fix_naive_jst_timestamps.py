@@ -6,7 +6,7 @@
    静かに起きる（ADR-0031 と同型）。`timezone=True` の列は仕様どおり正しいので除く。
 2. **更新は生 SQL** — ORM 経由だと `financial_records.updated_at` の `onupdate` が発火して
    現在時刻で潰れる＝直したつもりで全行を壊す。
-3. **ローカル正本以外へは書かない** — Supabase の Postgres へ書き戻す経路は作らない（ADR-0038）。
+3. **ローカル正本以外へは書かない** — Supabase の Postgres へ書くのは `render_sync` だけ（ADR-0081）。
 4. **冪等スタンプ** — 2度掛けると 18 時間ずれる。取り返しがつかないので必ず止まる。
 
 実行: pytest tests/test_fix_naive_jst_timestamps.py -q

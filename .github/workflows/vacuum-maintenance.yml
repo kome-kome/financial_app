@@ -47,15 +47,15 @@ name: "[手動] DBメンテナンス（VACUUM FULL・Supabase 断面用）"
 
 on:
   # ⛔ 2026-08-25: schedule を停止（#290 / #505・ADR-0038）。**正本がローカル PostgreSQL へ移り、
-  #    Supabase は 2026-08-07 の断面で凍結された**ので、こちらへ書き込む経路そのものが無い＝
-  #    DELETE ベース trim も走らず bloat も増えない。凍結した断面へ毎週 `VACUUM FULL` を
-  #    打ち続けても、初回以降は何も回収しない実行を繰り返すだけになる。
+  #    Supabase では DELETE ベースの trim が走らない**。2026-11-29（#1329・ADR-0081）からは毎晩
+  #    `scripts/render_sync.py` が TRUNCATE → COPY で丸ごと入れ替える。この書き方は bloat を溜めない
+  #    （予行で 348.5 → 348.8 MiB）ので、毎週 `VACUUM FULL` を打っても回収するものが無い。
   #    **代替経路**: ローカル月次バッチ `run_monthly.ps1`（タスクスケジューラ・毎月1日 JST 01:00・
   #    #504）の先頭ステップ `vacuum` が、同じ `_pipeline_vacuum.py` を**正本に対して**回す
   #    （2026-08-25 のローカル実測: daily 59→49MB / weekly 188→165MB / DB 840→807MB・計 13.4秒）。
-  #    **復旧条件**: 正本を Supabase へ戻す決定をしたとき、または断面へ書き戻す経路を作ったとき
-  #    （#503 は「作らない」と決めている）。
-  #    **手動で断面を保守したいときは** step env へ `FINAPP_DB_TARGET: prod` を一時的に足すこと。
+  #    **復旧条件**: 正本を Supabase へ戻す決定をしたとき、または写しの入れ替えを行単位の更新・削除へ
+  #    変えたとき（ADR-0081 の案 2。死領域が溜まる）。
+  #    **手動で写しを保守したいときは** step env へ `FINAPP_DB_TARGET: prod` を一時的に足すこと。
   #    既定 local のまま起動すると localhost を見て落ちる——これは事故防止の安全弁であって
   #    バグではない（`tests/test_db_target.py` が「dispatch 専用に prod を書かない」を強制する）。
   # schedule:

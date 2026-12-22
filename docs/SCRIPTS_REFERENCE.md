@@ -647,7 +647,28 @@ watchdog をタスクスケジューラへ登録する（毎日 JST 20:00・上�
 
 ## `scripts/run_monthly.py`
 
-**ローカル月次バッチの実体**（#504・親 #503）。`_pipeline_vacuum.py`（#290・ACCESS EXCLUSIVE ロックを取るので先頭固定）→ `scripts/check_heavy_imports`（#584）→ 同じ確認を WSL2 の venv で（`deps_smoke_wsl`・#1342）→ `scripts/resolve_price_suffix`（#841 で全バケットへ戻して予算を広げたので2番目から3番目へ）→ `recommend_factor_premia.py` → `scripts/refresh_producer --model macro_transformer`（**M-7 の保存済み予測の作り直し**・WSL2・`M7_STEP`・#1342）→ `hyperparameter_search.py`（**M-1 → M-3**）の順に回す。**M-7 の名前と引数は日中枠の `model:macro_transformer` の写し**（`run_daytime` がこのモジュールを import するので逆向きに import できない）で、一致は `tests/test_run_daytime.py` が、予算と日中枠の実測の余裕は `tests/test_run_monthly.py` が縛る。`heavy_models()` は探索の行だけでなく M-7 も返す（`HEAVY_AUTOMATION` の照合先）ので、探索の引数を確かめるテストは `TUNE_MATRIX` を見る。**M-2 は #1118 で外した**（日中枠の探索の周回 `tune_cycle:macro_gbdt` が唯一の更新経路・ADR-0070 決定 5。以下の M-2 の予算の経緯は外すまでの記録）。**M-1 は約752分かかっていた頃は専用タスクだった**（#584）が、候補が 1 つになって約1分で終わるので #1514 で本体へ戻した（[ADR-0046](adr/0046-steps-that-cannot-finish-get-their-own-task.md) の追記。候補が 1 つのままであることは `tests/test_run_monthly.py` が縛る）。M-1 へは `--persist` だけを渡し、`--persist-scores` は M-3 だけ（M-1 の execute は何も保存しない・#1179）。**並びは「軽い順」**＝打ち切られても前方が揃うよう軽い順。`macro_beta_loadings` の推論は #579 で `scripts/run_monthly_beta.py`（2日）へ出た。M-1 の探索はこの表を読まないので、前後は問わない。引数は GHA の3本（tune / macro-beta / factor-premia）から**そのまま移設**（探索規模を変えると #291 の品質ゲートが別条件の値と比較される）。足跡は `monthly_last_run` / `monthly_last_success`（日次と別キー＝月次の停止が日次の成功で隠れない）。**`WINDOW_MIN`(960分) と `BUDGET_MIN` を持つ**（#530・ADR-0040）＝並びの「打ち切られても前方は揃う」は「前方が窓を食い尽くさない」が前提で、実際には `macro_beta` が16時間を使い切り `tune×3` が一度も起動しない状態だった。予算は名前引きの表から与える（`Step` へ直書きすると付け忘れを検出できない）。**tune の予算は「窓に収まる」だけでは足りず、実測に対する余裕を持たせる**（#633）＝`window_problem` は Σ が窓を超えないことしか見ないので、1本が実測ぎりぎりでも Σ さえ収まれば通る。だが超過は `exit=124` の打ち切りになり、**当時は完走してからしか永続化しなかったためその月ぶんの探索結果が丸ごと消えた**（#638・ADR-0054 で締切の手前から畳んで永続化するようにしたが、**予算を薄くしてよい理由にはならない**——畳んだ回は探索空間の一部しか見ていない）。2026-09-01 の `tune:macro_dlm` は当時の予算250分で `[199/294]` まで進んで打ち切られ、`plugin_tuned_params` の μ̂ は 2026-07-10 のまま **59.5日** 固着した（`macro_beta` が16時間を食った 8/21・`factor_premia` で終わった 8/23 と合わせて3か月ぶん）。気づけたのは #504 の producer 監視が起票したときで、バッチ失敗の Issue（#587）は既にクローズ済みだった。以後 `tests/test_run_monthly.py::TestTuneBudgetsMatchTheMeasurement` が **予算 ≥ `run_daytime.JOBS[...].measured_min` × 1.25** を CI で縛る（実測の唯一の源は日中枠の `Job`。日中枠に居ない M-1 だけは同じテストの `MEASURED_WITHOUT_A_JOB` が持つ。倍率の根拠は `macro_gbdt` の 240/179.4 = 1.34倍で、「余裕2%では次回落ちる」として積んだ実績値を下回らない範囲を採った）。**パネルは毎晩伸びるので所要は据え置かず伸びる**＝余裕も据え置きでは足りない。**M-2 の探索は #984 で、上位 5 候補（＋本番の候補）を種 5 個で回し直して種の平均で選び直す段を足した**（`--confirm-top 5 --confirm-seeds 5`・日中枠の `tune:macro_gbdt` と同じ引数）。段の時間（`plugins.tuning.CONFIRM_RESERVE_MIN` 60分）は探索の本体から削らず予算へ上乗せした（240 → 300分・Σ 860 ＋ 30 ≤ 960。`tests/test_run_monthly.py::TestConfirmStageBudget` が本体の取り分 225分を縛る）。**#994 で 300 → 340分**（ユーザー判断・2026-11-01）: #983 で学習行が約 1.8 倍になり、11/1 の実走は 225分の締切で **73/151 件**で畳んだ（所要 273.8分・段は 6 候補 × 種 5 個を回し切った）。窓の空き 70分のうち 40分を探索へ回し（本体 265分・約 86 件の見込み）、30分は残した（Σ 900 ＋ 30 ≤ 960）。**M-2 は今の予算では締切で畳む**（「151 件は約 515分」は月次のペース・1 件約 3.1分からの外挿。2026-11-04 の日中枠では 150 件＋段を 341.5分で回し切った＝本体約 305分で、どちらも本体 265分に入らない・#1112）ので実測が予算に張り付き、1.25 倍の照合は予算を上げるたびに次の実測も上げて際限なく積み増しを求める。そこで `tests/test_run_monthly.py::FOLDS_BY_DESIGN` に `exempt:` 理由付きで登録し、「予算 ≥ 実測」だけを縛る（打ち切りは畳む仕組みが先に止めるので #633 の「丸ごと消える」は起きない）
+**ローカル月次バッチの実体**（毎月1日 JST 01:00・#504・親 #503）。次の順に1本ずつ回す:
+
+1. `_pipeline_vacuum.py`（#290）
+2. `scripts/check_heavy_imports`（#584）と、WSL2 の venv での同じ確認（`deps_smoke_wsl`・#1342）
+3. `scripts/resolve_price_suffix`（全バケット・#841）
+4. `recommend_factor_premia.py`
+5. `scripts/refresh_producer --model macro_transformer`（**M-7 の保存済み予測の作り直し**・WSL2・`M7_STEP`・#1342）
+6. `hyperparameter_search.py`（**M-1 → M-3**）
+
+守ること:
+
+- **vacuum は先頭固定**（ACCESS EXCLUSIVE ロックを取る）。**残りは軽い順**＝途中で打ち切られても、先に終わったものは当月分が揃う
+- **ここで回さないもの**: M-2 の探索は日中枠の周回 `tune_cycle:macro_gbdt` が唯一の更新経路（#1118・ADR-0070 決定 5）。`macro_beta_loadings` の推論は `scripts/run_monthly_beta.py`（2日・#579）で、M-1 の探索はこの表を読まないので前後は問わない
+- **M-1 の探索をここに置けるのは候補が 1 つの間だけ**（#1514・[ADR-0046](adr/0046-steps-that-cannot-finish-get-their-own-task.md) の追記。`tests/test_run_monthly.py` が縛る）
+- **`--persist-scores` を渡すのは M-3 だけ**（M-1 の `execute` は何も保存しない・#1179）
+- **探索の規模を変える引数は動かさない**（#291 の品質ゲートが別条件の値と比べることになる）
+- **M-7 の名前と引数は日中枠の `model:macro_transformer` の写し**（`run_daytime` がこのモジュールを import するので逆向きに import できない）。一致は `tests/test_run_daytime.py`、予算と実測の余裕は `tests/test_run_monthly.py` が縛る。`heavy_models()` は M-7 も返す（`HEAVY_AUTOMATION` の照合先）ので、探索の引数を確かめるテストは `TUNE_MATRIX` を見る
+- **予算は名前引きの表 `BUDGET_MIN` から与える**（`Step` へ直書きすると付け忘れを検出できない）。Σ が `WINDOW_MIN`（960分）に収まるかは `window_problem` が見る（#530・ADR-0040）
+- **探索の予算は実測 × 1.25 以上**（#633・`TestTuneBudgetsMatchTheMeasurement`）。Σ が窓に収まるかだけでは、1本の余裕の薄さが見えない。実測の源は日中枠の `Job.measured_min` で、日中枠に居ない M-1 だけ同じテストの `MEASURED_WITHOUT_A_JOB`。締切の手前で畳む仕組み（ADR-0054）は予算を薄くしてよい理由にならない（畳んだ回は探索空間の一部しか見ていない）。パネルは毎晩伸びるので、余裕も据え置きでは足りない
+- **足跡は `monthly_last_run` / `monthly_last_success`**（日次と別キー＝月次の停止が日次の成功で隠れない）
+
+M-2 を月次で回していた頃の予算の経緯と、2026-09-01 の打ち切りの詳細は [SCRIPTS_REFERENCE_HISTORY.md](archive/SCRIPTS_REFERENCE_HISTORY.md#scriptsrun_monthlypy) へ移した。
 
 種別: ユーティリティ ／ 依存先: scripts/batch_common.py, recommend_factor_premia, scripts/refresh_producer.py, hyperparameter_search
 
@@ -683,7 +704,7 @@ macro_beta 専用タスクの登録（既定 毎月2日 JST 01:00・窓16時間�
 
 ## `scripts/run_backup.py`
 
-**週次バックアップの実体**（毎週日曜 JST 21:00・窓2h・#606。骨格は `scripts/batch_common.py` と共有）。`scripts/backup_push.py --apply --dest storage` を子プロセスで1本回すだけだが、バッチの骨格へ乗せているのは**「走らなかったこと」を検知できる形にするため**——手で叩く CLI のままだと取り忘れも失敗も同じ「何も起きない」に見え、実効 RPO が「最後に人が思い出した日」になる（#503 で復元経路は通したのに取る側が止まっていた）。`--apply` と `--dest storage` は**両方必須**で、どちらが欠けても exit 0 で返る（ドライラン／ローカルだけ＝正本と同じディスクで一緒に失われる）ため、`tests/test_run_backup.py` が argv を固定する。`WINDOW_MIN`(120分) と `BUDGET_MIN`（push 90）は窓から導出（ADR-0040）
+**週次バックアップの実体**（毎週日曜 JST 17:30・夜間と同期の後に門で始まる・窓2h・#606・ADR-0090。骨格は `scripts/batch_common.py` と共有）。`scripts/backup_push.py --apply --dest storage` を子プロセスで1本回すだけだが、バッチの骨格へ乗せているのは**「走らなかったこと」を検知できる形にするため**——手で叩く CLI のままだと取り忘れも失敗も同じ「何も起きない」に見え、実効 RPO が「最後に人が思い出した日」になる（#503 で復元経路は通したのに取る側が止まっていた）。`--apply` と `--dest storage` は**両方必須**で、どちらが欠けても exit 0 で返る（ドライラン／ローカルだけ＝正本と同じディスクで一緒に失われる）ため、`tests/test_run_backup.py` が argv を固定する。`WINDOW_MIN`(120分) と `BUDGET_MIN`（push 90）は窓から導出（ADR-0040）
 
 種別: バッチ ／ 依存先: scripts/batch_common.py, scripts/backup_push.py
 
