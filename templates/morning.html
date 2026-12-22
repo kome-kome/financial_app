@@ -72,6 +72,8 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 .verdict-idle .verdict-head{color:var(--status-good-text)}
 .verdict-review{font-size:16px;font-weight:700;color:var(--text)}
 .verdict-review:empty{display:none}
+/* 狭い幅で「からで／す」のように語の途中で折らない（未対応のブラウザでは今までどおりに折れる） */
+.verdict-review,.verdict-head{word-break:auto-phrase}
 .verdict-head{display:flex;align-items:center;gap:10px;font-size:16px;font-weight:700}
 .verdict-fresh .verdict-head{color:var(--status-good-text)}
 .verdict-warn .verdict-head{color:var(--status-warn-text)}
@@ -102,6 +104,8 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 .fresh-chips{font-weight:400;letter-spacing:0;display:flex;flex-wrap:wrap;gap:4px 10px}
 .lv-fresh{color:var(--status-good-text)}.lv-warn{color:var(--status-warn-text)}.lv-alert{color:var(--status-bad-text)}
 .fresh-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px}
+/* 先頭の夜間バッチは 1 枚だけ縦に長い。2 段ぶん使い、残り 6 枚をその横に詰める */
+.fresh-grid>:first-child{grid-row:span 2}
 @media(max-width:768px){.fresh-grid{grid-template-columns:1fr 1fr}}
 @media(max-width:480px){.fresh-grid{grid-template-columns:1fr}}
 .fresh-card{background:var(--bg-elevated);border:1px solid var(--border);border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:5px}
