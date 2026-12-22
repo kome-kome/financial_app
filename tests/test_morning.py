@@ -1,11 +1,12 @@
 """朝ダッシュボード API（routers/morning.py・Issue #423 子3）のテスト。
 
-守るのは4点:
-  1. 鮮度ブロックが**必ず**返ること（price / gap_ratio / mu / macro / overall_verdict）
-  2. 何かが古いとき overall_verdict が悪化し、理由が人間の言葉で並ぶこと
-  3. **古くてもランキングは返す**こと（隠すと別経路で古い値を見に行くだけ）。
-     代わりに tradable=false で「この結果で発注しない」を明示する
-  4. 学習・再計算をしないこと（heavy プラグインを呼ばない＝Render Free で動く）
+守るのは5点:
+  1. 鮮度ブロック（`BLOCKS`）と総合判定が**必ず**返ること
+  2. 何かが古いとき総合判定が悪化し、理由が人間の言葉で並ぶこと。強さは**売買候補への効き方**で決まること（ADR-0091）
+  3. 実際の売買を見直す時期か（`review`）が、日本時間の今日で返ること
+  4. **古くても一覧は返す**こと（隠すと別経路で古い値を見に行くだけ）。
+     代わりに総合判定の赤で「この候補で発注しない」を明示する
+  5. 学習・再計算をしないこと（heavy プラグインを呼ばない＝Render Free で動く）
 """
 import os
 import sys
@@ -18,10 +19,17 @@ os.environ.setdefault("APP_SECRET_KEY", "test-secret-key")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import api  # noqa: E402
+import database  # noqa: E402
 from database import RegressionResult  # noqa: E402
 from routers import morning as _mor  # noqa: E402
 
 client = TestClient(api.app)
+
+# 鮮度のブロック。price だけは復旧の導線（url・command）を持たない
+BLOCKS = ("batch", "price", "mu", "mu_gbdt", "sell_key", "macro", "gap_ratio")
+RECOVERABLE = tuple(b for b in BLOCKS if b != "price")
+
+TODAY = date(2027, 1, 15)      # 金曜。見直しの時期の外
 
 
 @pytest.fixture(autouse=True)
@@ -43,20 +51,63 @@ def _seed_gap(db, *, age_days: int, n: int = 3):
     db.commit()
 
 
+def _seed_mu(db, source: str, day, n: int = 3):
+    """買い候補の予測を入れる（`day` が None なら、日付の記録が無い行）。"""
+    replace = {"macro_enet": database.replace_macro_enet_scores,
+               "macro_gbdt": database.replace_macro_gbdt_scores}[source]
+    iso = day.isoformat() if day else None
+    replace(db, [{"edinet_code": f"E{i:05d}", "mu": 0.1 * i, "r1_prime": None} for i in range(1, n + 1)], iso, iso, 0)
+
+
+def _seed_s2(db, day, n: int = 3):
+    database.replace_sell_quantile_scores(
+        db, [{"edinet_code": f"E{i:05d}", "q20": -0.1 * i} for i in range(1, n + 1)], day.isoformat())
+
+
+def _bdays_before(day: date, n: int) -> date:
+    while n:
+        day -= timedelta(days=1)
+        n -= day.weekday() < 5
+    return day
+
+
+def _blocks(**levels) -> dict:
+    """全部新しい鮮度ブロック。`mu="alert"` のように、確かめたいものだけ変える。"""
+    return {k: {"level": levels.get(k, "fresh")} for k in BLOCKS}
+
+
+@pytest.fixture
+def healthy(db, monkeypatch):
+    """売買候補の元データがすべて新しい朝。1 つだけ古くして、総合判定への効き方を見る。
+
+    予測の 3 本と乖離率は DB に入れる。株価・マクロ・足跡は、ここでは中身を試さないので「新しい」を返させる。
+    「今日」は固定する（CI の時計は UTC で、日本の朝 9 時までは前の日になる）。
+    """
+    async def _recommend(_plugin, _raw, _db):
+        return {"count": 0, "results": [], "price_freshness": {"level": "fresh"}}
+
+    monkeypatch.setattr("routers.morning.plugin_registry.execute_plugin", _recommend)
+    monkeypatch.setattr(_mor, "_macro_block", lambda _db: {"level": "fresh", "worst": []})
+    monkeypatch.setattr(_mor, "_batch_block", lambda _db: {"level": "fresh", "rows": []})
+    monkeypatch.setattr(_mor, "_today", lambda: TODAY)
+    for source in ("macro_enet", "macro_gbdt"):
+        _seed_mu(db, source, TODAY)
+    _seed_s2(db, TODAY)
+    _seed_gap(db, age_days=0)
+
+
 class TestFreshnessBlock:
-    def test_always_returns_freshness_keys(self):
+    def test_always_returns_the_blocks_and_the_review_window(self):
         r = client.get("/api/morning")
         assert r.status_code == 200
-        f = r.json()["freshness"]
-        assert set(f) >= {"price", "gap_ratio", "mu", "macro", "batch",
-                          "overall_verdict", "tradable", "reasons", "runbook_url",
-                          "read_only_note"}
+        body = r.json()
+        assert set(body["freshness"]) == {*BLOCKS, "overall_verdict", "reasons", "runbook_url", "read_only_note"}
+        assert set(body["review"]) == {"open", "start", "end"}
 
-    def test_empty_db_is_not_tradable(self):
-        """空DBでも 500 にせず「発注不可」を明示する。"""
+    def test_empty_db_is_red(self):
+        """空DBでも 500 にせず「発注しない」を明示する。"""
         body = client.get("/api/morning").json()
-        assert body["freshness"]["overall_verdict"] != "fresh"
-        assert body["freshness"]["tradable"] is False
+        assert body["freshness"]["overall_verdict"] == "alert"
         assert body["recommend"]["count"] == 0
 
     def test_fresh_gap_ratio_is_not_flagged(self, db):
@@ -66,13 +117,11 @@ class TestFreshnessBlock:
         assert gap["n_rows"] == 3
         assert gap["age_days"] == 0
 
-    def test_stale_gap_ratio_degrades_verdict_with_reason(self, db):
+    def test_stale_gap_ratio_has_a_reason(self, db):
         _seed_gap(db, age_days=30)
         f = client.get("/api/morning").json()["freshness"]
         assert f["gap_ratio"]["level"] == "alert"
-        assert f["overall_verdict"] == "alert"
-        assert f["tradable"] is False
-        assert any("gap_ratio" in s for s in f["reasons"])
+        assert any(s.startswith("乖離率") for s in f["reasons"])
 
     def test_missing_gap_ratio_reports_empty(self):
         gap = client.get("/api/morning").json()["freshness"]["gap_ratio"]
@@ -85,52 +134,29 @@ class TestFreshnessBlock:
         assert mu["level"] == "empty"
         assert mu["snapshot_date"] is None
 
-    def test_mu_source_is_selectable(self):
-        mu = client.get("/api/morning?mu_source=macro_gbdt").json()["freshness"]["mu"]
-        assert mu["source"] == "macro_gbdt"
-
-    @staticmethod
-    def _put_m1_run(db, hyperparams):
-        from database import upsert_macro_beta
-        upsert_macro_beta(db, {"run_id": "mb_test", "snapshot_date": date.today().isoformat(),
-                               "selected_factors": ["f1"], "factor_cov": [[1.0]],
-                               "hyperparams": hyperparams},
-                          [{"run_id": "mb_test", "edinet_code": "E00001", "factor_name": "f1",
-                            "loading_mean": 1.0, "loading_se": 0.1}])
-        db.commit()
-
-    def test_m1_run_without_data_asof_is_unknown_not_empty(self, db):
-        """#781 より前の M-1 run は μ̂ が読めるのに「未蓄積」と出ていた。理由文を分ける。"""
-        self._put_m1_run(db, {"draws": 800})
+    def test_watches_the_models_used_for_buying(self):
+        """判定が見るのは買い候補の 2 本で固定。URL で別のモデルに替えられると、買わないモデルの古さで赤になる。"""
+        from plugins.sell_ranking import BUY_SOURCES
         f = client.get("/api/morning?mu_source=macro_risk_return").json()["freshness"]
-        assert f["mu"]["level"] == "unknown"
-        assert f["mu"]["snapshot_date"] is None
-        mu_reasons = [s for s in f["reasons"] if "macro_risk_return" in s]
-        assert any("as-of が不明" in s for s in mu_reasons)
-        assert not any("未蓄積" in s for s in mu_reasons)
-        assert f["tradable"] is False        # 判定不能は発注不可に寄せる（_LEVEL_ORDER）
+        assert [f["mu"]["source"], f["mu_gbdt"]["source"]] == list(BUY_SOURCES)
 
-    def test_m1_run_with_data_asof_reports_its_age(self, db):
-        """実行日ではなく、推論が見た最終週次バーの日付で鮮度を判定する（#781）。"""
-        today = date.today().isoformat()
-        self._put_m1_run(db, {"data_asof": {"snapshot_date": today,
-                                            "snapshot_date_min": "2026-09-18", "n_stale": 3}})
-        mu = _mor._mu_block(db, "macro_risk_return")
-        assert mu["level"] == "fresh"
-        assert mu["snapshot_date"] == today
-        assert mu["snapshot_date_min"] == "2026-09-18"
-        assert mu["n_stale"] == 3
-        assert mu["age_bdays"] == 0
+    def test_reports_the_age_of_the_prediction(self, db, monkeypatch):
+        monkeypatch.setattr(_mor, "_today", lambda: TODAY)
+        database.replace_macro_enet_scores(db, [{"edinet_code": "E00001", "mu": 0.1, "r1_prime": None}],
+                                           "2027-01-14", "2026-12-18", 3)
+        mu = client.get("/api/morning").json()["freshness"]["mu"]
+        assert (mu["level"], mu["snapshot_date"], mu["age_bdays"]) == ("fresh", "2027-01-14", 1)
+        assert (mu["snapshot_date_min"], mu["n_stale"]) == ("2026-12-18", 3)
 
-    def test_m1_stale_data_asof_degrades(self, db):
-        """実行日が今日でも、データが古ければ古いと出す（実行日を as-of にしていた嘘の再発防止）。"""
-        old = (date.today() - timedelta(days=60)).isoformat()
-        self._put_m1_run(db, {"data_asof": {"snapshot_date": old,
-                                            "snapshot_date_min": old, "n_stale": 0}})
-        mu = _mor._mu_block(db, "macro_risk_return")
-        assert mu["level"] == "alert"
-        assert any(old in s for s in _mor._reasons(
-            {"level": "fresh"}, {"level": "fresh"}, mu, {"level": "fresh"}, {}))
+    @pytest.mark.parametrize("source, key, label", [
+        ("macro_enet", "mu", "M-6"), ("macro_gbdt", "mu_gbdt", "M-2")])
+    def test_a_prediction_without_a_date_is_unknown_not_empty(self, db, source, key, label):
+        """予測はあるのに日付の記録が無い回を「まだ無い」と出さない（#781）。直す場所が違う。"""
+        _seed_mu(db, source, None)
+        f = client.get("/api/morning").json()["freshness"]
+        assert f[key]["level"] == "unknown" and f[key]["snapshot_date"] is None
+        reason, = [s for s in f["reasons"] if s.startswith(f"{label} の予測")]
+        assert "日付が分かりません" in reason and "まだありません" not in reason
 
     def test_each_block_points_at_the_local_runbook(self, db):
         """#503 で駆動がローカルへ移った。**停止済みの GHA へ誘導しない**（#561）。
@@ -140,7 +166,7 @@ class TestFreshnessBlock:
         """
         _seed_gap(db, age_days=30)
         f = client.get("/api/morning").json()["freshness"]
-        for block in ("gap_ratio", "mu", "macro", "batch"):
+        for block in RECOVERABLE:
             assert f[block]["url"].endswith("docs/DEPLOYMENT.md"), block
             assert "actions/workflows" not in f[block]["url"], block
         assert f["runbook_url"].endswith("docs/DEPLOYMENT.md")
@@ -154,7 +180,7 @@ class TestReadOnlyEnvironment:
     """閲覧専用の環境（Render＝毎晩ローカル正本を写す Supabase・ADR-0081）では直し方を案内しない。
 
     そこからは収集も夜間バッチも走らない（#733）。復旧手順のリンクと手で回すコマンドを出すと
-    「ここで直せ」と読まれる。判定（verdict・tradable）とランキングは変えず、導線だけを外して
+    「ここで直せ」と読まれる。判定と一覧は変えず、導線だけを外して
     理由の先頭で「写しであること」と最終同期の時刻を言う。
     """
 
@@ -165,20 +191,19 @@ class TestReadOnlyEnvironment:
         expected = _mor.READ_ONLY_NOTE.format(synced=_mor.NO_SYNC_RECORD)
         assert f["read_only_note"] == expected
         assert f["runbook_url"] is None
-        for block in ("gap_ratio", "mu", "macro", "batch"):
+        for block in RECOVERABLE:
             assert f[block]["url"] is None, block
             assert f[block]["command"] is None, block
         assert f["reasons"][0] == expected
         # 元の理由は消さない（何が古いかは事実として出す）
-        assert any("gap_ratio" in s for s in f["reasons"][1:])
+        assert any(s.startswith("乖離率") for s in f["reasons"][1:])
 
-    def test_keeps_the_verdict(self, db, monkeypatch):
-        """閲覧専用でも「発注してよいか」は変えない（古いデータで発注させない）。"""
+    def test_keeps_the_verdict(self, db, healthy, monkeypatch):
+        """閲覧専用でも判定は変えない（古い予測で発注させない）。"""
         monkeypatch.setattr(api, "writes_blocked", lambda: True)
-        _seed_gap(db, age_days=30)
-        f = client.get("/api/morning").json()["freshness"]
-        assert f["overall_verdict"] == "alert"
-        assert f["tradable"] is False
+        assert client.get("/api/morning").json()["freshness"]["overall_verdict"] == "fresh"
+        _seed_mu(db, "macro_enet", _bdays_before(TODAY, 30))
+        assert client.get("/api/morning").json()["freshness"]["overall_verdict"] == "alert"
 
     def test_note_says_no_date(self):
         """文に日付を書き写さない。最終同期の時刻は写しの側の記録から埋める（ADR-0081）。"""
@@ -206,7 +231,7 @@ class TestReadOnlyEnvironment:
 
 
 def _mu_sources() -> set[str]:
-    """`mu_source` に渡りうる producer 名の全部（正本から読む＝足したら追随する）。"""
+    """μ̂ を保存しうるモデルの全部（正本から読む＝足したら追随する）。"""
     from database import _PRODUCER_SCORE_MODELS
     from plugins.recommend import MU_SOURCE_OPTIONS
     from plugins.sell_ranking import MU_SOURCE
@@ -215,58 +240,108 @@ def _mu_sources() -> set[str]:
     return names - {""}
 
 
-class TestVerdictGatesOnRankingInputs:
-    """総合判定は「この並びで発注してよいか」。赤まで効くのはランキングの元データだけ。
+class TestVerdictFollowsTheTradeCandidates:
+    """総合判定は「今日の売買候補の元データが新しいか」（ADR-0091）。
 
-    μ̂ とマクロは朝のランキングのスコアに入っていない（`DEFAULT_MU_SOURCE` のコメント・
-    ADR-0030）。それらで赤にすると、並びと無関係な理由で「発注しないでください」が出続け、
-    本当に元データが止まった朝に効かなくなる。黄までに抑え、発注可（tradable）とは言わない。
+    赤まで効くのは、古いと候補の全体が使えなくなるもの（夜間バッチ・株価・M-6 の予測）だけ。以前は、売買に
+    使わない「おすすめ銘柄ランキング」の元データを見ており、M-6 の予測が止まっても黄どまりだった。
     """
-    FRESH = {"level": "fresh"}
 
-    def _verdict(self, **levels):
-        blocks = {k: {"level": levels.get(k, "fresh")}
-                  for k in ("price", "gap", "mu", "macro", "batch")}
-        return _mor._overall_verdict(**blocks)
+    @staticmethod
+    def _freshness():
+        return client.get("/api/morning").json()["freshness"]
 
-    @pytest.mark.parametrize("level", ["warn", "alert", "empty", "unknown"])
-    def test_stale_mu_alone_is_yellow_not_red(self, level):
-        assert self._verdict(mu=level) == "warn"
+    def test_a_healthy_morning_is_green_without_reasons(self, healthy):
+        f = self._freshness()
+        assert (f["overall_verdict"], f["reasons"]) == ("fresh", [])
 
-    def test_bad_macro_alone_is_yellow_not_red(self):
-        assert self._verdict(macro="alert") == "warn"
+    @pytest.mark.parametrize("bdays, verdict", [(7, "fresh"), (8, "warn"), (14, "warn"), (15, "alert")])
+    def test_a_stale_m6_goes_red(self, db, healthy, bdays, verdict):
+        """買い候補は M-6 の順位そのもの。14 営業日を過ぎたら「発注しないでください」まで上げる。"""
+        day = _bdays_before(TODAY, bdays)
+        _seed_mu(db, "macro_enet", day)
+        _seed_s2(db, day)                              # 売り専用の予測は M-6 と同じ夜に作る
+        f = self._freshness()
+        assert (f["mu"]["age_bdays"], f["overall_verdict"]) == (bdays, verdict)
+        assert [s.startswith("M-6 の予測") for s in f["reasons"]] == ([] if verdict == "fresh" else [True])
 
-    def test_mu_and_macro_both_bad_stay_yellow(self):
-        assert self._verdict(mu="alert", macro="alert") == "warn"
+    @pytest.mark.parametrize("over, verdict", [(0, "fresh"), (1, "warn"), (300, "warn")])
+    def test_a_stale_m2_stops_at_yellow(self, db, healthy, over, verdict):
+        """M-2 は約 1 か月ごと。線は周回の約束（間隔＋猶予）から取り、遅れても M-6 の候補は使えるので黄まで。"""
+        import tuning_cycle
+        limit = tuning_cycle.CADENCE_DAYS + tuning_cycle.GRACE_DAYS
+        _seed_mu(db, "macro_gbdt", TODAY - timedelta(days=limit + over))
+        f = self._freshness()
+        assert (f["mu_gbdt"]["age_days"], f["mu_gbdt"]["stale_days"]) == (limit + over, limit)
+        assert f["overall_verdict"] == verdict
 
-    @pytest.mark.parametrize("source", ["price", "gap", "batch"])
+    def test_a_sell_key_from_another_night_is_yellow(self, db, healthy):
+        """売り専用の予測の日付が M-6 と違う回は、売り候補の並びが M-6 に替わる（`sell_ranking.choose_sell_keys`）。"""
+        _seed_s2(db, _bdays_before(TODAY, 1))
+        f = self._freshness()
+        assert (f["sell_key"]["level"], f["overall_verdict"]) == ("warn", "warn")
+        reason, = f["reasons"]
+        assert reason.startswith("売り専用の予測") and "M-6 の期待リターンの低い順" in reason
+
+    def test_a_missing_sell_key_is_yellow(self, db, healthy):
+        database.replace_sell_quantile_scores(db, [], None)
+        f = self._freshness()
+        assert (f["sell_key"]["level"], f["overall_verdict"]) == ("warn", "warn")
+
+    def test_an_old_gap_ratio_alone_is_yellow(self, db, healthy):
+        """乖離率を使うのは参考のランキングだけで、売買候補は変わらない。"""
+        db.query(RegressionResult).update(
+            {RegressionResult.computed_at: datetime.now(timezone.utc) - timedelta(days=30)})
+        db.commit()
+        f = self._freshness()
+        assert (f["gap_ratio"]["level"], f["overall_verdict"]) == ("alert", "warn")
+
+    @pytest.mark.parametrize("name", ["batch", "price", "mu"])
     @pytest.mark.parametrize("level", ["alert", "empty", "unknown"])
-    def test_ranking_inputs_still_go_red(self, source, level):
-        assert self._verdict(**{source: level}) == "alert"
+    def test_inputs_of_every_candidate_go_red(self, name, level):
+        assert _mor._overall_verdict(_blocks(**{name: level})) == "alert"
 
-    def test_all_fresh_is_green(self):
-        assert self._verdict() == "fresh"
+    @pytest.mark.parametrize("name", ["mu_gbdt", "sell_key", "macro", "gap_ratio"])
+    @pytest.mark.parametrize("level", ["warn", "alert", "empty", "unknown"])
+    def test_the_rest_stop_at_yellow(self, name, level):
+        assert _mor._overall_verdict(_blocks(**{name: level})) == "warn"
 
-    def test_mu_only_stale_is_not_tradable(self, db):
-        """黄は発注可ではない。μ̂ だけが判定不能の朝も tradable は False のまま。"""
-        TestFreshnessBlock._put_m1_run(db, {"draws": 800})
-        f = client.get("/api/morning?mu_source=macro_risk_return").json()["freshness"]
-        assert f["mu"]["level"] == "unknown"
-        assert f["tradable"] is False
+    def test_many_yellows_do_not_add_up_to_red(self):
+        assert _mor._overall_verdict(_blocks(mu_gbdt="alert", sell_key="warn", macro="alert", gap_ratio="alert")) == "warn"
 
-    def test_mu_and_macro_reasons_say_they_do_not_rank(self):
-        mu = {"level": "alert", "source": "macro_enet",
-              "snapshot_date": "2026-09-01", "age_bdays": 20}
-        macro = {"level": "alert", "worst": [{"code": "VIX"}]}
-        reasons = _mor._reasons(self.FRESH, self.FRESH, mu, macro, {})
-        assert len(reasons) == 2
-        assert all("ランキングには使っていない" in s for s in reasons)
+    def test_a_yellow_reason_says_which_list_it_touches(self):
+        """何が古いかだけでなく、どの一覧に効くかを書く（書かないと、候補を見てよいか決められない）。"""
+        b = _blocks()
+        b["mu_gbdt"] = {"level": "warn", "snapshot_date": "2026-11-30", "age_days": 46, "stale_days": 45}
+        b["sell_key"] = {"level": "warn", "fallback": "日付が違う"}
+        b["macro"] = {"level": "alert", "worst": [{"code": "VIX"}]}
+        b["gap_ratio"] = {"level": "alert", "age_days": 30}
+        m2, sell, macro, gap = _mor._reasons(b)
+        assert "M-2 の欄" in m2 and "M-6 の欄には影響しません" in m2
+        assert "売り候補" in sell and "日付が違う" in sell
+        assert "VIX" in macro and "M-6 と M-2 の予測の材料" in macro
+        assert "おすすめ銘柄ランキングだけ" in gap and "売買候補は変わりません" in gap
 
-    def test_ranking_input_reasons_do_not_claim_that(self):
-        """株価・gap_ratio の理由に「注意のみ」を付けると、赤の理由を読み流させてしまう。"""
-        gap = {"level": "alert", "age_days": 30}
-        reasons = _mor._reasons(self.FRESH, gap, self.FRESH, self.FRESH, {})
-        assert reasons and not any("ランキングには使っていない" in s for s in reasons)
+
+class TestReviewWindow:
+    """実際の売買を見直す時期か（画面の 1 行目）。期間の計算は `tests/test_virtual_portfolio.py`。"""
+
+    @pytest.mark.parametrize("today, is_open", [
+        (date(2027, 1, 15), False), (date(2027, 2, 26), True), (date(2027, 3, 4), True)])
+    def test_the_answer_carries_the_window(self, monkeypatch, today, is_open):
+        monkeypatch.setattr(_mor, "_today", lambda: today)
+        assert client.get("/api/morning").json()["review"] == {
+            "open": is_open, "start": "2027-02-26", "end": "2027-03-04"}
+
+    def test_today_is_counted_in_japan(self, monkeypatch):
+        """Render と CI の時計は UTC。`date.today()` だと、日本の朝 9 時まで前の日になる。"""
+        class _Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2027, 2, 25, 22, 0, tzinfo=timezone.utc).astimezone(tz)    # 日本時間 2/26 07:00
+
+        monkeypatch.setattr(_mor, "datetime", _Clock)
+        assert _mor._today() == date(2027, 2, 26)
 
 
 class TestMuDriver:
@@ -283,14 +358,11 @@ class TestMuDriver:
 
         entry = MU_PRODUCER_OVERRIDES.get(source) or HEAVY_AUTOMATION.get(source, "")
         expected = entry if entry.startswith(LOCAL_PREFIX) else None
-        mu = client.get(f"/api/morning?mu_source={source}").json()["freshness"]["mu"]
-        assert mu["driver"] == expected, source
+        assert _mor._mu_driver(source)[0] == expected, source
 
     def test_m1_points_at_the_macro_beta_batch(self):
         """照合テストが「両辺とも同じ間違い」で通らないよう、M-1 は値で縛る（#1179）。"""
-        mu = client.get("/api/morning?mu_source=macro_risk_return").json()["freshness"]["mu"]
-        assert mu["driver"] == "local:scripts/run_monthly_beta.py"
-        assert mu["command"] == "./run_monthly_beta.ps1"
+        assert _mor._mu_driver("macro_risk_return") == ("local:scripts/run_monthly_beta.py", "./run_monthly_beta.ps1")
 
     def test_overrides_point_at_existing_batches(self):
         """例外表の指すスクリプトと、案内する `.ps1` が実在する（名前の打ち間違いは案内を黙って壊す）。"""
@@ -311,16 +383,16 @@ class TestMuDriver:
 
         assert MacroRiskReturnPlugin.writes == ()
 
-    def test_default_points_at_the_nightly_batch(self):
-        mu = client.get("/api/morning").json()["freshness"]["mu"]
-        assert mu["driver"] == "local:scripts/run_nightly.py"
-        assert mu["command"] == "./run_nightly.ps1"
+    @pytest.mark.parametrize("key, stem", [
+        ("mu", "run_nightly"), ("sell_key", "run_nightly"), ("mu_gbdt", "run_daytime")])
+    def test_each_prediction_points_at_the_batch_that_updates_it(self, key, stem):
+        """M-2 だけは日中枠の周回が更新する。夜間バッチを案内すると、回しても直らない。"""
+        b = client.get("/api/morning").json()["freshness"][key]
+        assert (b["driver"], b["command"]) == (f"local:scripts/{stem}.py", f"./{stem}.ps1")
 
     def test_exempt_producer_points_at_nothing(self):
         """自動実行しないと決めた producer に、回さないバッチを案内しない。"""
-        mu = client.get("/api/morning?mu_source=macro_ensemble").json()["freshness"]["mu"]
-        assert mu["driver"] is None
-        assert mu["command"] is None
+        assert _mor._mu_driver("macro_ensemble") == (None, None)
 
     def test_every_local_driver_has_its_command(self):
         """案内したコマンドを打つとファイルが無い、という壊れ方を防ぐ。"""
@@ -393,7 +465,6 @@ class TestBatchBlock:
         f = self._freshness(monkeypatch, self._healthy(nightly_last_run=31.3))
         assert f["batch"]["level"] == "alert"
         assert f["overall_verdict"] == "alert"
-        assert f["tradable"] is False
         assert any("夜間バッチが" in r and "走っていない" in r for r in f["reasons"])
 
     def test_a_run_still_in_flight_is_silent(self, monkeypatch):
@@ -462,7 +533,7 @@ class TestBatchBlock:
 
 class TestRankingIsAlwaysReturned:
     def test_ranking_returned_even_when_stale(self, db, make_metric):
-        """鮮度が赤でもランキング自体は返す（tradable=false で警告する）。"""
+        """鮮度が赤でもランキング自体は返す（総合判定で警告する）。"""
         _seed_gap(db, age_days=30)
         # バランス型の重みは Zスコア列。min_coverage=0.5 を超える程度に埋める。
         db.add(make_metric(edinet_code="E00001", year=2026, z_roe=2.0,
@@ -470,7 +541,7 @@ class TestRankingIsAlwaysReturned:
         db.commit()
 
         body = client.get("/api/morning").json()
-        assert body["freshness"]["tradable"] is False
+        assert body["freshness"]["overall_verdict"] == "alert"
         assert body["recommend"]["count"] >= 1
 
     def test_preset_is_passed_through(self):
@@ -528,7 +599,7 @@ class TestMacroKeyMissing:
         assert m["level"] == "alert"
         assert m["n_critical_bad"] == len(fresh_but_no_fred_key) > 0
         assert m["missing_keys"] == ["FRED_API_KEY"]
-        reasons = _mor._reasons({}, {"level": "fresh"}, {"level": "fresh"}, m, {})
+        reasons = _mor._reasons({**_blocks(), "macro": m})
         assert any("FRED_API_KEY が未設定" in s for s in reasons), reasons
 
     def test_read_only_replica_does_not_count_it(self, monkeypatch, db, fresh_but_no_fred_key):
