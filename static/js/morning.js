@@ -9,12 +9,13 @@
 function apiBase() { return ''; }
 
 const LEVEL_LABEL = { fresh: '最新', warn: '注意', alert: '古い', empty: 'データなし', unknown: '判定不能' };
-// 総合判定は「この並びで発注してよいか」。赤はランキングの元データ（株価・乖離率・夜間バッチ）が
-// 古いときだけで、ランキングに使っていない μ̂・マクロの遅れは黄どまり（routers/morning.py `_cap_at_warn`）。
+// 判定は 2 行（ADR-0091）。1 行目は実際の売買を見直す時期か、2 行目は今日の売買候補の元データが新しいか。
+// **新しいことは「買ってよい」ではない**ので、そうは書かない。赤は候補の全体が使えないとき（夜間バッチ・株価・
+// M-6 の予測）だけで、一部の一覧にしか効かない遅れは黄どまり（routers/morning.py `_GATES_RED`）。
 const VERDICT_TEXT = {
-  fresh: { cls: 'verdict-fresh', icon: '✓', head: 'ランキングの元データは最新です（この結果で発注して問題ありません）' },
-  warn:  { cls: 'verdict-warn',  icon: '!', head: '一部のデータが古めです（内容を確認してから発注してください）' },
-  alert: { cls: 'verdict-alert', icon: '×', head: 'この結果で発注しないでください（データが古い/欠けています）' },
+  fresh: { cls: 'verdict-fresh', icon: '✓', head: '候補の元データは新しいです' },
+  warn:  { cls: 'verdict-warn',  icon: '!', head: '一部のデータが古くなっています。理由を読んでから候補を見てください' },
+  alert: { cls: 'verdict-alert', icon: '×', head: '元データが古いか欠けています。この候補で発注しないでください' },
 };
 
 function levelClass(level) {
@@ -34,14 +35,24 @@ function fmtGap(v) {
   return `<span class="${n >= 0 ? 'gap-positive' : 'gap-negative'}">${n >= 0 ? '+' : ''}${n.toFixed(1)}%</span>`;
 }
 
-function renderVerdict(f) {
+// 'YYYY-MM-DD' → '2 月 26 日（金）'。new Date('YYYY-MM-DD') は UTC の 0 時と読むので、年月日に分けて渡す。
+function fmtMonthDay(iso) {
+  const [y, m, d] = iso.split('-').map(Number);
+  return `${m} 月 ${d} 日（${'日月火水木金土'[new Date(y, m - 1, d).getDay()]}）`;
+}
+
+function renderVerdict(f, review) {
   const v = VERDICT_TEXT[f.overall_verdict] || VERDICT_TEXT.alert;
   const box = document.getElementById('verdict');
-  box.className = 'verdict ' + v.cls;
+  // 緑の面は「見直しの時期で、データも新しい」日だけ。毎日緑だと、文を変えても「買ってよい」に見える。
+  box.className = 'verdict ' + (f.overall_verdict === 'fresh' && !review.open ? 'verdict-idle' : v.cls);
+  document.getElementById('verdict-review').textContent = review.open
+    ? `売買の見直しの時期です（${fmtMonthDay(review.end)}まで）`
+    : `次の見直しは ${fmtMonthDay(review.start)}からです。今日の候補は参考です`;
   document.getElementById('verdict-head').textContent = `${v.icon} ${v.head}`;
   document.getElementById('verdict-reasons').innerHTML =
     (f.reasons || []).map(r => `<li>${esc(r)}</li>`).join('') ||
-    '<li>株価・スコア・マクロのいずれも鮮度基準を満たしています</li>';
+    '<li>夜間バッチ・株価・予測（M-6・M-2・売り専用）・マクロ・乖離率のいずれも、更新が遅れていません</li>';
   const link = document.getElementById('verdict-link');
   // #503 以降、次に見るのはワークフローの実行履歴ではなくローカル運用の手順書（#561）
   link.href = f.runbook_url || '#';
@@ -100,17 +111,29 @@ function batchCard(b) {
   return freshCard('夜間バッチ', b.level, night.last_run || '未実行', sub, b.url);
 }
 
+// 予測のカードの補足。「まだ無い」と「日付の記録が無い」は直す場所が違うので、文を分ける（#781）。
+function predictionSub(b, detail) {
+  if (b.level === 'empty') return 'まだありません';
+  if (b.level === 'unknown') return '予測はあるが、日付の記録が無い';
+  return `${LEVEL_LABEL[b.level] || '—'}・${detail}`;
+}
+
+// 並びは API の理由と同じ: 原因（バッチ・株価）→ 買い候補 → 売り候補 → 予測の材料 → 参考のランキング
 function renderFreshness(f) {
   const p = f.price || {};
   const g = f.gap_ratio || {};
   const m = f.mu || {};
+  const m2 = f.mu_gbdt || {};
+  const sk = f.sell_key || {};
   const mac = f.macro || {};
   document.getElementById('fresh-summary').innerHTML = 'データ鮮度<span class="fresh-chips">' + [
     freshChip('夜間バッチ', (f.batch || {}).level),
     freshChip('株価', p.level),
-    freshChip('乖離率', g.level),
-    freshChip('μ̂', m.level),
+    freshChip('M-6', m.level),
+    freshChip('M-2', m2.level),
+    freshChip('売り専用', sk.level),
     freshChip('マクロ', mac.level),
+    freshChip('乖離率', g.level),
   ].join('') + '</span>';
   document.getElementById('fresh-grid').innerHTML = [
     // **バッチを先頭に置く。** 下流（株価・スコア）の古さはバッチが走らなかった結果でしかない
@@ -119,16 +142,18 @@ function renderFreshness(f) {
       p.price_asof_p50 || '—',
       `${LEVEL_LABEL[p.level] || '—'}・${p.stale_bdays ?? '—'}営業日前<br>${p.n_stale_over_5d ?? 0}銘柄が5営業日超の遅れ`,
       null),
-    freshCard('乖離率（sector_ols）', g.level,
-      g.age_days === null || g.age_days === undefined ? '—' : `${g.age_days}日前`,
-      `${g.computed_at || '未生成'}<br>${g.n_rows ?? 0}社ぶん`,
-      g.url),
-    freshCard(`μ̂（${esc(m.source || '—')}）`, m.level,
+    freshCard('M-6 の予測（買い候補）', m.level,
       m.snapshot_date || '—',
-      m.level === 'empty' ? '未蓄積' :
-      m.level === 'unknown' ? '蓄積済み・as-of 不明（日付の記録が無い）' :
-        `${LEVEL_LABEL[m.level] || '—'}・${m.age_bdays ?? '—'}営業日前<br>最古 ${m.snapshot_date_min || '—'}／古い銘柄 ${m.n_stale ?? 0}`,
+      predictionSub(m, `${m.age_bdays}営業日前・毎晩更新<br>最古 ${m.snapshot_date_min || '—'}／古い銘柄 ${m.n_stale ?? 0}`),
       m.url),
+    freshCard('M-2 の予測（買い候補）', m2.level,
+      m2.snapshot_date || '—',
+      predictionSub(m2, `${m2.age_days}日前・約 1 か月ごとに更新<br>${m2.stale_days}日を過ぎると遅れ`),
+      m2.url),
+    freshCard('売り専用の予測（売り候補）', sk.level,
+      sk.snapshot_date || '—',
+      sk.fallback ? esc(sk.fallback) : '最新・M-6 と同じ夜に計算',
+      sk.url),
     freshCard('マクロ系列', mac.level,
       mac.n_critical_bad === null || mac.n_critical_bad === undefined
         ? '—' : (mac.n_critical_bad === 0 ? '正常' : `${mac.n_critical_bad}系列 不良`),
@@ -136,11 +161,15 @@ function renderFreshness(f) {
         ? esc((mac.worst || []).map(w => `${w.code}(${w.last || '欠測'})`).join('・'))
         : '既定モデルが使う系列はすべて健全',
       mac.url),
+    freshCard('乖離率（参考のランキング）', g.level,
+      g.age_days === null || g.age_days === undefined ? '—' : `${g.age_days}日前`,
+      `${g.computed_at || '未生成'}<br>${g.n_rows ?? 0}社ぶん`,
+      g.url),
   ].join('');
 }
 
 // 鮮度の詳細の開閉は、幅ではなく判定で決める（#1214）。問題なしの朝は畳んで1行の要約だけにし
-// （主役のランキングを1画面目に入れる）、注意・警告のときだけ開く。
+// （主役の売買候補を1画面目に入れる）、注意・警告のときだけ開く。
 // **判定が前回と同じなら触らない**——プリセットや件数を選び直すたびに、人が開いた詳細を勝手に閉じない。
 let lastVerdict = null;
 function syncFreshFold(verdict) {
@@ -196,10 +225,11 @@ async function loadMorning() {
     if (seq !== loadSeq) return;
     setRankLoading(false);
     if (!d) return;
-    renderVerdict(d.freshness);
+    renderVerdict(d.freshness, d.review);
     renderFreshness(d.freshness);
     syncFreshFold(d.freshness.overall_verdict);
-    markMuAsof((d.freshness.mu || {}).level);
+    markMuAsof('enet', (d.freshness.mu || {}).level);
+    markMuAsof('gbdt', (d.freshness.mu_gbdt || {}).level);
     renderRanking(d.recommend, (d.freshness.price || {}).level);
     document.getElementById('mor-generated').textContent = `集計時刻: ${d.generated_at}`;
     const lv = d.freshness.overall_verdict;
@@ -217,6 +247,7 @@ async function loadMorning() {
     label.textContent = '取得失敗';
     // 判定を出せなかった＝発注の根拠が無いので赤にする（読み込み中の中立色のまま残さない）
     document.getElementById('verdict').className = 'verdict verdict-alert';
+    document.getElementById('verdict-review').textContent = '';
     document.getElementById('verdict-head').textContent = '× 朝の集計を取得できませんでした';
     document.getElementById('verdict-reasons').innerHTML = `<li>${esc(e.message)}</li>`;
   }
@@ -230,8 +261,8 @@ async function loadMorning() {
 // 読むのは保存済みの値だけで、プリセットや件数を選び直しても読み直さない（別の並びなので変わらない）。
 const CAND_TOP_K = 10;   // 運用の単位（1 モデルの上位 10 社）
 const CAND_MODELS = [
-  { name: 'macro_enet', key: 'enet' },
-  { name: 'macro_gbdt', key: 'gbdt' },
+  { name: 'macro_enet', key: 'enet', cycle: '毎晩更新' },
+  { name: 'macro_gbdt', key: 'gbdt', cycle: '約 1 か月ごとに更新' },
 ];
 const CAND_ACTION = {
   'SELL': ['cand-tag-sell', '売却'],
@@ -264,12 +295,13 @@ function keptTag(r) {
     ? `<span class="cand-tag cand-tag-both" title="下から 1/5 に入っていますが、${esc(by.join('・'))} の買い候補なので売却にしていません">買い候補</span>` : '';
 }
 
-// M-6 の μ̂ が古いときは、上の鮮度の判定と同じ色で基準日を知らせる（`/api/morning` の応答が後から届く）。
-function markMuAsof(level) {
-  document.getElementById('cand-enet-asof').classList.toggle('stale-asof', !!level && level !== 'fresh');
+// 予測が古いときは、上の鮮度の判定と同じ色で基準日を知らせる（`/api/morning` の応答が後から届く）。
+function markMuAsof(key, level) {
+  document.getElementById(`cand-${key}-asof`).classList.toggle('stale-asof', !!level && level !== 'fresh');
 }
 
-function renderBuyCandidates(key, res, inBoth, held) {
+// 更新の間隔を基準日に添える。M-2 の基準日は 1 か月近く前でも正常で、添えないと止まって見える。
+function renderBuyCandidates({ key, cycle }, res, inBoth, held) {
   const asof = document.getElementById(`cand-${key}-asof`);
   const body = document.getElementById(`cand-${key}-body`);
   if (res.status !== 'fulfilled' || !res.value) {
@@ -285,7 +317,7 @@ function renderBuyCandidates(key, res, inBoth, held) {
   }
   const a = d.asof || {};
   asof.textContent = a.snapshot_date
-    ? `基準日 ${a.snapshot_date}／今買える ${Number(d.n_total).toLocaleString()} 社のうち上位 ${d.rows.length} 社`
+    ? `基準日 ${a.snapshot_date}（${cycle}）／今買える ${Number(d.n_total).toLocaleString()} 社のうち上位 ${d.rows.length} 社`
     : '基準日 不明（スコアはあるが日付の記録が無い）';
   body.innerHTML = d.rows.map(r => {
     const tags = (inBoth.has(r.edinet_code) ? '<span class="cand-tag cand-tag-both">両方</span>' : '')
@@ -398,8 +430,8 @@ async function loadCandidates() {
   const inBoth = new Set([...a].filter(ec => b.has(ec)));
   const rk = sell.status === 'fulfilled' && sell.value ? sell.value.ranking : null;
   const held = new Set(rk ? [...(rk.results || []).map(r => r.sec_code), ...(rk.not_found || [])] : []);
-  renderBuyCandidates('enet', enet, inBoth, held);
-  renderBuyCandidates('gbdt', gbdt, inBoth, held);
+  renderBuyCandidates(CAND_MODELS[0], enet, inBoth, held);
+  renderBuyCandidates(CAND_MODELS[1], gbdt, inBoth, held);
   renderSellCandidates(sell);
   renderBaseline((await baseline)[0], [{ label: 'M-6', codes: a }, { label: 'M-2', codes: b }]);
 }
@@ -415,9 +447,10 @@ document.addEventListener('change', (ev) => {
   loadMorning();
 });
 
-// URL の ?preset=&n= を選択へ戻す。選択肢に無い値は無視して既定で開く（common.js）。
-urlStateApplySelect('mor-preset', 'preset');
-urlStateApplySelect('mor-topn', 'n');
+// URL の ?preset=&n= を選択へ戻す。選択肢に無い値は無視して既定で開く（common.js）。戻せたときだけ、選んだ並びが
+// 見えるように参考のランキングを開いて始める（ふだんはたたむ・#1539）。
+const restored = [urlStateApplySelect('mor-preset', 'preset'), urlStateApplySelect('mor-topn', 'n')];
+document.getElementById('rank-details').open = restored.some(Boolean);
 
 loadMorning();
 loadCandidates();

@@ -7,9 +7,10 @@
 
 鮮度を必須にしているのは、夜間バッチは必ずいつか失敗し、そのとき画面には昨日の
 スコアが何食わぬ顔で並ぶため（#414 の 19日連続 failure が誰にも気づかれなかった実例）。
-`overall_verdict` は「発注してよいか」の 1 語に集約し、赤なら該当ワークフローの
-Actions ページへ誘導する。**ランキング自体は隠さない**——見えなくすると別の手段で
-古い値を見に行くだけなので、出した上で「この結果で発注しない」を明示する。
+`overall_verdict` は「今日の売買候補（M-6・M-2 の上位と、保有の売り判定）の元データが新しいか」の
+1 語（ADR-0091）。新しいことは「買ってよい」ではない——実際に売買するのは 3 か月ごとの見直しの時期
+だけで、今がそこに入っているかは `review` で返す。**古くても一覧は隠さない**——見えなくすると別の手段で
+古い値を見に行くだけなので、出した上で「この候補で発注しない」を明示する。
 """
 import logging
 from datetime import date, datetime, timezone
@@ -22,9 +23,11 @@ from sqlalchemy.orm import Session
 import api
 import plugins as plugin_registry
 from database import (
-    Company, RegressionResult, business_days_between, get_producer_asof, get_setting,
-    PRICE_STALE_WARN_BDAYS, REPLICA_SYNCED_AT_KEY,
+    Company, RegressionResult, business_days_between, get_producer_asof, get_sell_quantile_scores,
+    get_setting, PRICE_STALE_WARN_BDAYS, REPLICA_SYNCED_AT_KEY,
 )
+from tuning_cycle import CADENCE_DAYS, GRACE_DAYS
+from virtual_portfolio import review_window
 
 router = APIRouter()
 log = logging.getLogger(__name__)
@@ -100,18 +103,16 @@ _CMD_MACRO = "python collector.py --macro"
 GAP_WARN_DAYS  = 2
 GAP_ALERT_DAYS = 7
 
-# μ̂（producer スコア）の許容鮮度。スナップショットは週次グリッドなので日次より緩い。
+# M-6 の予測の許容鮮度。スナップショットは週次グリッドなので日次より緩い。
 MU_WARN_BDAYS  = 7
 MU_ALERT_BDAYS = 14
 
-# 既定の μ̂ 出所。売り側 spread の実測で M-6 を既定に採った（ADR-0022）。
-# **買い側 rank-IC と売り側 spread は順位が一致しない**ため、ここは「表示用の as-of を
-# 出す対象」であって買いスコアへの結線ではない。
-# #423 子4 で recommend 側に mu 指標＋mu_source を通したが**既定は OFF**（PRESETS の
-# どれにも mu 重みが無い・ADR-0030）。morning は preset 経由でしか重みを渡さないので、
-# μ̂ が朝のランキングへ入るのは「mu 重みを持つプリセットを既定にする」＝昇格ゲート
-# （ADR-0028）を通した後になる。それまでこの値は鮮度表示専用のままでよい。
-DEFAULT_MU_SOURCE = "macro_enet"
+# 買い候補の 2 本（`plugins.sell_ranking.BUY_SOURCES`・ADR-0070）。更新の間隔が違うので、古さの線も分ける。
+NIGHTLY_SOURCE = "macro_enet"    # M-6。毎晩
+CYCLE_SOURCE = "macro_gbdt"      # M-2。日中枠の周回が約 1 か月ごとに回し切る（`tuning_cycle`）
+
+# 古いと売買候補の全体が使えなくなるもの。総合判定へ赤まで効く（ADR-0091）。
+_GATES_RED = ("batch", "price", "mu")
 
 _LEVEL_ORDER = {"fresh": 0, "warn": 1, "alert": 2, "empty": 2, "unknown": 2}
 
@@ -119,7 +120,7 @@ _LEVEL_ORDER = {"fresh": 0, "warn": 1, "alert": 2, "empty": 2, "unknown": 2}
 def _worst(*levels: str) -> str:
     """総合判定は fresh / warn / alert の3語へ正規化する。
 
-    データ空（empty）や判定不能（unknown）は「発注してよいか」の観点では赤と同じ
+    データ空（empty）や判定不能（unknown）は、候補を使ってよいと言えない点で赤と同じ
     ＝ alert に寄せる。理由は reasons に個別に出るので情報は失われない。
     """
     worst = max(_LEVEL_ORDER.get(lv, 2) for lv in levels)
@@ -127,29 +128,31 @@ def _worst(*levels: str) -> str:
 
 
 def _cap_at_warn(level: str) -> str:
-    """ランキングに使っていない入力の古さを、総合判定では黄（warn）までに抑える。
+    """売買候補の一部にしか効かない入力の古さを、総合判定では黄（warn）までに抑える。
 
-    総合判定は「今日この並びで発注してよいか」を表す。μ̂ とマクロは朝のランキングの
-    スコアに入っていない（`DEFAULT_MU_SOURCE` のコメント・ADR-0030）ので、それらが
-    古くても並びそのものは変わらない。赤にすると「発注しないでください」が並びと無関係な
-    理由で出続け、**本当にランキングの元データが止まった朝に効かなくなる**（`morning` 本体の
-    月次バッチを verdict へ混ぜない理由と同じ）。黄に留めるので `tradable` は False のまま。
+    M-2 が遅れても M-6 の候補は使え、売り専用の予測が使えない回は M-6 の順で判定でき、乖離率は参考の
+    ランキングにしか使わない。赤にすると「発注しないでください」がたびたび出て、**本当に候補の全体が
+    使えない朝に効かなくなる**（`morning` 本体の月次バッチを判定へ混ぜない理由と同じ）。
     """
     return "fresh" if level == "fresh" else "warn"
 
 
-def _overall_verdict(price: dict, gap: dict, mu: dict, macro: dict, batch: dict) -> str:
-    """総合判定。赤まで効くのはランキングの元データ（株価・gap_ratio・それを書く夜間バッチ）
-    だけで、μ̂ とマクロはスコアに入っていないので黄までに抑える（`_cap_at_warn`）。"""
-    return _worst(price.get("level", "empty"), gap["level"], batch["level"],
-                  _cap_at_warn(mu["level"]), _cap_at_warn(macro["level"]))
+def _overall_verdict(blocks: dict) -> str:
+    """総合判定。赤まで効くのは `_GATES_RED` だけで、ほかは黄までに抑える（`_cap_at_warn`）。"""
+    levels = {k: b.get("level", "empty") for k, b in blocks.items()}
+    return _worst(*(lv if k in _GATES_RED else _cap_at_warn(lv) for k, lv in levels.items()))
+
+
+def _today() -> date:
+    """日本時間の今日。Render の時計は UTC で、`date.today()` は日本の朝 9 時まで前の日を返す。"""
+    return datetime.now(api._JST).date()
 
 
 def _age_bdays(d: Optional[str]) -> Optional[int]:
     if not d:
         return None
     try:
-        return business_days_between(date.fromisoformat(str(d)[:10]), date.today())
+        return business_days_between(date.fromisoformat(str(d)[:10]), _today())
     except ValueError:
         return None
 
@@ -204,11 +207,9 @@ def _mu_block(db: Session, mu_source: str) -> dict:
     """producer スコア（μ̂）の as-of。未蓄積なら level=empty で返す（例外にしない）。
 
     スコアはあるが日付の記録が無い（`get_producer_asof` が日付 None の dict を返す）ときは
-    age が取れず level=unknown になる。どちらも verdict では alert だが、理由文は分ける（#781）。
+    age が取れず level=unknown になる。どちらも候補の根拠にできないが、理由文は分ける（#781）。
     """
     asof = get_producer_asof(db, mu_source)
-    # μ̂ の更新主体は producer で違う（macro_enet は夜間、M-2/M-3 は月次本体、M-1 は
-    # 月次から切り出した別タスク）。
     driver, command = _mu_driver(mu_source)
     base = {"source": mu_source, "driver": driver, "command": command,
             "url": RUNBOOK_URL}
@@ -219,6 +220,34 @@ def _mu_block(db: Session, mu_source: str) -> dict:
     level = "unknown" if age is None else (
         "alert" if age > MU_ALERT_BDAYS else "warn" if age > MU_WARN_BDAYS else "fresh")
     return {**base, **asof, "age_bdays": age, "level": level}
+
+
+def _cycle_mu_block(db: Session) -> dict:
+    """M-2 の予測の as-of。約 1 か月ごとにしか進まないので、毎晩の線（`MU_*_BDAYS`）では測らない。
+
+    線は周回の約束（間隔＋猶予）から取る（ADR-0042・watchdog の `batch_freshness.PRODUCERS` と同じ定数）。
+    数えるのは、画面の表に出している基準日から——見えている日付と判定が食い違わないように。
+    """
+    b = {**_mu_block(db, CYCLE_SOURCE), "age_days": None, "stale_days": CADENCE_DAYS + GRACE_DAYS}
+    if b["age_bdays"] is None:                 # 未蓄積か、日付が分からない（level は _mu_block のまま）
+        return b
+    age = (_today() - date.fromisoformat(b["snapshot_date"][:10])).days
+    return {**b, "age_days": age, "level": "warn" if age > b["stale_days"] else "fresh"}
+
+
+def _sell_key_block(db: Session, mu_snapshot_date: Optional[str]) -> dict:
+    """売り候補の並びに使う予測（売り専用・S2）が使えるか。M-6 の実行が同じ夜に作る。
+
+    条件は書き写さず、売り候補の判定と同じ関数に聞く（`choose_sell_keys`）。使えない回は売り候補が M-6 の
+    期待リターンの低い順へ替わるだけなので warn 止まり。`fallback` はその理由（「…ため、」に続く形）。
+    """
+    from plugins.sell_ranking import SELL_KEY_SOURCE, choose_sell_keys
+
+    s2 = get_sell_quantile_scores(db)
+    _keys, _used, why = choose_sell_keys(SELL_KEY_SOURCE, {}, {}, s2, mu_snapshot_date)
+    driver, command = _mu_driver(NIGHTLY_SOURCE)
+    return {"snapshot_date": s2["snapshot_date"], "fallback": why, "level": "warn" if why else "fresh",
+            "driver": driver, "command": command, "url": RUNBOOK_URL}
 
 
 def _macro_block(db: Session) -> dict:
@@ -290,10 +319,30 @@ def _batch_block(db: Session, get=None, now: Optional[datetime] = None) -> dict:
             "driver": _DRIVER_NIGHTLY, "command": _CMD_NIGHTLY, "url": RUNBOOK_URL}
 
 
-def _reasons(price: dict, gap: dict, mu: dict, macro: dict, batch: dict) -> list[str]:
-    """赤・黄の理由を人が読める順で並べる（画面はこれをそのまま出す）。"""
+def _prediction_reason(label: str, b: dict, age: str, use: str) -> list[str]:
+    """M-6・M-2 の予測が新しくないときの理由（新しければ空）。`use` は、どの一覧に使う予測か。"""
+    if b["level"] == "fresh":
+        return []
+    if b["level"] == "empty":
+        what = "がまだありません"
+    elif b["level"] == "unknown":
+        # 「まだ無い」と同じ文にしない（#781）。直す場所が違う——こちらは、作った側が日付を記録していない。
+        what = "の日付が分かりません（予測はあるが、日付の記録が無いか読めない）"
+    else:
+        what = f"が {b.get('snapshot_date')} のままです（{age}）"
+    return [f"{label} の予測{what}。{use}"]
+
+
+def _reasons(blocks: dict) -> list[str]:
+    """赤・黄の理由を人が読める順で並べる（画面はこれをそのまま出す）。
+
+    **何が古いかと、どの一覧に効くかを必ず書く**——書かないと、黄の朝に候補を見てよいか決められない。
+    """
+    price, mu, m2, sell, macro, gap = (
+        blocks[k] for k in ("price", "mu", "mu_gbdt", "sell_key", "macro", "gap_ratio"))
+    batch = blocks["batch"]
     out = []
-    # **バッチの停止は先頭に置く。** gap_ratio や μ̂ の古さはその結果でしかないので、
+    # **バッチの停止は先頭に置く。** 予測や乖離率の古さはその結果でしかないので、
     # 原因を先に読ませないと下流の症状から順に辿ることになる（#561）。
     night = next((r for r in batch.get("rows", []) if r.get("gates_verdict")), None)
     if night and night["level"] != "fresh":
@@ -313,28 +362,24 @@ def _reasons(price: dict, gap: dict, mu: dict, macro: dict, batch: dict) -> list
                    f"{PRICE_STALE_WARN_BDAYS}営業日超の遅れ）")
     elif price.get("level") == "empty":
         out.append("株価データが空")
-    if gap["level"] in ("warn", "alert"):
-        out.append(f"gap_ratio の更新が {gap['age_days']}日前（夜間スコア更新が止まっている可能性）")
-    elif gap["level"] == "empty":
-        out.append("gap_ratio が未生成（sector_ols が一度も走っていない）")
-    # μ̂ とマクロはランキングのスコアに入っていない（`_cap_at_warn`）。総合判定を黄までに
-    # 抑えたので、文にもそう書く——書かないと「黄なのに理由が赤と同じ文」になり読み分けられない。
-    not_ranked = "（ランキングには使っていないので注意のみ）"
-    if mu["level"] in ("warn", "alert"):
-        out.append(f"μ̂（{mu['source']}）のスナップショットが {mu['snapshot_date']}"
-                   f"（{mu['age_bdays']}営業日前）{not_ranked}")
-    elif mu["level"] == "empty":
-        out.append(f"μ̂（{mu['source']}）が未蓄積{not_ranked}")
-    elif mu["level"] == "unknown":
-        # 「未蓄積」と同じ文にしない（#781）。直す場所が違う——こちらは producer が日付を
-        # 記録していない（M-1 なら #781 より前の run）か、記録が日付として読めない。
-        out.append(f"μ̂（{mu['source']}）の as-of が不明"
-                   f"（スコアはあるが日付の記録が無いか読めない）{not_ranked}")
+    out += _prediction_reason("M-6", mu, f"{mu.get('age_bdays')}営業日前",
+                              "買い候補の M-6 の欄と、売り候補に使う予測です")
+    out += _prediction_reason("M-2", m2, f"{m2.get('age_days')}日前。約 1 か月ごとの更新で、"
+                                         f"{m2.get('stale_days')}日を過ぎると遅れ",
+                              "買い候補の M-2 の欄に使う予測で、M-6 の欄には影響しません")
+    if sell["level"] != "fresh":
+        out.append(f"{sell.get('fallback')}ため、売り候補は M-6 の期待リターンの低い順で判定します")
     if macro["level"] == "alert":
-        codes = "・".join(e["code"] for e in macro["worst"]) or "不明"
+        codes = "・".join(e["code"] for e in macro.get("worst") or []) or "不明"
         keys = macro.get("missing_keys") or []
         why = f"（{'・'.join(keys)} が未設定で収集していない）" if keys else ""
-        out.append(f"既定モデルが使うマクロ系列が古い/欠測: {codes}{why}{not_ranked}")
+        out.append(f"M-6 と M-2 の予測の材料にするマクロ系列が、古いか欠けています: {codes}{why}")
+    elif macro["level"] != "fresh":
+        out.append("M-6 と M-2 の予測の材料にするマクロ系列の新しさを、判定できませんでした")
+    if gap["level"] != "fresh":
+        what = ("がまだありません（業種別の回帰が一度も走っていない）" if gap["level"] == "empty"
+                else f"の更新が {gap.get('age_days')}日前です（夜間バッチの計算が止まっている可能性）")
+        out.append(f"乖離率{what}。この画面ではおすすめ銘柄ランキングだけに使う値で、売買候補は変わりません")
     return out
 
 
@@ -356,10 +401,9 @@ def batch_overview(db: Session = Depends(api.get_db)):
 async def morning(
     preset: str = "バランス型",
     top_n: int = 20,
-    mu_source: str = DEFAULT_MU_SOURCE,
     db: Session = Depends(api.get_db),
 ):
-    """朝の買い推奨ランキング＋鮮度ブロックを 1 回で返す（学習・再計算なし）。"""
+    """見直しの時期か・鮮度ブロック・おすすめ銘柄ランキングを 1 回で返す（学習・再計算なし）。"""
     if not (5 <= top_n <= 100):
         raise HTTPException(400, "top_n は 5〜100 の範囲で指定してください")
 
@@ -374,40 +418,39 @@ async def morning(
         log.error("Morning error: %s", e, exc_info=True)
         raise HTTPException(500, "朝の集計に失敗しました。")
 
-    price = rec.get("price_freshness") or {"level": "empty"}
-    gap   = _gap_ratio_block(db)
-    mu    = _mu_block(db, mu_source)
-    macro = _macro_block(db)
-    batch = _batch_block(db)
-
-    # **verdict へ混ぜるのは夜間バッチだけ**（`batch["level"]` がそれ）。月次と watchdog は
-    # 表示に留める——既定の推奨経路（recommend / sector_ols / macro_enet）は月次成果物に
-    # 依存せず、月次で更新される M-1 系 μ̂ の鮮度は `_mu_block` が別に見ている。ここで月次を
-    # 混ぜると次の月次まで毎日 warn が出続けて狼少年になり、**本当に止まった回に効かなくなる**
-    # （`common.js` が接続先バッジの向きで避けたのと同じ失敗）。
-    verdict = _overall_verdict(price, gap, mu, macro, batch)
-    reasons = _reasons(price, gap, mu, macro, batch)
+    mu = _mu_block(db, NIGHTLY_SOURCE)
+    blocks = {
+        # **判定へ混ぜるバッチは夜間だけ**（`batch["level"]` がそれ）。月次と watchdog は表示に留める——
+        # 売買候補（M-6・M-2・売り専用の予測）は月次の成果物に依存しない。ここで月次を混ぜると、次の月次まで
+        # 毎日黄が出続けて狼少年になり、**本当に止まった回に効かなくなる**
+        # （`common.js` が接続先バッジの向きで避けたのと同じ失敗）。
+        "batch": _batch_block(db),
+        "price": rec.get("price_freshness") or {"level": "empty"},
+        "mu": mu,
+        "mu_gbdt": _cycle_mu_block(db),
+        "sell_key": _sell_key_block(db, mu["snapshot_date"]),
+        "macro": _macro_block(db),
+        "gap_ratio": _gap_ratio_block(db),
+    }
+    verdict = _overall_verdict(blocks)
+    reasons = _reasons(blocks)
     runbook_url: Optional[str] = RUNBOOK_URL
     note = read_only_note(db)
     if note:
-        # 閲覧専用の環境では直しようがない。判定（verdict・tradable）は変えずに、
-        # 復旧の導線だけを外して、理由の先頭で「写しであること」と最終同期の時刻を言う。
-        gap, mu, macro, batch = (drop_recovery(b) for b in (gap, mu, macro, batch))
+        # 閲覧専用の環境では直しようがない。判定は変えずに、復旧の導線だけを外して、
+        # 理由の先頭で「写しであること」と最終同期の時刻を言う。
+        blocks = {k: drop_recovery(b) for k, b in blocks.items()}
         reasons = [note, *reasons]
         runbook_url = None
     return {
         "generated_at": api._utc_to_jst_str(datetime.now(timezone.utc)),
         "preset": preset,
+        # 実際の売買を見直す時期か（3 か月ごと・docs/VISION.md）。時期の外では、候補は参考として見る。
+        "review": review_window(_today()),
         "freshness": {
-            "price": price,
-            "gap_ratio": gap,
-            "mu": mu,
-            "macro": macro,
-            "batch": batch,
+            **blocks,
+            # 赤でも一覧は返す（隠すと別経路で古い値を見に行くだけ）。
             "overall_verdict": verdict,
-            # 赤でもランキングは返す（隠すと別経路で古い値を見に行くだけ）。
-            # 「発注してよいか」だけを明示する。
-            "tradable": verdict == "fresh",
             "reasons": reasons,
             # #503 以降、次に見るべきはワークフローの実行履歴ではなくローカル運用の手順書。
             # 閲覧専用の環境では None（そこから直せるものは無い）。

@@ -67,6 +67,11 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 /* 読み込み中は中立の面。注意色（琥珀）で始めると、毎朝 5〜8 秒「注意？」に見える（#1214） */
 .verdict-loading{background:var(--bg-elevated)}
 .verdict-loading .verdict-head{color:var(--text-secondary)}
+/* 見直しの時期でない、データの新しい日。毎日緑の面だと「買ってよい」に見えるので、緑は文字だけにする（#1539） */
+.verdict-idle{background:var(--bg-elevated)}
+.verdict-idle .verdict-head{color:var(--status-good-text)}
+.verdict-review{font-size:16px;font-weight:700;color:var(--text)}
+.verdict-review:empty{display:none}
 .verdict-head{display:flex;align-items:center;gap:10px;font-size:16px;font-weight:700}
 .verdict-fresh .verdict-head{color:var(--status-good-text)}
 .verdict-warn .verdict-head{color:var(--status-warn-text)}
@@ -78,7 +83,7 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 .verdict a:hover{text-decoration:underline}
 /* 鮮度は <details> で畳める。開閉は幅ではなく判定で決める（morning.js の syncFreshFold・#1214）:
    問題なしの朝は閉じて1行の要約だけ見せ、注意・警告のときだけ開く——開いたままだと
-   カード5枚で主役のランキングが1画面目から押し出される。既定は閉じておく（読み込み中に空の枠を見せない） */
+   カード7枚で主役の売買候補が1画面目から押し出される。既定は閉じておく（読み込み中に空の枠を見せない） */
 .fresh-details{margin-bottom:28px}
 .fresh-details>summary{cursor:pointer;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
 .fresh-details>summary::-webkit-details-marker{display:none}
@@ -93,7 +98,7 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 .legend[open]>summary::before{content:'▾'}
 .legend ul{margin:8px 0 6px 20px}
 .legend li{margin-bottom:4px;line-height:1.7}
-.legend a{color:var(--status-good-text);font-size:12px}
+.legend>a{color:var(--status-good-text);font-size:12px}
 .fresh-chips{font-weight:400;letter-spacing:0;display:flex;flex-wrap:wrap;gap:4px 10px}
 .lv-fresh{color:var(--status-good-text)}.lv-warn{color:var(--status-warn-text)}.lv-alert{color:var(--status-bad-text)}
 .fresh-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px}
@@ -178,6 +183,8 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 .cand-ref{grid-column:1/-1;margin:0;min-width:0}
 .cand-ref>.cand-lead{margin:10px 0}
 .controls{display:flex;gap:10px;align-items:center;margin-bottom:16px;flex-wrap:wrap}
+/* 参考：おすすめ銘柄ランキング（#1539）。題（summary）のすぐ下に選択欄が来る */
+.rank-ref>.controls{margin-top:12px}
 .controls select{background:var(--bg-elevated);color:var(--text);border:1px solid var(--border-muted);border-radius:6px;padding:7px 10px;font-size:12px}
 .muted{font-size:11px;color:var(--text-muted)}
 .gnav{display:flex;align-items:center;gap:2px;background:var(--bg-elevated);border-bottom:1px solid var(--border);padding:0 24px;flex-wrap:wrap}
@@ -219,8 +226,9 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 
 <div class="container">
 
-  <!-- 発注してよいかの総合判定（Issue #423 子3・鮮度は必須表示） -->
+  <!-- 1 行目: 実際の売買を見直す時期か／2 行目: 今日の売買候補の元データが新しいか（ADR-0091・鮮度は必須表示） -->
   <div class="verdict verdict-loading" id="verdict">
+    <div class="verdict-review" id="verdict-review"></div>
     <div class="verdict-head" id="verdict-head"><span class="spinner"></span> 鮮度を確認しています…</div>
     <ul class="verdict-reasons" id="verdict-reasons"></ul>
     <a id="verdict-link" href="#" target="_blank" rel="noopener" hidden>復旧手順（DEPLOYMENT.md）を見る →</a>
@@ -232,13 +240,13 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
   </details>
 
   <!-- 今日の売買候補（#1228）。実際の売買は M-6・M-2 の上位を買い、保有の下位を売る（ADR-0070）。
-       下のおすすめ銘柄ランキング（財務指標の点数）へ μ̂ を混ぜるのではなく、並べて見せるだけ -->
+       参考のおすすめ銘柄ランキング（財務指標の点数）へ μ̂ を混ぜるのではなく、並べて見せるだけ -->
   <div class="section-title">今日の売買候補</div>
   <p class="cand-lead">
-    実際の売買に使う一覧です。買いは M-6 と M-2 の<strong>期待リターン（今後 52 週の見込み）の上位 10 社</strong>、
+    <strong>3 か月ごとの見直しの時期に、実際の売買に使う一覧</strong>です。それ以外の日は参考として見ます。買いは M-6 と M-2 の<strong>期待リターン（今後 52 週の見込み）の上位 10 社</strong>、
     売りは売買の記録にある保有を、売り専用の予測（下振れの見込み＝今後 52 週のリターンの下側 20% 点）の低い順に並べた<strong>下から 1/5</strong> です。
     ただし、その中に今の買い候補の社があれば、売却にはせず「買い候補」の印を付けます。
-    下のおすすめ銘柄ランキング（財務指標の点数）とは別の並びで、点数には混ぜていません。
+    下にたたんである「参考」の 2 つの並びは、買い候補ではありません。
   </p>
   <div class="cand-grid" id="cand-grid">
     <section class="cand-card" aria-labelledby="cand-enet-title">
@@ -284,50 +292,53 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
     </details>
   </div>
 
-  <div class="section-title">おすすめ銘柄ランキング</div>
-  <div class="controls">
-    <label class="muted" for="mor-preset">プリセット</label>
-    <select id="mor-preset" data-change="reload">
-      <option>バランス型</option>
-      <option>成長重視</option>
-      <option>割安重視</option>
-      <option>高収益重視</option>
-      <option>統計的最適化</option>
-    </select>
-    <label class="muted" for="mor-topn">表示件数</label>
-    <select id="mor-topn" data-change="reload">
-      <option value="20" selected>20</option>
-      <option value="30">30</option>
-      <option value="50">50</option>
-    </select>
-    <span class="muted" id="mor-generated"></span>
-  </div>
-  <!-- 列の意味。見出しに吹き出しを付けないのは、横スクロールする .rank-wrap の中では切れるため -->
-  <details class="legend">
-    <summary>表の見方</summary>
-    <ul>
-      <li><strong>スコア</strong>：選んだプリセットの重みで、収益力・成長・割安さなどの Zスコアを足した総合点。高いほど上位</li>
-      <li><strong>PER / PBR</strong>：株価が1株あたり利益の何年分か／1株あたり純資産の何倍か。低いほど安い</li>
-      <li><strong>ROE</strong>：株主のお金でどれだけ利益を出したか</li>
-      <li><strong>乖離率</strong>：同じ業種の値ごろから計算した理論上の時価総額より、実際がどれだけ安いか。<strong>プラスが割安</strong></li>
-      <li><strong>株価 as-of</strong>：その行で使った株価の日付。古いと色が変わる</li>
-    </ul>
-    <a href="/guide#screen-morning">判定の読み方も含めた詳しい説明（やさしい解説）</a>
+  <!-- 参考。実際の売買には使わないので、たたんで始める（#1539）。開いて始めるのは URL に選択が残っているときだけ -->
+  <details class="legend rank-ref" id="rank-details">
+    <summary>参考：おすすめ銘柄ランキング（財務指標の点数で並べた一覧。買い候補ではありません）</summary>
+    <div class="controls">
+      <label class="muted" for="mor-preset">プリセット</label>
+      <select id="mor-preset" data-change="reload">
+        <option>バランス型</option>
+        <option>成長重視</option>
+        <option>割安重視</option>
+        <option>高収益重視</option>
+        <option>統計的最適化</option>
+      </select>
+      <label class="muted" for="mor-topn">表示件数</label>
+      <select id="mor-topn" data-change="reload">
+        <option value="20" selected>20</option>
+        <option value="30">30</option>
+        <option value="50">50</option>
+      </select>
+      <span class="muted" id="mor-generated"></span>
+    </div>
+    <!-- 列の意味。見出しに吹き出しを付けないのは、横スクロールする .rank-wrap の中では切れるため -->
+    <details class="legend">
+      <summary>表の見方</summary>
+      <ul>
+        <li><strong>スコア</strong>：選んだプリセットの重みで、収益力・成長・割安さなどの Zスコアを足した総合点。高いほど上位</li>
+        <li><strong>PER / PBR</strong>：株価が1株あたり利益の何年分か／1株あたり純資産の何倍か。低いほど安い</li>
+        <li><strong>ROE</strong>：株主のお金でどれだけ利益を出したか</li>
+        <li><strong>乖離率</strong>：同じ業種の値ごろから計算した理論上の時価総額より、実際がどれだけ安いか。<strong>プラスが割安</strong></li>
+        <li><strong>株価 as-of</strong>：その行で使った株価の日付。古いと色が変わる</li>
+      </ul>
+      <a href="/guide#screen-morning">判定の読み方も含めた詳しい説明（やさしい解説）</a>
+    </details>
+    <div class="rank-wrap">
+      <table class="rank-table">
+        <thead>
+          <tr>
+            <th>#</th><th>コード</th><th>企業名</th><th>業種</th>
+            <th class="num">スコア</th><th class="num">PER</th><th class="num">PBR</th>
+            <th class="num">ROE</th><th class="num">乖離率</th><th>株価 as-of</th>
+          </tr>
+        </thead>
+        <tbody id="rank-body">
+          <tr><td colspan="10" class="muted rank-empty" style="padding:18px">読み込み中…</td></tr>
+        </tbody>
+      </table>
+    </div>
   </details>
-  <div class="rank-wrap">
-    <table class="rank-table">
-      <thead>
-        <tr>
-          <th>#</th><th>コード</th><th>企業名</th><th>業種</th>
-          <th class="num">スコア</th><th class="num">PER</th><th class="num">PBR</th>
-          <th class="num">ROE</th><th class="num">乖離率</th><th>株価 as-of</th>
-        </tr>
-      </thead>
-      <tbody id="rank-body">
-        <tr><td colspan="10" class="muted rank-empty" style="padding:18px">読み込み中…</td></tr>
-      </tbody>
-    </table>
-  </div>
   <p class="muted" style="margin-top:12px">
     このページは学習・再計算をしません。夜間バッチ（差分収集 → 夜間スコア更新）が書き込んだ結果を読み出して表示します。
   </p>

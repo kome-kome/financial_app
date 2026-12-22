@@ -48,6 +48,8 @@ from portfolio_ledger import BENCHMARK_SERIES
 START_MONTH = "2027-01"       # 最初の写しの月。過去へ動かさない（歪んだ写しが入る）
 N_PATHS = 3                   # 始める月をずらした本数
 REBALANCE_MONTHS = 3          # 入れ替えの間隔（docs/VISION.md「売買の見直しの間隔」）
+REVIEW_CALENDAR_MONTHS = (2, 5, 8, 11)   # 実際の売買を見直す月（同上・仮想運用の計算には使わない）
+REVIEW_BDAYS = 5              # 見直しの時期の長さ。その月の最終営業日から数える営業日数（ADR-0091）
 TOP_K = 10
 SELL_K = 2
 COST_BPS = 10.0               # 片道（OOF 運用再現の既定と同じ）
@@ -73,6 +75,27 @@ def add_months(ym: str, n: int) -> str:
     y, m = map(int, ym.split("-"))
     i = y * 12 + (m - 1) + n
     return f"{i // 12}-{i % 12 + 1:02d}"
+
+
+def review_window(today: date) -> dict:
+    """実際の売買を見直す時期 `{open, start, end}`。today が期間の中なら今の期間、外なら次の期間（ADR-0091）。
+
+    期間は、見直す月の最終営業日から `REVIEW_BDAYS` 営業日。休みは土日だけを数える——2・5・8・11 月の末から翌月の
+    初めにかかる祝日は無い。期間は月をまたぐので、先月に始まった分から探す。
+    """
+    ym = add_months(f"{today:%Y-%m}", -1)
+    while True:
+        if int(ym[5:]) in REVIEW_CALENDAR_MONTHS:
+            start = date.fromisoformat(f"{add_months(ym, 1)}-01") - timedelta(days=1)
+            while start.weekday() >= 5:
+                start -= timedelta(days=1)
+            end, left = start, REVIEW_BDAYS - 1
+            while left:
+                end += timedelta(days=1)
+                left -= end.weekday() < 5
+            if today <= end:
+                return {"open": start <= today, "start": start, "end": end}
+        ym = add_months(ym, 1)
 
 
 def path_months(path: int, last_month: str, start_month: str = START_MONTH) -> list[str]:

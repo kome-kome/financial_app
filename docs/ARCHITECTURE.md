@@ -39,7 +39,7 @@ graph LR
         direction TB
         LOGIN["🔐 ログイン画面\nlogin.html"]
         D["🏠 ダッシュボード\ndashboard.html\n企業数・収録状況サマリー"]
-        MO["☀️ 朝の推奨\nmorning.html\n発注判定・鮮度・推奨ランキング（読むだけ）"]
+        MO["☀️ 朝の推奨\nmorning.html\n見直しの時期・鮮度の判定・売買候補（読むだけ）"]
         C["📦 収集管理\ncollection.html\n財務収集/株価収集/市場データ更新/DB閲覧\n（4タブ構成・ウィザードUX）"]
         A["📊 分析画面\nanalysis.html\nよく使う順6カテゴリの左サイドバー\n（将来リターンを予測/保有を見直す/銘柄を探す/\n割安度を測る/比較用のモデル/戦略を検証・ステータスバー）"]
         CP["🏢 企業詳細\ncompany.html\n企業検索・個別企業の業績/財務/CF"]
@@ -823,7 +823,7 @@ stateDiagram-v2
 
     state Morning {
         [*] --> MorningMain
-        MorningMain : ☀️ 朝の推奨\nmorning.html\n・発注してよいかの総合判定（tradable / reasons）\n・鮮度カード（夜間バッチ/株価/乖離/μ/マクロ・判定が問題なしなら1行要約へ畳み、注意・警告なら開く）\n・今日の売買候補（M-6・M-2 の上位 10 社と保有の売り判定）\n・参考：単純な基準線の上位 10 社（たたんで始める・買い候補ではない）\n・おすすめ銘柄ランキング（永続化済みスコアの読み出しのみ）
+        MorningMain : ☀️ 朝の推奨\nmorning.html\n・見直しの時期か（review）と、候補の元データは新しいか（overall_verdict / reasons）の 2 行\n・鮮度カード（夜間バッチ/株価/M-6/M-2/売り専用/マクロ/乖離率・判定が問題なしなら1行要約へ畳み、注意・警告なら開く）\n・今日の売買候補（M-6・M-2 の上位 10 社と保有の売り判定）\n・参考：単純な基準線の上位 10 社（たたんで始める・買い候補ではない）\n・参考：おすすめ銘柄ランキング（たたんで始める・買い候補ではない）
     }
 
     state Collection {
@@ -1201,7 +1201,7 @@ graph LR
         AN8["GET /api/backtest\n過去スコアリングの実績リターン検証\n?preset&months_ago&top_n&source&cost_bps / summary+percentiles（*_net併記）\n財務は決算日が開始日 − FINANCIAL_LAG_DAYS 以前の行だけ（未公表の決算を読まない・financial_cutoff を返す）\n時価総額・配当利回り・gap_ratio は開始日の株価で作り直す（#1248・asof_valuation / asof_gap を返す）\nmu を含む重みは400（as-of再現不能・ADR-0030）"]
         AN9["GET /api/backtest/multi\n複数保有期間（3/6/12/18/24ヶ月）一括比較\n?preset&top_n&source&cost_bps"]
         AN17["POST /api/backtest/model-comparison\n将来リターン予測 M-1/M-2/M-3/M-4/M-5/M-6 の OOF 横並び比較\n（各モデルの oof_backtest を集約・as-of上位Nとは別手法）\n6モデルとも heavy＝ローカル専用（Renderは各モデルskip）"]
-        AN13["GET /api/morning\n朝の推奨（読むだけ・学習も再計算もしない）\n?preset&top_n&mu_source / recommend + 鮮度ブロック\n（price/gap_ratio/mu/macro/batch/overall_verdict/tradable/reasons/read_only_note）\n赤でもランキングは返し発注非推奨だけ明示する\n閲覧専用の環境（Render の断面）では復旧手順の url・command を外し理由の先頭に note"]
+        AN13["GET /api/morning\n朝の推奨（読むだけ・学習も再計算もしない）\n?preset&top_n / recommend + review（見直しの時期 open/start/end）+ 鮮度ブロック\n（batch/price/mu/mu_gbdt/sell_key/macro/gap_ratio/overall_verdict/reasons/read_only_note）\n赤でも一覧は返し発注非推奨だけ明示する\n閲覧専用の環境（Render の断面）では復旧手順の url・command を外し理由の先頭に note"]
         AN19["GET /api/batch/overview\n全ローカルバッチの概観（読むだけ・batch_status.build_overview）\n状態（running/stale/idle）・ステップ・暦と次の予定・足跡・直近7日の実行（ログの骨格から）・日中キュー\n.logs の無い環境（Render の写し）は local=false で足跡だけ"]
         AN18["GET /api/morning/baseline\n単純な基準線（割安の 3 指標の順位の平均）の上位 10 社（参考・買い候補ではない・ADR-0087）\n最後に写した月の点（prediction_snapshots の simple_baseline）を今買える社に絞る\nsaved / snapshot_date / n_total / rows（点は score・0〜1）。写しが無ければ saved=false"]
     end
@@ -1356,7 +1356,7 @@ graph TB
 | `requirements-dev.txt` | 設定 | 開発・テスト専用依存（`pytest`）。本番 `requirements.txt` と分離（Render メモリ節約） | — |
 | `requirements-optional.txt` | 設定 | ローカル探索専用の任意依存（`lightgbm`/`catboost`・#372）。**本番 `requirements.txt` には入れない**（Render 無料プランのビルド footprint を増やさない）。未導入でも `plugins/model_candidates.py` の該当候補が自動スキップされるだけでアプリは無影響。正式採用（本番コードパスで必須化）へ昇格した時点で `requirements.txt` へ移す | — |
 | `dashboard.html` | フロントエンド | トップページ（`/`）。「自動収集」カードは静的な予定表を持たず、バッチの足跡から描く。[詳細](MODULE_REFERENCE.md#dashboardhtml) | api.py |
-| `morning.html` / `static/js/morning.js` | フロントエンド | 朝の推奨（`/morning`）。判定・鮮度・おすすめ銘柄ランキングは `GET /api/morning`、売買候補と参考の基準線は別の読み口から出す。学習も再計算もしない。[詳細](MODULE_REFERENCE.md#morninghtml--staticjsmorningjs) | api.py, routers/morning.py |
+| `morning.html` / `static/js/morning.js` | フロントエンド | 朝の推奨（`/morning`）。見直しの時期・判定・鮮度・参考のおすすめ銘柄ランキングは `GET /api/morning`、売買候補と参考の基準線は別の読み口から出す。学習も再計算もしない。[詳細](MODULE_REFERENCE.md#morninghtml--staticjsmorningjs) | api.py, routers/morning.py |
 | `collection.html` | フロントエンド | 収集管理・スクリーニング・DB ブラウザ（`/collection`）。[詳細](MODULE_REFERENCE.md#collectionhtml) | api.py |
 | `analysis.html` | フロントエンド | 分析ハブ（`/analysis`）。サイドバーを `/api/plugins` のメタから作り、各プラグインを実行して結果を表示する。[詳細](MODULE_REFERENCE.md#analysishtml) | api.py, Chart.js (CDN) |
 | `login.html` | フロントエンド | 認証ログイン画面（`/login`） | api.py |
