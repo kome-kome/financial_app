@@ -395,7 +395,6 @@ _BATCH_LABELS = {
     "run_nightly": "毎晩の夜間バッチ",
     "run_daytime": "平日の日中バッチ",
     "run_monthly": "毎月の月次バッチ",
-    "run_monthly_m1": "毎月の M-1 バッチ",
 }
 
 SAVED_LIMIT_MAX = 200

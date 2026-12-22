@@ -394,11 +394,12 @@ def _at(day: int, trig: Trigger) -> datetime:
 def calendar_mermaid() -> str:
     """暦の図（Mermaid のガント図2枚）。帯の長さは**窓**（約束の上限）で、実測の所要ではない。
 
-    1枚目は毎日・毎週のバッチを1日の上に、2枚目は月初の3日間を描く。値は `WATCHED` の
+    1枚目は毎日・毎週のバッチを1日の上に、2枚目は月次系が起動する月初の数日を描く。値は `WATCHED` の
     `Trigger` と窓だけから作るので、時刻や窓を動かせば図も変わる（貼り直さないとテストが落ちる）。
     """
     daily = [w for w in WATCHED if w.trigger and w.trigger.kind != "monthly"]
     monthly = [w for w in WATCHED if w.trigger and w.trigger.kind == "monthly"]
+    last_day = max((d for w in monthly for d in w.trigger.days), default=1)
     out = ["```mermaid", "gantt", "  title 毎日・毎週のバッチ（JST・帯は起動から窓の長さ。重なる帯は門で順に始まる）",
            "  dateFormat YYYY-MM-DD HH:mm", "  axisFormat %H:%M"]
     for w in sorted(daily, key=lambda w: w.trigger.minutes):
@@ -406,9 +407,8 @@ def calendar_mermaid() -> str:
         out.append(_bar(f"{w.trigger.text()}・窓{_dur(w.window_min)}", "active",
                         _at(1, w.trigger), w.window_min))
     out += ["```", "", "```mermaid", "gantt",
-            "  title 月初の3日間（JST・帯は起動から窓の長さ。重なる帯は門で順に始まる）",
+            f"  title 月初の{last_day}日間（JST・帯は起動から窓の長さ。重なる帯は門で順に始まる）",
             "  dateFormat YYYY-MM-DD HH:mm", "  axisFormat %d日 %H:%M"]
-    last_day = max((d for w in monthly for d in w.trigger.days), default=1)
     for w in monthly:
         out.append(f"  section {_mermaid_label(w.label)}")
         for d in w.trigger.days:

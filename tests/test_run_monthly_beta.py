@@ -2,8 +2,7 @@
 
 `macro_beta`（M-1 の入力 `macro_beta_loadings` を作る PyMC/NUTS 推論）は本番規模の実測が
 **360分**（2026-09-05・3,837銘柄・n_obs 95,010・draws=800）で、月次本体の予算 180分に
-収まらない。本体の窓（960分）にも増やす空きが無かった（Σ863 + マージン30）ため、#584 が
-M-1 探索を切り出したのと同じ形でここへ出した。
+収まらない。本体の窓（960分）にも増やす空きが無かった（Σ863 + マージン30）ため、ここへ出した。
 
 **所要が縮む見込みが無いことは #600 で確定している**——`target_accept` を下げる案も
 `max_tree_depth` を上げる案も実測で棄却され、そもそも「`steps/draw` が 1023 に張り付いて
@@ -11,8 +10,8 @@ M-1 探索を切り出したのと同じ形でここへ出した。
 
 守るのは5点（毎月の実行）:
 
-1. **移設が完了している**（macro_beta がここに居て、月次本体にも M-1 探索にも居ない）
-2. **M-1 探索より前の日に起動する**（loadings は探索の入力なので、後ろだと常に前月の値を見る）
+1. **移設が完了している**（macro_beta がここに居て、月次本体には居ない）
+2. **月次本体と別の日に起動する**（同じ日だと2つの重いバッチが窓を奪い合う）
 3. **予算が窓に収まり、窓は installer の既定と一致する**
 4. **推論の引数が GHA 時代の設定と同じ**（numpyro / adapt_diag / 緩和ゲート / warmup キャップ）
 5. **`--force` はタスクからは渡らない**（人手で精査したときだけの経路・#609）
@@ -31,7 +30,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from scripts import batch_common as bc  # noqa: E402
 from scripts import run_monthly as rm  # noqa: E402
 from scripts import run_monthly_beta as rmb  # noqa: E402
-from scripts import run_monthly_m1 as rm1  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -49,16 +47,12 @@ class TestMigrationIsComplete:
     def test_macro_beta_lives_here_only(self):
         """**両方に置くと同じ月に2回推論し、片方だけ消すと黙って更新が止まる。**"""
         assert "macro_beta" in _names()
-        for mod, label in ((rm, "月次本体"), (rm1, "M-1 探索")):
-            assert "macro_beta" not in [s.name for s in mod.steps_for("py")], (
-                f"{label} にも macro_beta が残っている"
-            )
+        assert "macro_beta" not in [s.name for s in rm.steps_for("py")], "月次本体にも macro_beta が残っている"
 
     def test_footprint_keys_do_not_collide(self):
         """足跡キーが本体と衝突すると、片方の実行がもう片方の鮮度を偽装する。"""
         keys = {rmb.KEY_LAST_RUN, rmb.KEY_LAST_SUCCESS}
-        for mod in (rm, rm1):
-            assert not keys & {mod.KEY_LAST_RUN, mod.KEY_LAST_SUCCESS}
+        assert not keys & {rm.KEY_LAST_RUN, rm.KEY_LAST_SUCCESS}
 
     def test_watched_by_the_freshness_check(self):
         """監視表に無いと「走らなかったのに誰も気づかない」（#515 の穴そのもの）。"""
@@ -69,7 +63,7 @@ class TestMigrationIsComplete:
     def test_heavy_models_come_from_the_steps_not_a_copy(self):
         """`macro_beta` は分析プラグインではないので `--model` を持たず、ここは空になる。
 
-        列挙を二重に持たない形（argv から抜く）を本体・M-1 と揃えていることの確認で、
+        列挙を二重に持たない形（argv から抜く）を本体と揃えていることの確認で、
         「空だからテストも要らない」ではない——形が崩れると `HEAVY_AUTOMATION` の照合が
         静かにずれる。
         """
@@ -329,7 +323,6 @@ class TestBudgetFitsTheWindow:
 class TestTaskInstaller:
     INSTALLER = ROOT / "scripts" / "install_monthly_beta_task.ps1"
     SHARED_INSTALLER = ROOT / "scripts" / "install_monthly_task.ps1"
-    M1_INSTALLER = ROOT / "scripts" / "install_monthly_m1_task.ps1"
     LAUNCHER = ROOT / "run_monthly_beta.ps1"
 
     def test_installer_and_launcher_exist(self):
@@ -346,22 +339,15 @@ class TestTaskInstaller:
             body = path.read_bytes()[3:]
             assert b"\r" not in body.replace(b"\r\n", b""), f"{path.name}: 孤立した CR"
 
-    def test_runs_before_the_m1_search_and_after_the_body(self):
-        """**依存順は起動日でしか担保されない**（別タスクなので実行順の保証が他に無い）。
+    def test_runs_on_a_different_day_than_the_body(self):
+        """同じ日に両方走らせると、2つの重いバッチが窓を奪い合う。
 
-        `macro_beta_loadings` は `tune:macro_risk_return` の入力。探索が先に走ると、
-        毎月「前月の loadings で探索する」ことになり、しかもそれは失敗として現れない。
+        かつては「M-1 の探索（3日）より前」も縛っていた。探索は `macro_beta_loadings` を読まなくなり
+        （#1179）、月次本体へ戻った（#1514）ので、守る前後関係はもう無い。
         """
-        def _day(path: Path) -> int:
-            m = re.search(r"\[int\]\$Day\s*=\s*(\d+)", path.read_text(encoding="utf-8-sig"))
-            assert m, f"{path.name} から既定の -Day を読めない（書式が変わった）"
-            return int(m.group(1))
-
-        beta_day = _day(self.INSTALLER)
-        assert beta_day != 1, "月次本体（1日）と同じ日に走る設定になっている"
-        assert beta_day < _day(self.M1_INSTALLER), (
-            "macro_beta が M-1 探索より後の日に起動する＝探索が常に前月の loadings を見る"
-        )
+        m = re.search(r"\[int\]\$Day\s*=\s*(\d+)", self.INSTALLER.read_text(encoding="utf-8-sig"))
+        assert m, f"{self.INSTALLER.name} から既定の -Day を読めない（書式が変わった）"
+        assert int(m.group(1)) != rm.TRIGGER_DAY, "月次本体（1日）と同じ日に走る設定になっている"
 
     def test_task_name_differs_from_the_others(self):
         text = self.INSTALLER.read_text(encoding="utf-8-sig")

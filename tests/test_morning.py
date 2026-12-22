@@ -273,7 +273,7 @@ class TestMuDriver:
     """μ̂ を前進させるバッチは `MU_PRODUCER_OVERRIDES` → `HEAVY_AUTOMATION` の順に引く（#743・#1179）。
 
     以前は「既定の macro_enet なら夜間、それ以外は全部月次」と推測していた。その後も M-1 は
-    `run_monthly_m1.py`（M-1 の探索）を案内していたが、M-1 の execute は何も保存せず、μ̂ と as-of は
+    M-1 の探索のバッチを案内していたが、M-1 の execute は何も保存せず、μ̂ と as-of は
     macro_beta 推論バッチ（`run_monthly_beta.py`）が作る（#1179）。
     """
 

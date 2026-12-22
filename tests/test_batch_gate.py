@@ -23,7 +23,7 @@ import batch_freshness
 import batch_history
 from scripts import batch_common as bc
 from scripts import batch_gate, render_sync
-from scripts import run_backup, run_daytime, run_monthly, run_monthly_beta, run_monthly_m1
+from scripts import run_backup, run_daytime, run_monthly, run_monthly_beta
 from scripts import run_nightly, run_render_sync
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,7 +32,7 @@ JST = timezone(timedelta(hours=9))
 REAL_NEXT_PROTECTED_START = batch_gate.next_protected_start
 
 BATCH_MODULES = (run_nightly, run_render_sync, run_backup, run_daytime, run_monthly,
-                 run_monthly_beta, run_monthly_m1)
+                 run_monthly_beta)
 
 # 門を取って `hold` 秒持ち、時刻を JSON で出す子プロセス。窓は持たせない（夜間を守る規則は時刻で
 # 答えが変わるので、ここでは順番と排他だけを見る）。

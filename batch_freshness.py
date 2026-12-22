@@ -59,7 +59,7 @@ import tuning_cycle  # noqa: E402 — 純関数（database も plugins も impor
 # `scripts/run_*.py` と `scripts/batch_common.py` はトップレベルが定数定義に限られている
 # （`SPEC` は純 dataclass）。この前提が崩れると API プロセスが巻き込まれる。
 from scripts import (run_backup, run_daytime, run_monthly,  # noqa: E402
-                     run_monthly_beta, run_monthly_m1, run_nightly, run_render_sync)
+                     run_monthly_beta, run_nightly, run_render_sync)
 
 # watchdog 自身の足跡。監視対象と同じ表に置く（見る場所を分けない）。
 KEY_LAST_RUN = "watchdog_last_run"
@@ -220,20 +220,6 @@ WATCHED: tuple[Watched, ...] = (
         task_name="financial_app-monthly-beta",
         log_prefix="monthly_beta",
         trigger=Trigger("monthly", run_monthly_beta.TRIGGER_TIME, (run_monthly_beta.TRIGGER_DAY,)),
-    ),
-    Watched(
-        label="月次バッチ（M-1 探索）",
-        key_run=run_monthly_m1.KEY_LAST_RUN,
-        key_success=run_monthly_m1.KEY_LAST_SUCCESS,
-        cadence_h=31 * 24.0,
-        window_min=run_monthly_m1.WINDOW_MIN,
-        wait_min=run_monthly_m1.WAIT_MAX_MIN,
-        # **タイトルに数字を入れない**（`tests/...::test_title_has_no_date_or_count`）。
-        # 「M-1」と書きたくなるが、固定値か日付かをテストは区別できないので一律で禁じてある。
-        issue_title="[ops] ローカルのマクロ×リスク-リターン探索バッチが走っていない",
-        task_name="financial_app-monthly-m1",
-        log_prefix="monthly_m1",
-        trigger=Trigger("monthly", run_monthly_m1.TRIGGER_TIME, (run_monthly_m1.TRIGGER_DAY,)),
     ),
     Watched(
         label="週次バックアップ",
@@ -573,13 +559,15 @@ def _scheduled(job: str):
 # やはり窓の終わり際なので、閾値の導出は変わらない）。
 PRODUCERS: tuple[Produced, ...] = (
     Produced(
+        # **タイトルに数字を入れない**（`tests/...::test_title_has_no_date_or_count`）。
+        # 「M-1」と書きたくなるが、固定値か日付かをテストは区別できないので一律で禁じてある。
         label="マクロ×リスク-リターン探索の結果",
         issue_title="[ops] マクロ×リスク-リターン探索の結果が更新されていない",
         cadence_h=31 * 24.0,
-        window_min=run_monthly_m1.WINDOW_MIN,
-        wait_min=run_monthly_m1.WAIT_MAX_MIN,
-        batch_label="月次バッチ（M-1 探索）",
-        task_name="financial_app-monthly-m1",
+        window_min=run_monthly.WINDOW_MIN,
+        wait_min=run_monthly.WAIT_MAX_MIN,
+        batch_label="月次バッチ",
+        task_name="financial_app-monthly",
         source="plugin_tuned_params.tuned_at (plugin_name='macro_risk_return')",
         read=_tuned_at("macro_risk_return"),
     ),

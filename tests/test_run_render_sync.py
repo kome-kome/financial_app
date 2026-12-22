@@ -20,7 +20,6 @@ from scripts import run_backup as rb  # noqa: E402
 from scripts import run_daytime as rd  # noqa: E402
 from scripts import run_monthly as rm  # noqa: E402
 from scripts import run_monthly_beta as rmb  # noqa: E402
-from scripts import run_monthly_m1 as rm1  # noqa: E402
 from scripts import run_nightly as rn  # noqa: E402
 from scripts import run_render_sync as rrs  # noqa: E402
 
@@ -69,7 +68,7 @@ class TestWatched:
 
     def test_footprint_keys_do_not_collide(self):
         keys = {rrs.KEY_LAST_RUN, rrs.KEY_LAST_SUCCESS}
-        for mod in (rn, rm, rmb, rm1, rb, rd):
+        for mod in (rn, rm, rmb, rb, rd):
             assert not keys & {mod.KEY_LAST_RUN, mod.KEY_LAST_SUCCESS}, mod.__name__
 
     def test_threshold_is_derived_from_the_cadence_and_window(self):

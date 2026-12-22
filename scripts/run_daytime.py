@@ -44,8 +44,8 @@ PC を触っている時間帯に叩かれるのが前提で、それはこの�
 ## 窓に入らない仕事は積ませない
 
 窓は 8時間（480分・1日ぶんの予算 445分）。実測は macro_beta 380〜419分・M-3 探索
-306〜369分・M-2 探索 176〜179分でいずれも収まるが、**M-1 探索は 752分で入らない**（ADR-0046 で専用タスクへ出したまま）。
-`JOBS` に無い名前と、予算が窓を超える仕事は `enqueue` の時点で弾く。
+306〜369分・M-2 探索 176〜179分でいずれも収まる。`JOBS` に無い名前と、予算が窓を超える仕事は
+`enqueue` の時点で弾く（M-1 探索は約1分で月次本体が回すので、`JOBS` に置いていない・#1514）。
 
 ## 1回の実走で何件取り出すか（#707・ADR-0060）
 
@@ -79,7 +79,7 @@ PC を触っている時間帯に叩かれるのが前提で、それはこの�
 - **今月ぶんが既に入っていれば積まない**（手で回した月に二重に回さない）。判定は成果物の
   `created_at` で行い、watchdog と同じ読み手（`Scheduled.produced`）を使う
 - **月次系のバッチと時間が重なる日は、並走に敏感な仕事を取り出さない。** 月次（1日）・
-  マクロ・ベータ（2日）・M-1 探索（3日）は 01:00 起動・16時間の窓で、8:00 からの日中枠と
+  マクロ・ベータ（2日）は 01:00 起動・16時間の窓で、8:00 からの日中枠と
   重なる。並走は所要ではなく結論を変える（#618）。重なる日は `run_monthly*.TRIGGER_*` と
   `WINDOW_MIN` から導く（書き写さない）。その日は敏感でない仕事（収集）だけを探して回す
 - **祝日と年末年始も、並走に敏感な仕事を取り出さない**（#684）。トリガは月〜金の固定で
@@ -122,7 +122,7 @@ from typing import Callable, Optional, Sequence
 import tuning_cycle
 from scripts import batch_common as bc
 from scripts import batch_gate
-from scripts import run_monthly, run_monthly_beta, run_monthly_m1
+from scripts import run_monthly, run_monthly_beta
 from scripts.batch_common import LOG_DIR, ROOT, Runner, Step  # noqa: F401 （既存 import 互換）
 
 KEY_LAST_RUN = "daytime_last_run"
@@ -1819,7 +1819,7 @@ KEY_SCHEDULE = "daytime_schedule"   # {job: "YYYY-MM"}＝その月の暦を処�
 # `batch_freshness.PRODUCERS` の閾値はこれに窓を足して導く（実測から逆算しない・ADR-0042）。
 SCHEDULE_CADENCE_H = 31 * 24.0 + CADENCE_H + 24.0
 
-MONTHLY_BATCHES = (run_monthly, run_monthly_beta, run_monthly_m1)
+MONTHLY_BATCHES = (run_monthly, run_monthly_beta)
 
 
 def _utc(value: Optional[datetime]) -> Optional[datetime]:

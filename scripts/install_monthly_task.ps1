@@ -35,10 +35,9 @@
     タスク名（既定 financial_app-monthly）。
 
 .PARAMETER Script
-    起動するランチャー（既定 run_monthly.ps1）。M-1 の探索は月次の窓に入らないため別タスクへ
-    切り出してあり（#584）、その登録にも**このスクリプトを使い回す**——ps1 を2本に増やすと
-    片方だけ直す事故が起きる。M-1 は
-    `-Script run_monthly_m1.ps1 -Day 2 -TaskName financial_app-monthly-m1` で登録する。
+    起動するランチャー（既定 run_monthly.ps1）。macro_beta の推論は月次の窓に入らないため別タスクへ
+    切り出してあり（#579）、その登録にも**このスクリプトを使い回す**——登録ロジックを2本に増やすと
+    片方だけ直す事故が起きる。macro_beta は install_monthly_beta_task.ps1 がここへ委譲して登録する。
 
 .PARAMETER Hours
     ExecutionTimeLimit の時間数（既定 40）＝窓（WINDOW_MIN・16時間）＋門の前で待ってよい長さ
@@ -50,7 +49,7 @@
 .EXAMPLE
     PS> ./scripts/install_monthly_task.ps1
     PS> ./scripts/install_monthly_task.ps1 -Time 02:00 -Day 5
-    PS> ./scripts/install_monthly_task.ps1 -Script run_monthly_m1.ps1 -Day 2 -TaskName financial_app-monthly-m1
+    PS> ./scripts/install_monthly_task.ps1 -Script run_monthly_beta.ps1 -Day 2 -TaskName financial_app-monthly-beta
     PS> ./scripts/install_monthly_task.ps1 -Unregister
 #>
 [CmdletBinding()]

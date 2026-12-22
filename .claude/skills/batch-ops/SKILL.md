@@ -2,7 +2,7 @@
 name: batch-ops
 description: >-
   financial_app のローカル起動・収集・バッチ実行コマンド集。uvicorn / launch.py の起動、
-  夜間バッチ（run_nightly）、月次・macro_beta・M-1 の各バッチ、平日日中キュー（run_daytime）、
+  夜間バッチ（run_nightly）、月次・macro_beta の各バッチ、平日日中キュー（run_daytime）、
   バッチ鮮度 watchdog、バックアップ（run_backup）、Render 用の写しの同期（run_render_sync）、collector の各種オプション、
   株価修復スクリプト（repair_splits_from_jquants / repair_consolidation_prices / repair_registered_splits /
   resolve_price_suffix）を
@@ -53,7 +53,7 @@ python -m scripts.nightly_diag_report --model macro_enet --since 2026-10-01
 python -m scripts.check_nightly_collect             # 直近3晩・警告があれば exit 2
 python -m scripts.check_nightly_collect --nights 5
 
-# 月次バッチ（Fama-MacBeth 重み → M-1 マクロβ推論 → M-1/M-3 探索）。#504。M-2 の探索は日中枠の周回（#1118）
+# 月次バッチ（Fama-MacBeth 重み → M-7 の作り直し → M-1/M-3 探索）。#504。M-2 の探索は日中枠の周回（#1118）
 ./run_monthly.ps1                        # 手動で1回
 ./run_monthly.ps1 -DryRun                # 実行計画だけ
 ./run_monthly.ps1 -Steps factor_premia   # 一部だけ
@@ -72,17 +72,12 @@ python -m scripts.macro_beta_gate_history            # 全変数の p99 と閾�
 python -m scripts.macro_beta_gate_history --limit 10 # 読む run 数（既定 20）
 python -m scripts.macro_beta_gate_history --threshold 1.01  # strict 基準で見直す
 
-# M-1 探索も別タスク（毎月3日 JST 01:00）。実測 約752分で月次本体の窓に入らない（#584・ADR-0046）
-./run_monthly_m1.ps1                     # 手動で1回
-./run_monthly_m1.ps1 -DryRun             # 実行計画だけ
-./scripts/install_monthly_m1_task.ps1    # 登録（毎月3日 JST 01:00・上限40h＝窓16h＋門の待ち24h）。**登録後に1回手動実行して足跡を入れる**
-
 # 平日日中バッチ（重い計算をキューから**窓に収まるだけ**）。#618・平日 JST 08:00・窓8h
 # **1回の実走で何件進むかは -Queue の [today] 行に出る**（#707・ADR-0060）。短い仕事が並ぶ日は複数件まとめて走る
 # **人が PC を触らない時間帯で回すこと自体が条件**（並走は所要を延ばす・答えが変わらないと測れたのは小規模の macro_beta だけ・#1388）
 # 重なりは各段の END の直後の `PC` 行と `WARN` 行に出る（ほかの処理の CPU が区間で 1 コア超＝終わりの一覧にも印）。印の付いた回の所要は measured_min に使わず、結果の報告に添える
 # **暦（#681・ADR-0056）**: disclosures は毎月1日以降・interim は毎月16日以降に自動でキュー先頭へ積まれる＝手で積まない。
-# 月次系の起動日（1〜3日）は並走に敏感な仕事を取り出さない（-Now -Force でも同じ）。どちらも -Queue に出る
+# 月次系の起動日（1日・2日）は並走に敏感な仕事を取り出さない（-Now -Force でも同じ）。どちらも -Queue に出る
 # **祝日・年末年始（#684）も取り出さない**（トリガは月〜金固定で祝日を知らない）。-Now -Force だけが今日の祝日の見送りを外す。
 # 祝日表 `run_daytime.HOLIDAYS` は内閣府の一覧から毎年足す（10月以降に翌年が無いと CI が落ちる）
 ./run_daytime.ps1 -Queue                 # キューの中身＋暦の予定＋今日の見送り

@@ -1249,7 +1249,7 @@ XGBoost は業種別の分岐や**セクター×マクロ交互作用**（素材
 
 walk-forward OOF rank-IC を目的関数とする共有の探索基盤（`plugins/tuning.py` + `hyperparameter_search.py`・
 #264〜#267・ADR-0007）で M-1 / M-2 / M-3 の既定を探す。月次の回し方は `scripts/run_monthly.py` の `TUNE_MATRIX`
-（M-1 だけ `scripts/run_monthly_m1.py`）。**M-2 は月次に居ない**: 日中枠の残りで固定の候補集合を回し切る探索の周回
+（M-1 と M-3）。**M-2 は月次に居ない**: 日中枠の残りで固定の候補集合を回し切る探索の周回
 （`scripts/run_daytime.py` の `tune_cycle:macro_gbdt`・#1114）が月 1 回反映する（#1118・ADR-0070 決定 5）。
 
 - **劣化防止は保存値との比較ではなく、候補プールへの champion（本番の params）投入で担う**（#590・ADR-0047）。

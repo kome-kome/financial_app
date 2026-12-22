@@ -54,10 +54,10 @@
 
 | [0044](0044-retire-underperforming-models-by-hiding.md) | **劣後したモデルは削除せず hidden で退役する（評価の結論を UI に反映し、比較の土俵は残す）** | #570, #362, #397 | accepted（2026-08-30） |
 | [0045](0045-momentum-gains-vanish-when-the-population-is-aligned.md) | **モメンタムの見かけの改善は母集団を揃えると消える（`use_momentum` は既定 OFF を維持）** | #198, #372, #402 | accepted（2026-08-31） |
-| [0046](0046-steps-that-cannot-finish-get-their-own-task.md) | **予算内に完走しないステップは専用タスクへ出す** | #584, #532, #579, #512 | accepted（2026-09-01） |
+| [0046](0046-steps-that-cannot-finish-get-their-own-task.md) | **予算内に完走しないステップは専用タスクへ出す** | #584, #532, #579, #512, #1514 | accepted（2026-09-01 / 2026-12-22 追記: M-1 の探索は月次本体へ戻した） |
 | [0047](0047-tuning-gate-compares-on-one-panel.md) | **探索の品質ゲートは同一パネル上でしか比較しない** | #590, #291, #532, #592, #711 | accepted（2026-09-01） |
 | [0048](0048-schema-migrations-run-only-when-the-fingerprint-changes.md) | **スキーマ移行は指紋が変わったときだけ打つ** | #597, #411, #344, #584 | accepted（2026-09-02） |
-| [0049](0049-search-axes-must-be-shown-to-move-the-score.md) | **探索軸は「スコアを動かす」ことを実測してから置く** | #596, #584, #264, #791 | accepted（2026-09-02） |
+| [0049](0049-search-axes-must-be-shown-to-move-the-score.md) | **探索軸は「スコアを動かす」ことを実測してから置く** | #596, #584, #264, #791, #1514 | accepted（2026-09-02） |
 | [0050](0050-hyperparameter-search-must-align-populations.md) | **母集団を動かす軸は、共通域で測ってから探索させる** | #592, #583, #604 | accepted（2026-09-04） |
 | [0051](0051-latest-results-enter-analysis-as-a-ttm-composite.md) | **最新業績は TTM 合成として分析へ入れる（半期を通期の列へ混ぜない）** | #424, #219, #503, #323 | accepted（2026-09-18・実装済み。昇格ゲート（子3）は 2026-12-16 の測り直しで M-2/M-6 の4検定とも有意差なし。2026-12-22 に**昇格しないと決定・既定は通期のまま**） |
 | [0052](0052-m2-stays-for-interpretation-not-supply.md) | **M-2 は解釈と基準線のために残し、μ̂ の供給者からは降ろす（退役とは別の第3の状態）** | #572, #570, #396 | accepted（2026-09-07） |
@@ -98,7 +98,7 @@
 | [0087](0087-models-have-no-confirmed-edge-over-the-simple-baseline.md) | **買いの 2 本は、単純な基準線への上積みを過去の期で確かめられなかった**——買い方は変えず、基準線の上位 10 社を参考に出す | #1417, #1429 | accepted（2026-12-14） |
 | [0088](0088-sell-ranking-spares-current-buy-candidates.md) | **売り候補ランキングは、今も買い候補（M-6 か M-2 の上位 10 社）の社に「売却」を付けない**——仮想運用の売り方は変えない | #1419 | accepted（2026-12-14） |
 | [0089](0089-valuation-features-use-each-month-end-price.md) | **割安の指標は、学習でも各月末の株価で計算する**——悪化が見られなかったので採る | #1420, #1429 | accepted（2026-12-15・本番は同日に切り替え） |
-| [0090](0090-batches-wait-at-one-gate.md) | **バッチは1つの門で待ち合わせる**——先に走っているものがあれば待ち、終わった直後に始める（同期とバックアップを夜間の直後へ前倒し） | #1511 | accepted（2026-12-20） |
+| [0090](0090-batches-wait-at-one-gate.md) | **バッチは1つの門で待ち合わせる**——先に走っているものがあれば待ち、終わった直後に始める（同期とバックアップを夜間の直後へ前倒し） | #1511, #1514 | accepted（2026-12-20） |
 
 ## 運用
 

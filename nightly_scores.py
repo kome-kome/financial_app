@@ -108,12 +108,10 @@ HEAVY_AUTOMATION: dict[str, str] = {
     # --persist-scores 副作用で更新される。cadence が探索に縛られている点は #423 子2 の
     # 宿題として残っている（GHA 時代は M-1 が 300分 timeout で cancelled を続けており＝
     # 子7、**登録があっても鮮度は出ていない**実例になっていた）。
-    # M-1 だけ別タスク（毎月3日 JST 01:00 → run_monthly_m1.ps1・#579 で2日から移動）。
-    # 2日は macro_beta（M-1 の入力）が使う。当時の実測 約752分で月次本体の窓に入らないため
-    # 切り出した（#584）。**M-1 の execute は何も保存しない（`writes = ()`）**ので、このタスクが
-    # 書くのは `plugin_tuned_params` だけ（足跡と分析画面の初期値）。M-1 の μ̂ そのものは
-    # macro_beta 推論バッチが作る（下の `MU_PRODUCER_OVERRIDES`・#1179）。
-    "macro_risk_return": "local:scripts/run_monthly_m1.py",
+    # M-1 も月次本体が回す（#1514 で専用タスクから戻した）。**M-1 の execute は何も保存しない
+    # （`writes = ()`）**ので、ここで書くのは `plugin_tuned_params` だけ（足跡と分析画面の初期値）。
+    # M-1 の μ̂ そのものは macro_beta 推論バッチが作る（下の `MU_PRODUCER_OVERRIDES`・#1179）。
+    "macro_risk_return": "local:scripts/run_monthly.py",
     # M-2 は日中枠（平日 JST 08:00 → run_daytime.ps1）の探索の周回が月 1 回回し切って反映する（#1114・#1118）。
     "macro_gbdt": "local:scripts/run_daytime.py",
     "macro_dlm": "local:scripts/run_monthly.py",
@@ -136,7 +134,7 @@ HEAVY_AUTOMATION: dict[str, str] = {
 # 朝の画面の「μ̂ を進めるコマンド」（`routers/morning._mu_driver`）が先に引く。
 # - M-1（`macro_risk_return`）: μ̂ と as-of は `macro_beta_loadings` / `macro_beta_meta` から復元する
 #   （`read_producer_scores` → `get_producer_scores`・`database.get_producer_asof`・ADR-0002）。
-#   月次の M-1 探索（`run_monthly_m1.py`）は M-1 を回すが、μ̂ を進めない。
+#   月次バッチの M-1 探索（`run_monthly.py`）は M-1 を回すが、μ̂ を進めない。
 # 指すスクリプトと `.ps1` の実在は `tests/test_morning.py::TestMuDriver` が照合する。
 MU_PRODUCER_OVERRIDES: dict[str, str] = {
     "macro_risk_return": "local:scripts/run_monthly_beta.py",

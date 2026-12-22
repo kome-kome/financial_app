@@ -89,13 +89,10 @@
 | [`scripts/check_heavy_imports.py`](#scriptscheck_heavy_importspy) | ユーティリティ |
 | [`scripts/run_monthly.py`](#scriptsrun_monthlypy) | ユーティリティ |
 | [`scripts/run_monthly_beta.py`](#scriptsrun_monthly_betapy) | バッチ |
-| [`scripts/run_monthly_m1.py`](#scriptsrun_monthly_m1py) | ユーティリティ |
 | [`run_monthly.ps1`](#run_monthlyps1) | ユーティリティ |
 | [`scripts/install_monthly_task.ps1`](#scriptsinstall_monthly_taskps1) | ユーティリティ |
 | [`run_monthly_beta.ps1`](#run_monthly_betaps1) | ユーティリティ |
-| [`run_monthly_m1.ps1`](#run_monthly_m1ps1) | ユーティリティ |
 | [`scripts/install_monthly_beta_task.ps1`](#scriptsinstall_monthly_beta_taskps1) | ユーティリティ |
-| [`scripts/install_monthly_m1_task.ps1`](#scriptsinstall_monthly_m1_taskps1) | ユーティリティ |
 | [`scripts/run_backup.py`](#scriptsrun_backuppy) | バッチ |
 | [`run_backup.ps1` / `scripts/install_backup_task.ps1`](#run_backupps1--scriptsinstall_backup_taskps1) | ユーティリティ |
 | [`scripts/render_sync.py`](#scriptsrender_syncpy) | ユーティリティ |
@@ -650,21 +647,15 @@ watchdog をタスクスケジューラへ登録する（毎日 JST 20:00・上�
 
 ## `scripts/run_monthly.py`
 
-**ローカル月次バッチの実体**（#504・親 #503）。`_pipeline_vacuum.py`（#290・ACCESS EXCLUSIVE ロックを取るので先頭固定）→ `scripts/check_heavy_imports`（#584）→ 同じ確認を WSL2 の venv で（`deps_smoke_wsl`・#1342）→ `scripts/resolve_price_suffix`（#841 で全バケットへ戻して予算を広げたので2番目から3番目へ）→ `recommend_factor_premia.py` → `scripts/refresh_producer --model macro_transformer`（**M-7 の保存済み予測の作り直し**・WSL2・`M7_STEP`・#1342）→ `hyperparameter_search.py`（**M-3**）の順に回す。**M-7 の名前と引数は日中枠の `model:macro_transformer` の写し**（`run_daytime` がこのモジュールを import するので逆向きに import できない）で、一致は `tests/test_run_daytime.py` が、予算と日中枠の実測の余裕は `tests/test_run_monthly.py` が縛る。`heavy_models()` は探索の行だけでなく M-7 も返す（`HEAVY_AUTOMATION` の照合先）ので、探索の引数を確かめるテストは `TUNE_MATRIX` を見る。**M-2 は #1118 で外した**（日中枠の探索の周回 `tune_cycle:macro_gbdt` が唯一の更新経路・ADR-0070 決定 5。以下の M-2 の予算の経緯は外すまでの記録）。**M-1 は `scripts/run_monthly_m1.py` へ切り出した**（#584・ADR-0046）。**並びは「依存順 ∧ 軽い順」**＝打ち切られても前方が揃うよう軽い順。M-1 の入力 `macro_beta_loadings` の推論は #579 で `scripts/run_monthly_beta.py` へ出たので、その依存順は日をまたいで「beta（2日）→ M-1 探索（3日）」になった。引数は GHA の3本（tune / macro-beta / factor-premia）から**そのまま移設**（探索規模を変えると #291 の品質ゲートが別条件の値と比較される）。足跡は `monthly_last_run` / `monthly_last_success`（日次と別キー＝月次の停止が日次の成功で隠れない）。**`WINDOW_MIN`(960分) と `BUDGET_MIN` を持つ**（#530・ADR-0040）＝並びの「打ち切られても前方は揃う」は「前方が窓を食い尽くさない」が前提で、実際には `macro_beta` が16時間を使い切り `tune×3` が一度も起動しない状態だった。予算は名前引きの表から与える（`Step` へ直書きすると付け忘れを検出できない）。**tune の予算は「窓に収まる」だけでは足りず、実測に対する余裕を持たせる**（#633）＝`window_problem` は Σ が窓を超えないことしか見ないので、1本が実測ぎりぎりでも Σ さえ収まれば通る。だが超過は `exit=124` の打ち切りになり、**当時は完走してからしか永続化しなかったためその月ぶんの探索結果が丸ごと消えた**（#638・ADR-0054 で締切の手前から畳んで永続化するようにしたが、**予算を薄くしてよい理由にはならない**——畳んだ回は探索空間の一部しか見ていない）。2026-09-01 の `tune:macro_dlm` は当時の予算250分で `[199/294]` まで進んで打ち切られ、`plugin_tuned_params` の μ̂ は 2026-07-10 のまま **59.5日** 固着した（`macro_beta` が16時間を食った 8/21・`factor_premia` で終わった 8/23 と合わせて3か月ぶん）。気づけたのは #504 の producer 監視が起票したときで、バッチ失敗の Issue（#587）は既にクローズ済みだった。以後 `tests/test_run_monthly.py::TestTuneBudgetsMatchTheMeasurement` が **予算 ≥ `run_daytime.JOBS[...].measured_min` × 1.25** を CI で縛る（実測の唯一の源は日中枠の `Job`。倍率の根拠は `macro_gbdt` の 240/179.4 = 1.34倍で、「余裕2%では次回落ちる」として積んだ実績値を下回らない範囲を採った）。**パネルは毎晩伸びるので所要は据え置かず伸びる**＝余裕も据え置きでは足りない。**M-2 の探索は #984 で、上位 5 候補（＋本番の候補）を種 5 個で回し直して種の平均で選び直す段を足した**（`--confirm-top 5 --confirm-seeds 5`・日中枠の `tune:macro_gbdt` と同じ引数）。段の時間（`plugins.tuning.CONFIRM_RESERVE_MIN` 60分）は探索の本体から削らず予算へ上乗せした（240 → 300分・Σ 860 ＋ 30 ≤ 960。`tests/test_run_monthly.py::TestConfirmStageBudget` が本体の取り分 225分を縛る）。**#994 で 300 → 340分**（ユーザー判断・2026-11-01）: #983 で学習行が約 1.8 倍になり、11/1 の実走は 225分の締切で **73/151 件**で畳んだ（所要 273.8分・段は 6 候補 × 種 5 個を回し切った）。窓の空き 70分のうち 40分を探索へ回し（本体 265分・約 86 件の見込み）、30分は残した（Σ 900 ＋ 30 ≤ 960）。**M-2 は今の予算では締切で畳む**（「151 件は約 515分」は月次のペース・1 件約 3.1分からの外挿。2026-11-04 の日中枠では 150 件＋段を 341.5分で回し切った＝本体約 305分で、どちらも本体 265分に入らない・#1112）ので実測が予算に張り付き、1.25 倍の照合は予算を上げるたびに次の実測も上げて際限なく積み増しを求める。そこで `tests/test_run_monthly.py::FOLDS_BY_DESIGN` に `exempt:` 理由付きで登録し、「予算 ≥ 実測」だけを縛る（打ち切りは畳む仕組みが先に止めるので #633 の「丸ごと消える」は起きない）
+**ローカル月次バッチの実体**（#504・親 #503）。`_pipeline_vacuum.py`（#290・ACCESS EXCLUSIVE ロックを取るので先頭固定）→ `scripts/check_heavy_imports`（#584）→ 同じ確認を WSL2 の venv で（`deps_smoke_wsl`・#1342）→ `scripts/resolve_price_suffix`（#841 で全バケットへ戻して予算を広げたので2番目から3番目へ）→ `recommend_factor_premia.py` → `scripts/refresh_producer --model macro_transformer`（**M-7 の保存済み予測の作り直し**・WSL2・`M7_STEP`・#1342）→ `hyperparameter_search.py`（**M-1 → M-3**）の順に回す。**M-7 の名前と引数は日中枠の `model:macro_transformer` の写し**（`run_daytime` がこのモジュールを import するので逆向きに import できない）で、一致は `tests/test_run_daytime.py` が、予算と日中枠の実測の余裕は `tests/test_run_monthly.py` が縛る。`heavy_models()` は探索の行だけでなく M-7 も返す（`HEAVY_AUTOMATION` の照合先）ので、探索の引数を確かめるテストは `TUNE_MATRIX` を見る。**M-2 は #1118 で外した**（日中枠の探索の周回 `tune_cycle:macro_gbdt` が唯一の更新経路・ADR-0070 決定 5。以下の M-2 の予算の経緯は外すまでの記録）。**M-1 は約752分かかっていた頃は専用タスクだった**（#584）が、候補が 1 つになって約1分で終わるので #1514 で本体へ戻した（[ADR-0046](adr/0046-steps-that-cannot-finish-get-their-own-task.md) の追記。候補が 1 つのままであることは `tests/test_run_monthly.py` が縛る）。M-1 へは `--persist` だけを渡し、`--persist-scores` は M-3 だけ（M-1 の execute は何も保存しない・#1179）。**並びは「軽い順」**＝打ち切られても前方が揃うよう軽い順。`macro_beta_loadings` の推論は #579 で `scripts/run_monthly_beta.py`（2日）へ出た。M-1 の探索はこの表を読まないので、前後は問わない。引数は GHA の3本（tune / macro-beta / factor-premia）から**そのまま移設**（探索規模を変えると #291 の品質ゲートが別条件の値と比較される）。足跡は `monthly_last_run` / `monthly_last_success`（日次と別キー＝月次の停止が日次の成功で隠れない）。**`WINDOW_MIN`(960分) と `BUDGET_MIN` を持つ**（#530・ADR-0040）＝並びの「打ち切られても前方は揃う」は「前方が窓を食い尽くさない」が前提で、実際には `macro_beta` が16時間を使い切り `tune×3` が一度も起動しない状態だった。予算は名前引きの表から与える（`Step` へ直書きすると付け忘れを検出できない）。**tune の予算は「窓に収まる」だけでは足りず、実測に対する余裕を持たせる**（#633）＝`window_problem` は Σ が窓を超えないことしか見ないので、1本が実測ぎりぎりでも Σ さえ収まれば通る。だが超過は `exit=124` の打ち切りになり、**当時は完走してからしか永続化しなかったためその月ぶんの探索結果が丸ごと消えた**（#638・ADR-0054 で締切の手前から畳んで永続化するようにしたが、**予算を薄くしてよい理由にはならない**——畳んだ回は探索空間の一部しか見ていない）。2026-09-01 の `tune:macro_dlm` は当時の予算250分で `[199/294]` まで進んで打ち切られ、`plugin_tuned_params` の μ̂ は 2026-07-10 のまま **59.5日** 固着した（`macro_beta` が16時間を食った 8/21・`factor_premia` で終わった 8/23 と合わせて3か月ぶん）。気づけたのは #504 の producer 監視が起票したときで、バッチ失敗の Issue（#587）は既にクローズ済みだった。以後 `tests/test_run_monthly.py::TestTuneBudgetsMatchTheMeasurement` が **予算 ≥ `run_daytime.JOBS[...].measured_min` × 1.25** を CI で縛る（実測の唯一の源は日中枠の `Job`。日中枠に居ない M-1 だけは同じテストの `MEASURED_WITHOUT_A_JOB` が持つ。倍率の根拠は `macro_gbdt` の 240/179.4 = 1.34倍で、「余裕2%では次回落ちる」として積んだ実績値を下回らない範囲を採った）。**パネルは毎晩伸びるので所要は据え置かず伸びる**＝余裕も据え置きでは足りない。**M-2 の探索は #984 で、上位 5 候補（＋本番の候補）を種 5 個で回し直して種の平均で選び直す段を足した**（`--confirm-top 5 --confirm-seeds 5`・日中枠の `tune:macro_gbdt` と同じ引数）。段の時間（`plugins.tuning.CONFIRM_RESERVE_MIN` 60分）は探索の本体から削らず予算へ上乗せした（240 → 300分・Σ 860 ＋ 30 ≤ 960。`tests/test_run_monthly.py::TestConfirmStageBudget` が本体の取り分 225分を縛る）。**#994 で 300 → 340分**（ユーザー判断・2026-11-01）: #983 で学習行が約 1.8 倍になり、11/1 の実走は 225分の締切で **73/151 件**で畳んだ（所要 273.8分・段は 6 候補 × 種 5 個を回し切った）。窓の空き 70分のうち 40分を探索へ回し（本体 265分・約 86 件の見込み）、30分は残した（Σ 900 ＋ 30 ≤ 960）。**M-2 は今の予算では締切で畳む**（「151 件は約 515分」は月次のペース・1 件約 3.1分からの外挿。2026-11-04 の日中枠では 150 件＋段を 341.5分で回し切った＝本体約 305分で、どちらも本体 265分に入らない・#1112）ので実測が予算に張り付き、1.25 倍の照合は予算を上げるたびに次の実測も上げて際限なく積み増しを求める。そこで `tests/test_run_monthly.py::FOLDS_BY_DESIGN` に `exempt:` 理由付きで登録し、「予算 ≥ 実測」だけを縛る（打ち切りは畳む仕組みが先に止めるので #633 の「丸ごと消える」は起きない）
 
 種別: ユーティリティ ／ 依存先: scripts/batch_common.py, recommend_factor_premia, scripts/refresh_producer.py, hyperparameter_search
 
 ## `scripts/run_monthly_beta.py`
 
-**M-1 の入力 `macro_beta_loadings` を作る専用バッチ**（毎月2日 JST 01:00・窓16h・#579）。本番規模の実測 **360分**で月次本体の予算180分に収まらず、本体の窓にも空きが無かったため切り出した。所要が縮む見込みは #600 で否定済み（軌道長のレバーは存在しなかった）。**M-1 探索（毎月3日）より前の日でなければならない**——`macro_beta_loadings` は探索の入力で、後ろに置くと毎月「前月の値で探索」になり**失敗として現れない**。収束ゲートに落ちた run は `status=quarantined` で保全され exit は非0。`--force` は人手で精査したときだけの経路。**2026-12 から `deps_smoke`・`macro_beta` とも WSL2 で回す**（`runner=RUNNER_WSL`・確認は版の照合 `--pins bc.WSL_PINS` 付き・ユーザー判断 2026-11-30・#1323・[ADR-0080](adr/0080-jax-jobs-run-in-wsl2-while-smart-app-control-stays-on.md)）。Windows との MCMC の数値の差は**未測定のまま**移した＝11 月以前と 12 月以降で比較の土台が変わる。Windows のピークのメモリは 570MB（2026-11-02）で、WSL の上限 `memory=5GB` に収まる。**`--trial` は本番の全銘柄でモデルの案を試す経路**（#1355 / #1501・ADR-0002 の #1355 節）: 計算は `scripts.bench_macro_beta --mode real` で、引数は本番のステップから組み立てて `TRIAL_FLAGS` だけを足す（今は案が無く空＝本番と同じ設定・決定17・結果は `TRIAL_OUT`）。**予測の表・足跡・起票には触らない**（足跡を残すと「今月は済んだ」に化ける）。**門（`batch_gate`・ADR-0090）を本番と同じ窓 16h で通る**: ほかのバッチが動いていれば終わるまで待ち（最大 24h）、窓が次の夜間（毎日 17:20・土日も）までに収まらない間も待つ＝**夜間の後に始めるなら翌 01:20 までに起動する**（それより後だと翌日の夜間の後まで待ち、PC を触れない時間がまる1日ずれる・2026-12-21）。ログと実行中マーカーは本番と同じ名前を使う。抽出 1,600 回の試し実行（2026-12-20・725.9分）はゲート不合格で、本番へは入れていない（ADR-0002 の #1355 節・決定8）。業種の層を centered にする案（2026-12-22・392.2分）は合格し、**2027-01 の月次から `--sector-centered` を付けて回す**（同 決定14〜17・日中枠の `beta` も同じ引数）
+**M-1 の入力 `macro_beta_loadings` を作る専用バッチ**（毎月2日 JST 01:00・窓16h・#579）。本番規模の実測 **360分**で月次本体の予算180分に収まらず、本体の窓にも空きが無かったため切り出した。所要が縮む見込みは #600 で否定済み（軌道長のレバーは存在しなかった）。M-1 の探索（月次本体・1日）との前後は問わない（探索はこの表を読まない・#1179・#1514）。収束ゲートに落ちた run は `status=quarantined` で保全され exit は非0。`--force` は人手で精査したときだけの経路。**2026-12 から `deps_smoke`・`macro_beta` とも WSL2 で回す**（`runner=RUNNER_WSL`・確認は版の照合 `--pins bc.WSL_PINS` 付き・ユーザー判断 2026-11-30・#1323・[ADR-0080](adr/0080-jax-jobs-run-in-wsl2-while-smart-app-control-stays-on.md)）。Windows との MCMC の数値の差は**未測定のまま**移した＝11 月以前と 12 月以降で比較の土台が変わる。Windows のピークのメモリは 570MB（2026-11-02）で、WSL の上限 `memory=5GB` に収まる。**`--trial` は本番の全銘柄でモデルの案を試す経路**（#1355 / #1501・ADR-0002 の #1355 節）: 計算は `scripts.bench_macro_beta --mode real` で、引数は本番のステップから組み立てて `TRIAL_FLAGS` だけを足す（今は案が無く空＝本番と同じ設定・決定17・結果は `TRIAL_OUT`）。**予測の表・足跡・起票には触らない**（足跡を残すと「今月は済んだ」に化ける）。**門（`batch_gate`・ADR-0090）を本番と同じ窓 16h で通る**: ほかのバッチが動いていれば終わるまで待ち（最大 24h）、窓が次の夜間（毎日 17:20・土日も）までに収まらない間も待つ＝**夜間の後に始めるなら翌 01:20 までに起動する**（それより後だと翌日の夜間の後まで待ち、PC を触れない時間がまる1日ずれる・2026-12-21）。ログと実行中マーカーは本番と同じ名前を使う。抽出 1,600 回の試し実行（2026-12-20・725.9分）はゲート不合格で、本番へは入れていない（ADR-0002 の #1355 節・決定8）。業種の層を centered にする案（2026-12-22・392.2分）は合格し、**2027-01 の月次から `--sector-centered` を付けて回す**（同 決定14〜17・日中枠の `beta` も同じ引数）
 
 種別: バッチ ／ 依存先: scripts/batch_common.py, macro_beta_inference.py
-
-## `scripts/run_monthly_m1.py`
-
-**M-1（macro_risk_return）探索の専用バッチ**（#584・[ADR-0046](adr/0046-steps-that-cannot-finish-get-their-own-task.md)）。`scripts/check_heavy_imports` → `hyperparameter_search.py --model macro_risk_return` の2ステップ。**月次本体から切り出した理由**は所要——実測 2.61分/件 × 288件 ＝ **約752分**で本体の窓（960分）のほぼ全部を1本で食う。当時は `search()` が完走してからしか永続化せず、**予算内に終わらないステップは時間を使い切って何も残さなかった**（2026-09-01 は M-1 に250分・M-3 に250分を与えて両方とも成果ゼロ）。#638・ADR-0054 で畳んで残すようにしたが**切り出しの判断は覆さない**——畳んで残るのは探索空間の一部を見た結果であって、毎月それでよいわけではない。起動は毎月3日 JST 01:00（`scripts/run_monthly_beta.py` の翌日・`TRIGGER_DAY`）・窓16時間、Σ予算905+マージン30 ≤ 960。足跡は `monthly_m1_last_run` / `monthly_m1_last_success`（本体と別キー＝M-1 が走らなかった月が本体の成功で隠れない）。`macro_beta_loadings` への依存は**日をまたぐ**（`run_monthly_beta.py` が2日に推論し、3日にこれが使う・#579）。`batch_freshness.WATCHED` に載せてあり、載せ忘れは`TestEveryLocalBatchIsWatched` が CI で落とす
-
-種別: ユーティリティ ／ 依存先: scripts/batch_common.py, hyperparameter_search
 
 ## `run_monthly.ps1`
 
@@ -684,21 +675,9 @@ watchdog をタスクスケジューラへ登録する（毎日 JST 20:00・上�
 
 種別: ユーティリティ ／ 依存先: scripts/run_monthly_beta.py
 
-## `run_monthly_m1.ps1`
-
-`scripts/run_monthly_m1.py` の薄い起動口（毎月3日）。`-DryRun` / `-Steps` / `-NoIssue`
-
-種別: ユーティリティ ／ 依存先: scripts/run_monthly_m1.py
-
 ## `scripts/install_monthly_beta_task.ps1`
 
 macro_beta 専用タスクの登録（既定 毎月2日 JST 01:00・窓16時間・上限40時間）。登録ロジックは `install_monthly_task.ps1` へ委譲し、既定値だけを持つ。**登録後に1回手動実行して足跡を入れる**（足跡が無いと watchdog が起票する）
-
-種別: ユーティリティ ／ 依存先: scripts/install_monthly_task.ps1
-
-## `scripts/install_monthly_m1_task.ps1`
-
-M-1 探索専用タスクの登録（既定 毎月3日 JST 01:00・窓16時間・上限40時間）。登録ロジックは `install_monthly_task.ps1` へ委譲する
 
 種別: ユーティリティ ／ 依存先: scripts/install_monthly_task.ps1
 
@@ -756,7 +735,7 @@ M-1 探索専用タスクの登録（既定 毎月3日 JST 01:00・窓16時間�
 - **キューが空の日は exit 0**（平日毎日走るので、起票すると鳴りっぱなしになる）。
 - **引数はキューに触る前に全部解析する**（#692・`build_parser` は共通パーサにキュー操作を足した上位集合）。以前は `"--x" in args` の手書き判定のあと `bc.run_batch` の中で初めて解析していたため、`--help` や打ち間違いが `take` の後で `SystemExit` になり、先頭の仕事が exit 0 のまま黙って消えた（in-flight マーカーも `finally` で消えるので回収にも掛からない）。`--steps` の検証も `take` の前。**キュー操作は互いに排他**（2つ渡すと exit 2）。`--steps` で絞った日は生き残ったステップの仕事だけを `take` する。
 - **`Job.parallel_sensitive` は「裏で作業されると困るか」**を表す——所要が延びて窓・予算や所要の計測を外す、または並走で答えが変わらないかを測っていない（WSL・250 銘柄の `macro_beta` では変わらなかった・#1388）。`beta` / `tune:*` / `gate:*` / `measure:*` / `bench:*` は True、`interim` / `disclosures` / `wf:preset-weights` / `refetch:financials` は False。**既定値を持たせない必須フィールド**（足し忘れを `TypeError` で落とす）。分岐するのは `-Now` の手動キックだけ。
-- **`JOBS` に無い名前と予算超過の仕事は `enqueue` の時点で弾く**（M-1 探索 752分は積めない＝[ADR-0046](adr/0046-steps-that-cannot-finish-get-their-own-task.md) の専用タスク）。引数は `run_monthly*.py` と同一であることをテストが照合する。
+- **`JOBS` に無い名前と予算超過の仕事は `enqueue` の時点で弾く**（M-1 の探索は月次本体が回すので `JOBS` に無い・#1514）。引数は `run_monthly*.py` と同一であることをテストが照合する。
 - **仕事は手で作ったキャッシュに依存させない**（#674）。`--refresh-cache` を渡し、入力を毎回ローカル DB から作り直す。書き忘れは `tests/test_run_daytime.py::TestJobsBuildTheirOwnInputs` が落とす（経緯は [GOTCHAS.md](GOTCHAS.md)）。
 - **暦**（#681・[ADR-0056](adr/0056-the-daytime-queue-follows-a-calendar.md)）: 日付で決まる仕事は `SCHEDULE` が積む（`disclosures` は毎月1日以降、`interim` は毎月16日以降の最初の実走で**キュー先頭へ1回だけ**。判定した月は `app_settings.daytime_schedule`）。今月ぶんが入っているかは成果物の `created_at`（`h1_created_at` / `disclosure_created_at`＝`batch_freshness.PRODUCERS` と同じ読み手）で判定し、`updated_at` は使わない。測れなければ積む側へ倒す。
   - **月次系のバッチ（`MONTHLY_BATCHES`）と時間が重なる日は並走に敏感な仕事を取り出さない**（`monthly_overlap_days()` が `run_monthly*.TRIGGER_DAY/TRIGGER_TIME/WINDOW_MIN` から導出・実測の所要では判定しない）。その日は敏感でない仕事を先頭から探し、無ければ足跡だけ残す。`-Now -Force` でも見送る
