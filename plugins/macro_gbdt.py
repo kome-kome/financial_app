@@ -748,10 +748,10 @@ class MacroGbdtPlugin(AnalysisPlugin):
         return base_params, dims
 
     def produced_output(self, db: Any) -> bool:
-        """M-2 producer μ̂（macro_gbdt_scores）を DB に永続化済みか（sell_ranking の graceful 判定用）。
+        """M-2 producer μ̂（macro_gbdt_scores）を DB に永続化済みか（producer の契約・ADR-0004）。
 
-        M-2 を一度ローカル実行すると execute() が μ̂ を永続化する。未実行なら False を返し、
-        consumer（sell_ranking, mu_source=macro_gbdt）は graceful-degrade する（ADR-0004）。"""
+        M-2 を一度ローカル実行すると execute() が μ̂ を永続化する。未実行なら False。
+        μ̂ を誰が読むかは `database.py` の 5f-2 の一覧。"""
         try:
             from database import get_macro_gbdt_scores
             return bool(get_macro_gbdt_scores(db))
@@ -759,11 +759,11 @@ class MacroGbdtPlugin(AnalysisPlugin):
             return False
 
     def read_producer_scores(self, db: Any, macro_snapshot: dict | None = None) -> dict:
-        """M-1 と同一形 {edinet_code: {mu, r_macro, r1_prime}} を返す（sell_ranking 共用）。
+        """M-1 と同一形 {edinet_code: {mu, r_macro, r1_prime}} を返す（producer の契約・ADR-0004）。
 
         mu / r1_prime は永続化済み macro_gbdt_scores、r_macro は共有 macro_beta producer
-        からマージ。r1_prime はコンフォーマル区間半幅（Issue #365）＝ sell_ranking の R3 足切り
-        ゲートが読む確実性軸。列未 migration / 旧スナップショットでは None（ゲート素通り）。"""
+        からマージ。r1_prime はコンフォーマル区間半幅＝確実性軸（Issue #365）。
+        列未 migration / 旧スナップショットでは None。"""
         from database import get_macro_gbdt_producer
         prods = get_macro_gbdt_producer(db)
         if not prods:
@@ -813,7 +813,7 @@ class MacroGbdtPlugin(AnalysisPlugin):
         return model
 
     def _persist_producer(self, db: Any, raw_items: list, asof: dict) -> None:
-        """producer μ̂ を macro_gbdt_scores へ永続化（sell_ranking が mu_source で読む）。
+        """producer μ̂ を macro_gbdt_scores へ永続化する。
 
         asof は `tradable_snapshot_asof` の戻り値（代表値=中央値・最古・古い銘柄数）。
         M-2 のみ。M-5 のスコアは順位（リターン単位でない）ため producer を持たず no-op
@@ -1019,8 +1019,8 @@ class MacroGbdtPlugin(AnalysisPlugin):
         # ── コンフォーマル区間半幅 r1_prime（確実性軸・Issue #365）────────────────
         # XGBoost は OLS 予測SE を持たないため、無リーク OOF 残差 |resid| の τ 分位を
         # (業種×サイズ)/業種/global 粒度で集計し per-stock の区間半幅とする（分割コンフォーマル・
-        # Lei et al. 2018）。sell_ranking の R3 足切りゲートが読む。r3_data と同一の残差・
-        # メタから算出（R3=√平均二乗残差=リスク軸／r1_prime=|resid| τ分位=確実性軸で役割は別）。
+        # Lei et al. 2018）。r3_data と同一の残差・メタから算出
+        # （R3=√平均二乗残差=リスク軸／r1_prime=|resid| τ分位=確実性軸で役割は別）。
         conformal_data = conformal_bucket_halfwidths(cv_residuals_xgb, sample_meta_by_ym)
 
         # ── 最終モデル（全データで学習）─────────────────────────────────────
@@ -1092,7 +1092,7 @@ class MacroGbdtPlugin(AnalysisPlugin):
             r2 = _realized_vol(price_rows, snap_date, weeks=52)
             r3 = m1_inst._r3_for(info.get("industry"), info.get("size"), r3_data)
             # r1_prime = コンフォーマル区間半幅（確実性軸・Issue #365）。XGBoost は OLS 予測SE を
-            # 持たないため OOF 残差の τ 分位で代替。sell_ranking の R3 足切りゲートが読む。
+            # 持たないため OOF 残差の τ 分位で代替する。
             r1p = conformal_halfwidth_for(info.get("industry"), info.get("size"), conformal_data)
             stock_shap = {
                 name: round(float(shap_matrix[j, i]), 4)
@@ -1132,7 +1132,7 @@ class MacroGbdtPlugin(AnalysisPlugin):
         # oof_bt は cv_residuals_xgb が揃った時点（Issue #299 の早期return判定の直前）で
         # 算出済み（この後の全社スコアリングとは非依存のため、SHAP計算等より前に算出）。
 
-        # ── producer μ̂ を永続化（sell_ranking が mu_source=macro_gbdt で読む・ADR-0004）─
+        # ── producer μ̂ を永続化（ADR-0004）─────────────────────────────────
         # M-2 は macro_gbdt_scores へ書く。M-5 は producer を持たず no-op（_persist_producer override）。
         # as-of は max ではなく中央値を代表値にする（Issue #417）。
         # 母集団は今買える社だけ（廃止・価格停止の社の μ̂ は保存するが as-of には数えない・#780）。

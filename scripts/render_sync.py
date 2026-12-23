@@ -172,7 +172,7 @@ REPLICA_PLAN: dict[str, Replica] = {
         note="Render が選ぶ run（最新の live・database.get_macro_beta）だけ。鮮度表示も live の max を読む"),
     "macro_beta_loadings": Replica(
         MODE_SWAP, where="run_id = %(beta_run_id)s",
-        note="同上。7 run 中 1 つしか読まないので 69.6→約10 MiB にする（売り候補が読む）"),
+        note="同上。7 run 中 1 つしか読まないので 69.6→約10 MiB にする（おすすめ銘柄で μ̂ を使うとき読む）"),
     "prediction_snapshots": Replica(
         MODE_SWAP,
         where=("created_at >= (SELECT max(p.created_at) FROM public.prediction_snapshots AS p"

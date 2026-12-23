@@ -15,10 +15,9 @@ XGBoost の learning-to-rank 目的（rank:pairwise 既定）で解消する。*
   - walk_forward_cv_monthly は月境界を落として train_samples を flat 化するため、
     `pass_train_groups=True`（utils.py・#362 の最小拡張）で各学習月のサンプル数配列を
     fit_predict へ渡し、XGBRanker.fit(group=...) の各月=1クエリグループを復元する。
-  - 予測は**順位スコア**（リターン単位でない）。初版は OOF 比較専用とし producer 永続化
-    （macro_gbdt_scores）と下流 sell_ranking（mu_source）統合は見送る（produced_output=False /
+  - 予測は**順位スコア**（リターン単位でない）。OOF 比較専用とし、予測を保存しない（produced_output=False /
     read_producer_scores={} / _persist_producer=no-op）。「順位→分位期待リターン写像」を別途
-    定義するまで統合しない。
+    定義するまで、μ̂ を読む側（`database.py` の 5f-2 の一覧）へはつながない。
   - ラベル: rank:pairwise は順序のみ使うため生の対数リターンをそのまま渡す（負値可）。
     rank:ndcg/map は非負の段階的関連度を要求し 2^rel ゲインがオーバーフローするため、各クエリ
     グループ内で `_NDCG_GRADES` 段の分位グレード（0..K-1）へ変換する。
@@ -192,7 +191,7 @@ class MacroGbdtRankPlugin(MacroGbdtPlugin):
         """no-op。M-5 のスコアは順位（リターン単位でない）ため producer を持たない（#362）。"""
         return None
 
-    # ── producer を持たない（sell_ranking から mu_source として選ばれない）──────────
+    # ── producer を持たない（予測を保存しないので、どこからも読まれない）──────────────
     def produced_output(self, db: Any) -> bool:
         return False
 

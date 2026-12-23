@@ -125,8 +125,8 @@ DBテーブル定義・upsert。主要テーブル（Company / FinancialRecord /
   マスタは東証銘柄だけを載せるので、**札証・福証の単独上場（`yahoo_suffix` 解決済み・#555）は株価で判定する**（#779）:
   最終足が `PRICE_STALE_ALERT_BDAYS` 以内で、マスタの as-of より後に出来高>0 の足がある社は delisted にせず、
   delisted なら復帰させる（戻り値 `price_alive`）。東証の社はマスタ突合と #463 の `protected` だけで判定する。
-  「今買える銘柄」を選ぶプラグイン（recommend / gap_analysis / net_cash_analysis）と
-  sell_ranking の**標準化の基準となる母集団**は `database.tradable_filters(db)` で対象を絞るが、
+  「今買える銘柄」を選ぶプラグイン（recommend / gap_analysis / net_cash_analysis）と、
+  sell_ranking の TOPIX の注記が比率の**分母に使う全社**は `database.tradable_filters(db)` で対象を絞るが、
   **backtest は今の上場状態ではフィルタしない**（as-of の start_date 時点の候補を「現在」の上場状態で絞ると
   生存者バイアスを逆向きに持ち込むため）。代わりに `backtest.tradable_at_start` が、開始日の時点で分かっていた
   事実だけで「開始日に買えた社」へ絞る（開始日の `ASOF_PRICE_WINDOW_DAYS` 日前〜開始日に週次の終値がある社・#1242。
@@ -153,7 +153,7 @@ DBテーブル定義・upsert。主要テーブル（Company / FinancialRecord /
   4経路が同じ `tradable_filters` を共有することは `tests/test_tradable_universe.py` が AST で
   縛る——1箇所だけ直すと「推奨には出ないが売却候補には出る」形で静かに食い違う。
 - **計算の母集団も同じ判定を共有する（Issue #780）**: #605 が直したのは表示母集団だけで、計算には
-  廃止・停止の社が残っていた。次の3つも `tradable_filters` を共有する（同じく AST で縛る）。
+  廃止・停止の社が残っていた。次の2つも `tradable_filters` を共有する（同じく AST で縛る）。
   - **sector_ols の当日回帰**（既定・`year` 指定）: `financial_records`＋`companies` の JOIN を読むので、
     `tradable_filters(db, is_active=Company.is_active, edinet_code=FinancialRecord.edinet_code)` と列を
     渡して掛ける。実測（2026-10-02）で廃止25社・停止17社が最終株価のまま回帰に入り、整理銘柄の暴落価格
@@ -166,8 +166,6 @@ DBテーブル定義・upsert。主要テーブル（Company / FinancialRecord /
     `regression_results` の既存行は消さない（表示は `tradable_filters` が隠す）。これに対し、**読んだのに
     回帰に入らなかった上場中の社**（採用列の空欄・業種が `min_samples` 割れ等）の行は消す（#905・ADR-0066）
     ——隠す仕組みが無いので、前回までの乖離率が乖離分析と推奨に出続けるため。
-  - **sell_ranking の `mu` / `neg_r_macro` の標準化基準**: producer の全行ではなく universe にいる社の μ̂。
-    M-6 では 1,719行のうち77行が外れ、標準偏差が 0.0642 → 0.0559 になった。
   - **producer の代表 as-of**（M-2・M-3・M-6・M-4）: μ̂ の行は全社ぶん保存したまま（読み手が各自の
     母集団で絞る）、as-of だけを `macro_snapshots.tradable_snapshot_asof` で今買える社から作る。社ごとの
     スナップ日は保存しないので絞れるのは保存時だけ。除く社は `database.non_tradable_codes`
@@ -530,7 +528,7 @@ ADR-0050・#604）は、いずれも「重い推論/探索バッチが結果だ�
 
 ## `nightly_scores.py`
 
-夜間スコア更新バッチ（Issue #432/#443・親 #423）。**起動は `scripts/run_nightly.py` の `scores` ステップ**（#503 で `daily-incremental` の cron が止まり、`nightly-scores.yml` の `workflow_run` チェーンは親ごと発火しなくなった＝手動起動の口だけ残る）。`NIGHTLY_MODELS`（`sector_ols` → `regression_results` の `predicted_market_cap`/`gap_ratio`、`macro_enet`＝M-6 → `macro_enet_scores` の μ̂ と、同じ実行が解く `sell_quantile_scores` の S2＝`sell_ranking` の既定の並びのキー・ADR-0076）を `plugins.execute_plugin` 経由で順に回す。`NIGHTLY_PARAMS` は `params_schema` の default から変えるキーだけを持つ（`sector_ols` は `regularization=ridge`／M-6 はエントリ無し＝ADR-0021/0022 の実測と同一の既定構成で回す）。**1モデルの失敗は他を巻き込まず**、全実行後に失敗があれば非ゼロ終了（→ `notify-failure.yml` が Issue 起票）。実行ごとに `VERIFIERS` が DB を直接クエリし、プロセス開始時刻より新しい書き込みがあることを確認する（例外なし＝コミット済みとしない）。**producer が失敗しても止まらない作りで一緒に書く表は `SIDE_OUTPUT_CHECKS` が点検する**（#1237）＝M-6 の S2 は、応答の学習・保存の失敗・結果の欠落・M-6 の表との行数や基準日の食い違いを非ゼロ終了の理由 `macro_enet:sell_quantile` にする（μ̂ は巻き戻さない・全社同値の晩は失敗にしない）。μ̂ テーブル（`*_scores`）は M-2/M-3/M-4/M-6 で列構成が同型かつ全置換のため、verifier は `_make_score_table_verifier` ファクトリ1本で足りる。全モデルを `shared_snapshot_cache()` で包み、`load_data`（週次127万行）/`preload_macro`/`build_snapshots` をモデル間で共有する（包まないと Supabase Egress がモデル数に比例・#443）。**M-2 は非搭載**（既定 mu_source ではなく、月次 tune の `--persist-scores` 経路が μ̂ を更新するため）、**M-4 も非搭載**（基底を全部回すのに M-6 単体を上回らない・ADR-0022）。あわせて **`HEAVY_AUTOMATION`＝`heavy=True` なプラグインの自動実行レジストリ**（ADR-0031・#423 子6）を持つ。値はワークフローファイル名か `exempt: <理由>` で、未登録の heavy・実在しないワークフロー名・そのモデルを回さないワークフロー・空理由の exempt は `tests/test_nightly_scores.py::TestHeavyAutomationRegistry` が CI で落とす（「heavy を足したが自動実行が無い」は failure にならず `notify-failure` で拾えないため。#432/#443/#423 子5 で3回発生）。**登録があること ≠ 動いていること**で、鮮度監視は `/api/morning` の as-of・夜間バッチの `macro_health` ステップ・**成果物側は `batch_freshness.PRODUCERS`（#504）**が担う。**計算した診断値は捨てずに `nightly_model_diagnostics` へ積む**（#726・ADR-0061）＝`DIAG_EXTRACTORS` がモデルごとの allowlist で抜き出し、`_json_safe` で NaN を None にして書く。文脈として git HEAD / dirty（夜間は作業ツリーをそのまま import する）と `PREPROCESS_VERSION` を添える。ridge α が候補の**上端**に張り付いた夜（と M-6 の最終 α がパスの端の夜）は WARN を出すだけで起票しない（**ridge の下端は INFO**＝罰なしと同等で対処できない・#728 の実測）。書き込みの失敗は PRODUCERS では見ない（同じ障害に Issue が2枚立つ）——`NIGHTLY_MODELS` の全部に抽出器があることは `TestDiagnosticsRegistry` が縛る
+夜間スコア更新バッチ（Issue #432/#443・親 #423）。**起動は `scripts/run_nightly.py` の `scores` ステップ**（#503 で `daily-incremental` の cron が止まり、`nightly-scores.yml` の `workflow_run` チェーンは親ごと発火しなくなった＝手動起動の口だけ残る）。`NIGHTLY_MODELS`（`sector_ols` → `regression_results` の `predicted_market_cap`/`gap_ratio`、`macro_enet`＝M-6 → `macro_enet_scores` の μ̂ と、同じ実行が解く `sell_quantile_scores` の S2＝`sell_ranking` の既定の並びのキー・ADR-0076）を `plugins.execute_plugin` 経由で順に回す。`NIGHTLY_PARAMS` は `params_schema` の default から変えるキーだけを持つ（`sector_ols` は `regularization=ridge`／M-6 はエントリ無し＝ADR-0021/0022 の実測と同一の既定構成で回す）。**1モデルの失敗は他を巻き込まず**、全実行後に失敗があれば非ゼロ終了（→ `notify-failure.yml` が Issue 起票）。実行ごとに `VERIFIERS` が DB を直接クエリし、プロセス開始時刻より新しい書き込みがあることを確認する（例外なし＝コミット済みとしない）。**producer が失敗しても止まらない作りで一緒に書く表は `SIDE_OUTPUT_CHECKS` が点検する**（#1237）＝M-6 の S2 は、応答の学習・保存の失敗・結果の欠落・M-6 の表との行数や基準日の食い違いを非ゼロ終了の理由 `macro_enet:sell_quantile` にする（μ̂ は巻き戻さない・全社同値の晩は失敗にしない）。μ̂ テーブル（`*_scores`）は M-2/M-3/M-4/M-6 で列構成が同型かつ全置換のため、verifier は `_make_score_table_verifier` ファクトリ1本で足りる。全モデルを `shared_snapshot_cache()` で包み、`load_data`（週次127万行）/`preload_macro`/`build_snapshots` をモデル間で共有する（包まないと Supabase Egress がモデル数に比例・#443）。**M-2 は非搭載**（日中枠の探索の周回 `tune_cycle:macro_gbdt` の `--persist-scores` が μ̂ を更新するため）、**M-4 も非搭載**（基底を全部回すのに M-6 単体を上回らない・ADR-0022）。あわせて **`HEAVY_AUTOMATION`＝`heavy=True` なプラグインの自動実行レジストリ**（ADR-0031・#423 子6）を持つ。値はワークフローファイル名か `exempt: <理由>` で、未登録の heavy・実在しないワークフロー名・そのモデルを回さないワークフロー・空理由の exempt は `tests/test_nightly_scores.py::TestHeavyAutomationRegistry` が CI で落とす（「heavy を足したが自動実行が無い」は failure にならず `notify-failure` で拾えないため。#432/#443/#423 子5 で3回発生）。**登録があること ≠ 動いていること**で、鮮度監視は `/api/morning` の as-of・夜間バッチの `macro_health` ステップ・**成果物側は `batch_freshness.PRODUCERS`（#504）**が担う。**計算した診断値は捨てずに `nightly_model_diagnostics` へ積む**（#726・ADR-0061）＝`DIAG_EXTRACTORS` がモデルごとの allowlist で抜き出し、`_json_safe` で NaN を None にして書く。文脈として git HEAD / dirty（夜間は作業ツリーをそのまま import する）と `PREPROCESS_VERSION` を添える。ridge α が候補の**上端**に張り付いた夜（と M-6 の最終 α がパスの端の夜）は WARN を出すだけで起票しない（**ridge の下端は INFO**＝罰なしと同等で対処できない・#728 の実測）。書き込みの失敗は PRODUCERS では見ない（同じ障害に Issue が2枚立つ）——`NIGHTLY_MODELS` の全部に抽出器があることは `TestDiagnosticsRegistry` が縛る
 
 種別: GitHub Actions / ユーティリティ ／ 依存先: database.py, plugins/__init__.py, plugins/sector_ols.py, plugins/macro_enet.py, plugins/macro_snapshots.py
 

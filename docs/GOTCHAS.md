@@ -374,7 +374,7 @@ TTM 合成（`ttm_composite.py`）の実装で実測して分かったこと。*
   負債合計の**両方**を要する（流動資産の区分を持たない銀行・保険は NULL。以前は「−負債合計」だけが残り、
   比率が平均 −34 倍だった）。同じ規則が `plugins/net_cash_analysis.py::compute_net_cash` / `compute_ncav` と
   `collector_financials.calc_derived` にもある＝**変えるなら SQL 3 本と合わせて揃える**（画面のネットキャッシュ
-  分析・売りランキング・バックテストは VIEW の列ではなく Python 側で計算する）。
+  分析とバックテストは VIEW の列ではなく Python 側で計算する）。
 - **銀行業・保険業の D/E は空欄（#925・ADR-0067）**: 銀行は借入を「借用金」で載せ、保険も借入金の区分を持たないので、
   上の「負債合計があれば借入金の空欄は 0」で D/E = 0（無借金）に見えていた（通期 782 行のうち 641 行）。VIEW 3 本の
   `de_ratio` は `COALESCE(d.industry, '') NOT IN ('銀行業', '保険業')` で外す（`interest_bearing_debt` 自体は外さない）。**業種名の唯一の源は
