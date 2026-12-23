@@ -1216,7 +1216,8 @@ graph LR
         PF2["GET /api/portfolio/summary\n保有・実現/評価損益・週次の時間加重リターン・対 TOPIX・最大下落\n分割の行の抜けの警告（読むだけ）"]
         PF5["GET /api/portfolio/sell-candidates
 記録の保有を売り候補ランキングにかけた結果（朝の画面用）
-保有なし・判定できないときは ranking=null と理由（読むだけ）"]
+保有なし・判定できないときは ranking=null と理由（読むだけ）
+保有なしなら、画面が貼った保有の控えを AN2 へ送る（#1553）"]
         PF6["GET /api/portfolio/virtual\n仮想運用（写した予測どおりに売買したと仮定した成績）と TOPIX の比較\n合算・M-6・M-2／運用の成功指標（ADR-0085）・読むたびに計算\n閲覧専用の環境では available=false と理由だけ"]
         PF3["POST /api/portfolio/ledger\n買い・売り・分割を1行追記\n（収集ルーター配下＝閲覧専用の環境では 403）"]
         PF4["POST /api/portfolio/ledger/{id}/void\n取消の行を追記（元の行は消さない）"]

@@ -324,6 +324,35 @@ function urlStateApplySelect(id, key) {
   return true;
 }
 
+// ── 売り候補ランキングに貼った保有の控え（#1553）───────────────────────────────
+// 書くのは分析画面、読むのは分析画面と朝の画面（売買の記録に保有が無い日の判定）。鍵の名前を知るのはここだけ。
+// 控えはこのブラウザの中だけに置き、**サーバーには保存しない**。入力した日も残すのは、売買した後に貼り直して
+// いない保有だと気づけるようにするため。入力・貼り付け・読み込みのときだけ書く（判定を押しただけでは変えない）。
+const SELL_HOLDINGS_KEY = 'sell_ranking_holdings';
+const SELL_HOLDINGS_DAY_KEY = 'sell_ranking_holdings_day';
+
+// 端末の日付（YYYY-MM-DD）。UTC に直す変換は使わない（日本では朝 9 時まで前の日になる）。
+function localDateStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function saveSellHoldings(text) {
+  try {
+    localStorage.setItem(SELL_HOLDINGS_KEY, text);
+    localStorage.setItem(SELL_HOLDINGS_DAY_KEY, localDateStr());
+  } catch (e) { /* 保存を許さない設定のブラウザでも、その場の判定はできる */ }
+}
+
+// {text, day}。控えが無い・読めないときは text が空。日付を残す前（#1553 より前）の控えは day だけが空。
+function savedSellHoldings() {
+  try {
+    return {text: localStorage.getItem(SELL_HOLDINGS_KEY) || '', day: localStorage.getItem(SELL_HOLDINGS_DAY_KEY) || ''};
+  } catch (e) {
+    return {text: '', day: ''};
+  }
+}
+
 // ── 「自動収集」の表（ホーム #563・収集画面 #1212）─────────────────────────────
 // **静的な予定表を持たない。** 以前ホームは「GitHub Actions で毎日 03:00 JST」と緑ドット付きで
 // 固定表示していたが、#503 で駆動がローカルのタスクスケジューラへ移った後もそのまま残り、

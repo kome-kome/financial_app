@@ -1,4 +1,4 @@
-"""売り候補の画面の並び（#1543）と、売買の記録の配線（#1222）。
+"""売り候補の画面の並び（#1543）、売買の記録の配線（#1222）、貼った保有の控え（#1553）。
 
 分析画面の「保有を見直す」に置いた欄と、`static/js/analysis.js` の関数・API の対応を照合する。
 片方だけ名前を変えても画面は壊れず、押しても何も起きないだけ＝失敗として現れない。
@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 HTML = (ROOT / "templates" / "analysis.html").read_text(encoding="utf-8")
 JS = (ROOT / "static" / "js" / "analysis.js").read_text(encoding="utf-8")
+COMMON = (ROOT / "static" / "js" / "common.js").read_text(encoding="utf-8")
 
 # 売り候補のタブの中身（次のタブの手前まで）
 TAB = HTML[HTML.index('<div id="tab-sell_ranking"'):HTML.index("<!-- /tab-sell_ranking -->")]
@@ -130,3 +131,49 @@ class TestInputComesFirst:
         ids = re.findall(r'\bid="([\w-]+)"', HTML)
         dup = sorted({i for i in ids if ids.count(i) > 1})
         assert ids and not dup, f"同じ id が 2 つある（JS は最初の 1 つしか触らない）: {dup}"
+
+
+def _func(js: str, name: str) -> str:
+    m = re.search(rf"^(?:async )?function {name}\(.*?\n\}}", js, flags=re.S | re.M)
+    assert m, f"{name} が無い"
+    return m.group(0)
+
+
+class TestHoldingsCopy:
+    """貼った保有の控え（#1553）。分析画面が書き、分析画面と朝の画面が読む。サーバーには保存しない。"""
+
+    def test_one_file_knows_the_key(self):
+        """鍵の名前を 2 つのファイルに書くと、片方だけ替えたときに、朝の画面が黙って空になる。"""
+        assert COMMON.count("'sell_ranking_holdings'") == 1
+        for name in ("analysis.js", "morning.js"):
+            js = (ROOT / "static" / "js" / name).read_text(encoding="utf-8")
+            assert "sell_ranking_holdings" not in js and "SELL_HOLDINGS" not in js, name
+            assert "savedSellHoldings()" in js, name
+
+    def test_every_way_in_leaves_the_day(self):
+        """手で入力・CSV の読み込み・記録からの転記。どれかが日付を残さないと、新しい保有が古く見える。"""
+        for fn in ("initSellRanking", "fillHoldingsFromLedger", "loadHoldingsCsv"):
+            assert "saveSellHoldings(" in _func(JS, fn), fn
+        save = _func(COMMON, "saveSellHoldings")
+        assert "SELL_HOLDINGS_KEY, text" in save and "SELL_HOLDINGS_DAY_KEY, localDateStr()" in save
+
+    def test_pressing_the_button_does_not_renew_the_day(self):
+        """判定を押し直しただけで今日の日付になると、売買の前に貼った古い保有が新しく見える。"""
+        assert "saveSellHoldings" not in _func(JS, "runSellRanking")
+        assert JS.count("saveSellHoldings(") == 3
+
+    def test_the_day_is_the_one_on_the_device(self):
+        """toISOString は UTC なので、日本では朝 9 時まで前の日になる。"""
+        day = _func(COMMON, "localDateStr")
+        assert "getFullYear()" in day and "toISOString" not in day
+
+    def test_a_blocked_browser_storage_is_not_an_error(self):
+        """控えを読めない・書けない設定のブラウザでも、ほかの表と判定は動く。"""
+        for fn in ("saveSellHoldings", "savedSellHoldings"):
+            body = _func(COMMON, fn)
+            assert body.index("try") < body.index("localStorage") < body.index("catch"), fn
+
+    def test_the_screen_says_where_the_copy_is_used(self):
+        """貼った保有が、朝の画面を開くたびに判定へ使われる。入力する場所で知らせる。"""
+        text = re.sub(r"<[^>]+>", "", TAB[:TAB.index('id="btn-sell-csv"')])
+        assert "このブラウザ" in text and "朝の推奨" in text

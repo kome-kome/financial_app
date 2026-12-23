@@ -506,24 +506,21 @@ function exportRecommendCSV() {
 // 手法は 1 つだけ。プリセット・ウェイト・閾値・トレンド補正・予測の出所は持たない（送るのは保有だけ）。
 // S2 が使えない回はサーバーが M-6 の μ̂ で並べ、理由を sell_key_fallback に入れて返す（画面は理由を出すだけ）。
 const SELL_KEY_S2 = 'sell_quantile';   // 応答の sell_key_source（plugins/sell_ranking.py の SELL_KEY_S2）
-const SELL_HOLDINGS_KEY = 'sell_ranking_holdings';
 let sellResults = [];
 
-// 売り判定タブの初期化: 保有入力の localStorage 復元。
+// 売り判定タブの初期化: 貼った保有の控え（common.js）を入力欄へ戻し、入力のたびに控えを書き直す。
 function initSellRanking() {
   const ta = document.getElementById('param-sell_ranking-holdings');
   if (ta) {
-    try { const saved = localStorage.getItem(SELL_HOLDINGS_KEY); if (saved) ta.value = saved; } catch(e) {}
-    ta.addEventListener('input', () => {
-      try { localStorage.setItem(SELL_HOLDINGS_KEY, ta.value); } catch(e) {}
-    });
+    const saved = savedSellHoldings().text;
+    if (saved) ta.value = saved;
+    ta.addEventListener('input', () => saveSellHoldings(ta.value));
   }
 }
 
 async function runSellRanking() {
   const ta = document.getElementById('param-sell_ranking-holdings');
   const holdings = ta ? ta.value : '';
-  try { localStorage.setItem(SELL_HOLDINGS_KEY, holdings); } catch(e) {}
   if (!holdings.trim()) { showNotif('保有銘柄を入力してください'); return; }
 
   const btn = document.getElementById('btn-sell-ranking');
@@ -573,10 +570,7 @@ function loadPortfolioOnce() {
   if (_pfLoaded) return;
   _pfLoaded = true;
   const d = document.getElementById('ledger-date');
-  if (d && !d.value) {
-    const now = new Date();   // 端末の日付（toISOString は UTC で、朝のうちは前日になる）
-    d.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  }
+  if (d && !d.value) d.value = localDateStr();
   loadPortfolio();
 }
 
@@ -731,7 +725,7 @@ async function fillHoldingsFromLedger() {
     if (!ok) return;
   }
   ta.value = text;
-  try { localStorage.setItem(SELL_HOLDINGS_KEY, text); } catch (e) {}
+  saveSellHoldings(text);
   showNotif(`記録の保有 ${holdings.length} 銘柄を入れました`, 'success');
 }
 
@@ -764,7 +758,7 @@ async function loadHoldingsCsv() {
     if (!ok) return;
   }
   ta.value = text;
-  try { localStorage.setItem(SELL_HOLDINGS_KEY, text); } catch (e) {}
+  saveSellHoldings(text);
   showNotif(`${file.name} を入れました。「売り候補を判定」を押してください`, 'success');
 }
 
