@@ -12,6 +12,9 @@
 # VISION.md「サードパーティーライブラリ採用基準」の審査結果（2026-07-26・ユーザー承認済み）:
 #   lightgbm 4.7.0 : MIT / GitHub 18.4k star / PyPI 月間 16.6M DL /
 #                    CVE-2024-43598（RCE・heap overflow）は 4.6.0 で修正済み → 4.7.0 は patched
+#                    CVE-2026-92786（細工されたモデルファイルを読んで SHAP を出すと範囲外へ書き込む）は
+#                    4.7.0 にも当てはまり、修正版が無い（2026-12-23・#1557）。**外部のモデルファイルを読み込まない・
+#                    LightGBM で SHAP を出さない**。修正版が出たら版を上げ、dependency-audit.yml の除外も消す
 #   catboost 1.2.10: Apache-2.0 / GitHub 9.0k star / PyPI 月間 2.9M DL / ライブラリ固有の既知 CVE なし
 # いずれかの候補を正式兄弟（Mn）へ昇格させる場合は、その時点で requirements.txt へ移す。
 lightgbm==4.7.0

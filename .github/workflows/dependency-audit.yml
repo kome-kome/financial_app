@@ -98,6 +98,7 @@ jobs:
           # 行継続の `\` の後ろにはコメントを置けないので、除外はこの配列にだけ書く。
           #   書式:  --ignore-vuln <ID>   # <外す理由> #<Issue 番号>
           ignores=(
+            --ignore-vuln GHSA-fhjh-xqqj-cjf5   # lightgbm 4.7.0（CVE-2026-92786）: 修正版なし。モデルファイルを読まず、LightGBM で SHAP も出さないので届かない #1557
           )
 
           # 脆弱性が無いと pip-audit は --output のファイルを書かない。前回の結果が残っていると
