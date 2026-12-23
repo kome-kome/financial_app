@@ -748,27 +748,31 @@ sequenceDiagram
 sequenceDiagram
     actor       User  as 👤 ユーザー
     participant UI    as 🌐 collection.html（スクリーニングタブ）
-    participant API   as ⚡ api.py
+    participant API   as ⚡ routers/market.py
     participant DB    as 🗄️ PostgreSQL
 
-    User ->> UI  : 条件を入力（PER≤20, ROE≥10%, 自己資本比率≥40% など）
-    UI   ->> API : POST /api/screen { max_per:20, min_roe:10, min_equity_ratio:40, ..., include_delisted:false }
+    User ->> UI  : 条件を入力して「実行」か Enter（PER≤20, ROE≥10%, 自己資本比率≥40% など）
+    Note over UI: 条件を URL に載せ、前の結果を消し、返事が来るまで実行ボタンを止める
+    UI   ->> API : POST /api/screen { max_per:20, min_roe:10, min_equity_ratio:40, ..., include_delisted:false, include_pro_market:false }
 
     Note over API,DB: 各企業の「最新年度」レコードのみを対象にサブクエリで絞り込む<br/>派生指標フィルタ（ROE・営業利益率等）は financial_metrics VIEW を対象にする
     Note over API,DB: 既定は廃止社を外す（is_active IS NOT FALSE・#801）。tradable_filters は使わない<br/>＝価格停止の判定は今日基準なので、Render の写しの同期が止まって古くなると株価を持つ全社が「停止」になり結果が空になる<br/>画面の「廃止社も含める」で include_delisted:true、結果の廃止社には「廃止」タグ
-    API  ->> DB  : SELECT m.* FROM financial_metrics m<br/>JOIN (SELECT edinet_code, MAX(year) FROM financial_records WHERE period_type='annual') subq<br/>WHERE m.is_active IS NOT FALSE AND [各条件フィルタ]<br/>ORDER BY m.market_cap DESC NULLS LAST, m.edinet_code<br/>LIMIT 200（並べてから切る＝残る社が返却順で決まらない・#801）
-    DB  -->> API : 条件に合致したレコード一覧
+    Note over API,DB: 値付きなし（#1471・廃止社も含めるときは外さない）、TOKYO PRO Market（#1472・画面で含められる）、財務が外貨建ての社（#1507・常に）も外す
+    API  ->> DB  : SELECT 表と CSV が読む列だけ（SCREEN_COLUMNS） FROM financial_metrics m<br/>JOIN (SELECT edinet_code, MAX(year) FROM financial_records WHERE period_type='annual') subq<br/>WHERE m.is_active IS NOT FALSE AND [各条件フィルタ]<br/>ORDER BY m.market_cap DESC NULLS LAST, m.edinet_code<br/>（件数で切らない＝切ると、画面の並べ替えの上位が黙って抜ける・#1542）
+    DB  -->> API : 条件に合致した全社
 
     API -->> UI  : { count: N, results: [...] }
-    UI  -->> User: 条件合致銘柄の一覧テーブルを表示<br/>（PER・PBR・ROE・営業利益率・自己資本比率・配当利回・スコア）
+    UI  -->> User: 該当した件数と並び順、先頭の表（SCREEN_ROWS_MAX 行まで）を表示<br/>（PER・PBR・ROE・営業利益率・自己資本比率・配当利回・スコア）
 
-    opt 銘柄詳細の確認
-        User ->> UI  : 銘柄名をクリック
-        UI   ->> API : GET /api/financials/{edinet_code}（財務データ全年度）
-        UI   ->> API : GET /api/stock/history/{edinet_code}?days=30&resolution=daily（終値時系列）
-        Note over UI: Promise.all で並列取得
-        API -->> UI  : 財務データ + 株価OHLCV（直近30日）
-        UI  -->> User: 詳細モーダル（財務サマリー + 株価履歴テーブル）
+    opt 並べ替え・CSV
+        User ->> UI  : 見出しを押す（最初の向き → 逆の向き → 時価総額の大きい順）
+        Note over UI: 受け取った全社を画面の中で並べ替える（問い合わせ直さない・値の無い社は末尾）
+        UI  -->> User: 並べ替えた先頭の表。CSV は同じ順で全社
+    end
+
+    opt 企業の確認
+        User ->> UI  : 企業名を押す
+        UI  -->> User: 企業詳細（/company/{edinet_code}）を新しいタブで開く
     end
 ```
 
@@ -1196,7 +1200,7 @@ graph LR
         AN11["GET /api/plugins/{name}/tuned\n自動調整済みハイパーパラメータ\n（hyperparameter_search.py --persist が書込・未調整は404）\n読取専用・軽量。探索自体はローカル月次バッチ経由\nparams は現在の探索空間へ射影して返す(#604)\n生値=params_as_tuned・変えたキー=stale_params\n測ったパネルの照合=panel_changed(#711)\nFalse と言えたときだけ画面が自動プリフィル"]
         AN10["GET /api/model/status\n業種別OLSモデルの鮮度情報\n（computed_at/staleness_days/n_results/is_stale）\n鮮度バーUI用の軽量GET"]
         AN4["GET /api/gap-analysis?year=&sort=&min_div_yield=\nバリュエーション分析（旧互換エンドポイント・year 空欄=各社の最新）"]
-        AN5["POST /api/screen\nスクリーニング（条件絞り込み・既定で廃止と値付きなし #1471・TOKYO PRO Market #1472 を外す・売上成長率の下限は年換算した値で比べる #1520）"]
+        AN5["POST /api/screen\nスクリーニング（条件絞り込み・既定で廃止と値付きなし #1471・TOKYO PRO Market #1472 を外す・売上成長率の下限は年換算した値で比べる #1520）\n該当する全社を、表と CSV が読む列だけで返す（件数で切らない #1542）"]
         AN6["GET /api/recommend/presets\n推薦プリセット一覧"]
         AN7["POST /api/recommend\n推薦スクリーニング実行\nweights.mu は opt-in（mu_source 必須・未指定は400）\n既定プリセットは mu 重みを持たない＝既定は μ̂ 不使用"]
         AN8["GET /api/backtest\n過去スコアリングの実績リターン検証\n?preset&months_ago&top_n&source&cost_bps / summary+percentiles（*_net併記）\n財務は決算日が開始日 − FINANCIAL_LAG_DAYS 以前の行だけ（未公表の決算を読まない・financial_cutoff を返す）\n時価総額・配当利回り・gap_ratio は開始日の株価で作り直す（#1248・asof_valuation / asof_gap を返す）\nmu を含む重みは400（as-of再現不能・ADR-0030）"]

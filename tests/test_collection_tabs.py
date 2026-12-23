@@ -22,7 +22,7 @@ EXPECTED_TAB = {
     "macro-log": "tab-stockmarket",
     "reparse-log": "tab-stockmarket",
     "db-search": "tab-dataview",
-    "screen-count": "tab-screen",
+    "screen-status": "tab-screen",
 }
 
 

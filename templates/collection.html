@@ -97,8 +97,13 @@ label{font-size:12px;color:var(--text-secondary);display:block;margin-bottom:4px
 .form-group{margin-bottom:12px}
 table{width:100%;border-collapse:collapse;font-size:12px}
 th{text-align:left;padding:9px 10px;color:var(--text-muted);font-weight:500;border-bottom:1px solid var(--border);background:var(--bg-sunken)}
-th.sortable{cursor:pointer;user-select:none}
-th.sortable:hover{color:var(--accent-text)}
+/* 並べ替えの見出し: セルいっぱいのボタン。今の列は紫（今ここ）、向きは矢印と aria-sort で示す */
+th.sortable{padding:0}
+.th-sort{width:100%;padding:9px 10px;background:none;border:none;color:inherit;font:inherit;text-align:left;white-space:nowrap;cursor:pointer}
+.th-sort:hover,th[aria-sort] .th-sort{color:var(--accent-text)}
+.th-sort:focus-visible{outline-offset:-2px}
+.th-sort span{display:inline-block;width:1em;text-align:center}
+.col-name{min-width:160px}
 td{padding:9px 10px;border-bottom:1px solid var(--border-subtle)}
 tr:hover td{background:var(--border-subtle)}
 .tag{display:inline-block;padding:2px 7px;border-radius:10px;font-size:11px;font-weight:500}
@@ -688,11 +693,12 @@ tr:hover td{background:var(--border-subtle)}
 
 <!-- スクリーニング -->
 <div id="tab-screen" class="hidden">
+  <form id="screen-form" novalidate>
   <div class="card">
     <div class="flex-between">
       <div class="section-title" style="margin-bottom:0">スクリーニング条件</div>
       <div class="flex">
-        <button class="btn btn-primary btn-sm" data-click="runScreen">実行</button>
+        <button type="submit" class="btn btn-primary btn-sm" id="btn-screen-run">実行</button>
       </div>
     </div>
     <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px;margin-top:12px">
@@ -729,23 +735,25 @@ tr:hover td{background:var(--border-subtle)}
       TOKYO PRO Market を含める（一般の個人投資家は買い注文を出せない市場）
     </label>
   </div>
+  </form>
 
   <div class="card">
     <div class="flex-between">
-      <div class="section-title" style="margin-bottom:0">結果 <span id="screen-count" class="tag tag-purple" style="margin-left:6px">0社</span></div>
-      <button class="btn btn-secondary btn-sm" data-click="exportScreenCSV">CSV出力</button>
+      <div class="section-title" style="margin-bottom:0">結果</div>
+      <button class="btn btn-secondary btn-sm" id="btn-screen-csv" data-click="exportScreenCSV" disabled>CSV出力</button>
     </div>
-    <div style="overflow-x:auto;margin-top:12px">
+    <p id="screen-status" role="status" style="font-size:13px;color:var(--text-secondary)">条件を入れて「実行」を押すと、合う会社がここに並びます</p>
+    <div id="screen-table" class="hidden" style="overflow-x:auto;margin-top:12px">
       <table>
         <thead><tr>
-          <th>コード</th><th>企業名</th><th>業種</th>
-          <th class="sortable" data-click="sortScreen" data-arg="per">PER ↕</th>
-          <th class="sortable" data-click="sortScreen" data-arg="pbr">PBR ↕</th>
-          <th class="sortable" data-click="sortScreen" data-arg="roe">ROE% ↕</th>
-          <th class="sortable" data-click="sortScreen" data-arg="op_margin">営業利益率% ↕</th>
-          <th class="sortable" data-click="sortScreen" data-arg="equity_ratio">自己資本比率% ↕</th>
-          <th class="sortable" data-click="sortScreen" data-arg="div_yield">配当利回% ↕</th>
-          <th class="sortable" data-click="sortScreen" data-arg="score">スコア ↕</th>
+          <th>コード</th><th class="col-name">企業名</th><th>業種</th>
+          <th class="sortable"><button type="button" class="th-sort" data-click="sortScreen" data-arg="per">PER <span aria-hidden="true">↕</span></button></th>
+          <th class="sortable"><button type="button" class="th-sort" data-click="sortScreen" data-arg="pbr">PBR <span aria-hidden="true">↕</span></button></th>
+          <th class="sortable"><button type="button" class="th-sort" data-click="sortScreen" data-arg="roe">ROE% <span aria-hidden="true">↕</span></button></th>
+          <th class="sortable"><button type="button" class="th-sort" data-click="sortScreen" data-arg="op_margin">営業利益率% <span aria-hidden="true">↕</span></button></th>
+          <th class="sortable"><button type="button" class="th-sort" data-click="sortScreen" data-arg="equity_ratio">自己資本比率% <span aria-hidden="true">↕</span></button></th>
+          <th class="sortable"><button type="button" class="th-sort" data-click="sortScreen" data-arg="div_yield">配当利回% <span aria-hidden="true">↕</span></button></th>
+          <th class="sortable"><button type="button" class="th-sort" data-click="sortScreen" data-arg="score">スコア <span aria-hidden="true">↕</span></button></th>
         </tr></thead>
         <tbody id="screen-tbody"></tbody>
       </table>
@@ -771,6 +779,6 @@ tr:hover td{background:var(--border-subtle)}
   </form>
 </dialog>
 <script src="/static/js/common.js?v=20261112a"></script>
-<script src="/static/js/collection.js?v=20261113a"></script>
+<script src="/static/js/collection.js?v=20261223a"></script>
 </body>
 </html>
