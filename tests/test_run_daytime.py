@@ -43,7 +43,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # 暦と月次の重なりは「今日」で結果が変わる。**テストの結果を実行日に依存させない**ため、
 # 既定では暦を空にし、月次と重ならず暦の期限も来ない日へ固定する。暦のテストは本物を戻す。
 REAL_SCHEDULE = rd.SCHEDULE
-QUIET_DAY = date(2026, 9, 10)      # 木曜・10日（月次系は 1日と2日、暦は 1日と16日）
+QUIET_DAY = date(2026, 9, 10)      # 木曜・10日（月次系は 1日と2日、暦は 16日）
 
 # 探索の周回（#1114）は周回の状態が無いと「初回」としてキューの後ろに付く。既存のテストのステップ列を
 # 変えないよう既定では止め、周回のテスト（`TestTuningCycleStep`）は本物を戻す。
@@ -1674,7 +1674,7 @@ class TestScheduleDefinition:
     def test_scheduled_jobs_are_not_parallel_sensitive(self):
         """暦は先頭へ割り込ませる。重い計算を割り込ませると、並走の条件を暦が作る。
 
-        会社予想を月次と重なる1日に置いた根拠（その日でも走れる）もこれに依存する。
+        期限の日が祝日でもその日に取り出せるのも、これに依存する。
         """
         for s in REAL_SCHEDULE:
             assert rd.JOBS[s.job].parallel_sensitive is False, s.job
@@ -1697,6 +1697,27 @@ class TestScheduleDefinition:
         month_ends.append(date(2026, 12, 31))
         before = [e for e in month_ends if (e + timedelta(days=45)).day < s.day]
         assert len(before) == 11
+
+    def test_forecasts_arrive_before_each_trading_review(self):
+        """会社予想は、その四半期の決算短信が届いた後、売買の見直しが始まる前に集める（#1548）。
+
+        短信は期末+45日までに出て、無料プランはさらに84日遅れて届く＝見直しの月の 6〜9 日。1日に集めると
+        間に合わず、8月の見直しでは半分以上の会社が「予想なし」だった。
+        """
+        import virtual_portfolio as vp
+        from collector_utils import JQUANTS_DISCLOSURE_DELAY_DAYS
+
+        s = next(s for s in REAL_SCHEDULE if s.job == "disclosures")
+        for year in (2026, 2027, 2028):
+            for month in vp.REVIEW_CALENDAR_MONTHS:
+                quarter_end = (date.fromisoformat(vp.add_months(f"{year}-{month:02d}", -4) + "-01")
+                               - timedelta(days=1))
+                arrives = quarter_end + timedelta(days=45 + JQUANTS_DISCLOSURE_DELAY_DAYS)
+                collected = date(year, month, s.day)
+                assert arrives <= collected, f"{quarter_end} の決算が届くのは {arrives}"
+                while collected.weekday() >= 5:      # 日中枠は平日だけ
+                    collected += timedelta(days=1)
+                assert collected < vp.review_window(date(year, month, 1))["start"], collected
 
 
 class TestProducedReaders:
@@ -1764,6 +1785,15 @@ class TestPlanSchedule:
         assert items == ["interim", "beta", "gate:max-features"]
         assert marks["interim"] == "2026-10"
 
+    def test_forecasts_wait_for_the_16th(self, real_schedule):
+        """会社予想は15日には積まず、16日以降の最初の実走で1回だけ積む（#1548）。"""
+        done = {"interim": "2027-01"}
+        assert self._plan(date(2027, 1, 15), [], done)[0] == []
+        items, marks, *_ = self._plan(date(2027, 1, 18), [], done,          # 16日は土曜
+                                      disclosures=_utc(2026, 12, 23, 23, 7))
+        assert items == ["disclosures"]
+        assert self._plan(date(2027, 1, 19), [], marks)[0] == []
+
     def test_handled_once_a_month(self, real_schedule):
         marks = {"disclosures": "2026-10", "interim": "2026-10"}
         items, _, notes, calls = self._plan(date(2026, 10, 19), ["beta"], marks)
@@ -1778,7 +1808,7 @@ class TestPlanSchedule:
     def test_already_produced_this_month_is_not_queued(self, real_schedule):
         """手で回した月に二重に回さない（2026-09-16 の手動実走の直後にデプロイする形）。"""
         items, marks, notes, _ = self._plan(date(2026, 9, 17), ["oof:split-bias"], {},
-                                            disclosures=_utc(2026, 9, 7, 23, 14),
+                                            disclosures=_utc(2026, 9, 16, 0, 20),
                                             interim=_utc(2026, 9, 16, 0, 4))
         assert items == ["oof:split-bias"]
         assert marks == {"disclosures": "2026-09", "interim": "2026-09"}
@@ -1802,7 +1832,7 @@ class TestPlanSchedule:
         assert items == [s.job for s in REAL_SCHEDULE] + ["beta"]
 
     def test_never_produced_is_queued(self, real_schedule):
-        items, *_ = self._plan(date(2026, 10, 1), [], {})
+        items, *_ = self._plan(date(2026, 10, 16), [], {"interim": "2026-10"})
         assert items == ["disclosures"]
 
     def test_unmeasurable_falls_to_the_enqueue_side(self, real_schedule):
@@ -2061,9 +2091,8 @@ class TestCalendarInMain:
 
     @staticmethod
     def _settled(day):
-        """暦が何もしない月（両方とも今月ぶんが入っている）。"""
-        return {"disclosures": _utc(day.year, day.month, 1, 0, 0),
-                "interim": _utc(day.year, day.month, 16, 0, 0)}
+        """暦が何もしない月（どの仕事も今月ぶんが入っている）。"""
+        return {s.job: _utc(day.year, day.month, s.day, 0, 0) for s in REAL_SCHEDULE}
 
     def test_a_monthly_day_leaves_sensitive_jobs_queued(self, db, monkeypatch):
         day = date(2026, 10, 2)
@@ -2141,13 +2170,14 @@ class TestCalendarInMain:
 
         rd.main([])
 
-        # 暦が積んだ `interim`(64.6分) の後ろに `oof:split-bias`(8.6分) が入る余地があるので、
-        # 同じ窓で続けて回る（#707）。暦は「先頭へ積む」だけで、件数には関与しない。
-        # `interim` は確認の除外だが `oof:split-bias` は M-2 を回すので、Windows の確認が先頭に付く（#1371）。
-        assert self.ran == [["deps_smoke", "collect_interim", "oof_split_bias"]]
+        # 暦が積んだ `disclosures`(14.1分) と `interim`(64.6分) の後ろに `oof:split-bias`(8.6分) が入る余地が
+        # あるので、同じ窓で続けて回る（#707）。暦は「先頭へ積む」だけで、件数には関与しない。
+        # 収集は確認の除外だが `oof:split-bias` は M-2 を回すので、Windows の確認が先頭に付く（#1371）。
+        assert self.ran == [["deps_smoke", "collect_disclosures", "collect_interim", "oof_split_bias"]]
         assert rd.read_queue(db=db) == []
         assert rd.read_schedule_marks(db=db) == {"disclosures": "2026-10", "interim": "2026-10"}
-        assert "[schedule] interim" in self.log.read_text(encoding="utf-8")
+        log = self.log.read_text(encoding="utf-8")
+        assert "[schedule] disclosures" in log and "[schedule] interim" in log
 
     def test_the_scheduled_job_goes_ahead_of_a_reclaimed_job(self, db, monkeypatch):
         self._on(monkeypatch, date(2026, 10, 16),
@@ -2158,13 +2188,13 @@ class TestCalendarInMain:
 
         rd.main([])
 
-        assert self.ran == [["collect_interim"]]
+        assert self.ran == [["collect_disclosures", "collect_interim"]]
         assert rd.read_queue(db=db) == ["beta", "gate:max-features"]
 
     def test_the_first_run_after_deploy_does_not_rerun_september(self, db, monkeypatch):
         """2026-09-16 に手で回した直後の形。暦は印だけ付け、キューの先頭がそのまま走る。"""
         self._on(monkeypatch, date(2026, 9, 17),
-                 disclosures=_utc(2026, 9, 7, 23, 14), interim=_utc(2026, 9, 16, 0, 4))
+                 disclosures=_utc(2026, 9, 16, 0, 20), interim=_utc(2026, 9, 16, 0, 4))
         rd.write_queue(["oof:split-bias", "gate:max-features"], db=db)
 
         rd.main([])
@@ -2208,8 +2238,8 @@ class TestCalendarInMain:
 
         got = self._peek(capsys)
 
-        assert got["key"] == "interim" and got["sensitive"] is False
-        assert got["remaining"] == 2 and got["blocked"] is False
+        assert got["keys"] == ["disclosures", "interim"] and got["sensitive"] is False
+        assert got["remaining"] == 3 and got["blocked"] is False
         assert rd.read_queue(db=db) == ["beta"], "peek がキューを書き換えた"
         assert rd.KEY_SCHEDULE not in db.store, "peek が暦の印を書いた"
 
@@ -2355,8 +2385,7 @@ class TestArgumentsAreParsedBeforeTheQueue:
     def test_an_unknown_step_is_rejected_before_the_job_is_taken(self, db, monkeypatch):
         """`--steps` の検証は取り出す1件が決まってからでないとできないが、`take` の前に置く。"""
         monkeypatch.setattr(rd, "_today", lambda: QUIET_DAY)
-        monkeypatch.setattr(rd, "SCHEDULE", _with_produced(
-            disclosures=_utc(QUIET_DAY.year, QUIET_DAY.month, 1, 0, 0)))
+        monkeypatch.setattr(rd, "SCHEDULE", _with_produced())      # 期限の前の日＝何も積まない
         rd.write_queue(["gate:macro"], db=db)
 
         with pytest.raises(SystemExit):
@@ -2368,8 +2397,7 @@ class TestArgumentsAreParsedBeforeTheQueue:
 
     def test_a_known_step_still_runs(self, db, monkeypatch):
         monkeypatch.setattr(rd, "_today", lambda: QUIET_DAY)
-        monkeypatch.setattr(rd, "SCHEDULE", _with_produced(
-            disclosures=_utc(QUIET_DAY.year, QUIET_DAY.month, 1, 0, 0)))
+        monkeypatch.setattr(rd, "SCHEDULE", _with_produced())      # 期限の前の日＝何も積まない
         rd.write_queue(["gate:macro"], db=db)
 
         assert rd.main(["--steps", "gate_macro", "--no-issue"]) == 0
