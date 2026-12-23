@@ -17,6 +17,13 @@ JS = (ROOT / "static" / "js" / "morning.js").read_text(encoding="utf-8")
 CSS = "\n".join(re.findall(r"<style[^>]*>(.*?)</style>", HTML, flags=re.S))
 
 
+def _func(name: str) -> str:
+    """morning.js の関数 1 つの中身。無ければ、その名前で落とす。"""
+    m = re.search(rf"^(?:async )?function {name}\(.*?\n\}}", JS, flags=re.S | re.M)
+    assert m, f"morning.js に {name} が無い"
+    return m.group(0)
+
+
 class TestLoadingVerdictIsNeutral:
     def test_initial_box_is_not_a_status_colour(self):
         box = re.search(r'<div class="([^"]*)" id="verdict">', HTML)
@@ -196,9 +203,80 @@ class TestTradeCandidates:
         """売買の記録は任意。「記録すると出ます」とだけ書くと、記録しないと判定できないように読める（#1543）。"""
         empty = re.search(r"if \(!d\.n_holdings\) \{(.*?)\n  \}", JS, flags=re.S).group(1)
         assert "記録が無くても" in empty and "貼" in empty
+        assert "ここにも判定が出ます" in empty, "貼れば、この表にも出る（#1553）"
         plugin = (ROOT / "plugins" / "sell_ranking.py").read_text(encoding="utf-8")
         label = re.search(r'^    label = "([^"]+)"', plugin, flags=re.M).group(1)
         assert f"「{label}」" in empty, "行き先は、分析画面の左に出る名前で書く"
+
+
+class TestPastedHoldings:
+    """売買の記録に保有が無いときは、分析画面に貼った保有の控えで判定する（#1553）。
+
+    控えはブラウザの中だけにあるので、サーバーのテストでは配線の外れを拾えない。外れても画面は
+    「保有がまだ入っていません」と出るだけ＝失敗として現れない。
+    """
+
+    def test_the_buy_lists_never_wait_for_the_judgement(self):
+        """売りの判定は数秒かかる。待つと、遅い日・失敗した日に買い候補まで出なくなる。"""
+        load = _func("loadCandidates")
+        before = load[:load.index("renderBuyCandidates(")]
+        assert re.findall(r"await (\w+)", before) == ["buying"], "買い候補を描く前に待つのは、買い候補の読み込みだけ"
+        buying = re.search(r"const buying = (.*?);\n", before, flags=re.S).group(1)
+        assert "CAND_MODELS" in buying and "sell" not in buying.lower()
+        # サーバーは頼まれた順に処理する。買い候補を先に頼み、判定もすぐ始める（買い候補の後まで待たない）
+        order = [before.index(s) for s in ("const buying", "loadSellCandidates()", "await buying")]
+        assert order == sorted(order), order
+        assert "await sell" not in load
+
+    def test_the_copy_is_used_only_when_the_ledger_was_read_and_is_empty(self):
+        sell = _func("loadSellCandidates")
+        ledger, run = sell.index("'/api/portfolio/sell-candidates'"), sell.index("'/api/plugins/sell_ranking/run'")
+        guard = sell[ledger:run]
+        assert "!sell.value.n_holdings" in guard and "savedSellHoldings()" in guard
+        assert "status === 'fulfilled'" in guard, (
+            "記録を読めなかったときは、控えで代わりに判定しない（違う保有の判定を黙って出すことになる）")
+
+    def test_holdings_travel_in_the_body_never_in_the_url(self):
+        """URL はサーバーのアクセスログに残る。"""
+        sell = _func("loadSellCandidates")
+        assert "method: 'POST'" in sell and "body: JSON.stringify({ holdings: " in sell
+        assert not re.search(r"[?&]holdings=", JS)
+
+    def test_only_lines_read_as_codes_count_as_holdings(self):
+        """読めない行も数えると、証券コードが 1 つも無い控えを「貼った保有 2 銘柄」と言ってしまう。"""
+        assert "n_holdings: rk.count + rk.not_found.length }" in _func("loadSellCandidates")
+        assert "証券コードを読み取れませんでした" in _func("renderSellCandidates")
+
+    def test_every_message_says_whose_holdings_and_when(self):
+        """貼った保有は、売買した後に貼り直していないと古い。どちらの保有か・いつ入れたかを必ず出す。"""
+        source = _func("sellSource")
+        for words in ("売買の記録の保有", "分析画面に貼った保有", "に入力", "入力した日は分かりません", "貼り直してください"):
+            assert words in source, words
+        assert "sellSource(" in _func("loadSellCandidates"), "判定している間も出す"
+        body = _func("renderSellCandidates")
+        heads = re.findall(r"(?:failed\(|parts = \[)([^\n]*)", body)
+        assert len(heads) >= 4 and all("sellSource(pasted" in h for h in heads), heads
+        assert "売買の記録の売り判定を取得できませんでした" in body, "記録の側が読めなかったことも、名指しする"
+
+    def test_a_failure_does_not_read_as_not_holding(self):
+        """判定できなかった日は「保有中」の印が 1 つも付かない。黙っていると「どれも持っていない」と読める。"""
+        failed = re.search(r"const failed = .*?\n  \};", _func("renderSellCandidates"), flags=re.S).group(0)
+        assert "「保有中」の印も付いていません" in failed
+
+    def test_held_marks_are_filled_in_after_the_judgement(self):
+        buy = _func("renderBuyCandidates")
+        assert 'data-held="${esc(r.sec_code)}"' in buy and JS.count("data-held=") == 1
+        assert "保有中" not in buy, "買い候補を描く時点では、まだ保有が分からない"
+        assert "[data-held]" in _func("markHeld")
+        load = _func("loadCandidates")
+        assert load.index("renderBuyCandidates(CAND_MODELS[1]") < load.index(".then(markHeld)")
+
+    def test_a_kept_stock_is_not_shown_as_a_plain_sell(self):
+        """SBI の CSV なら口座が分かる。札だけだと、持ち続ける NISA の株にも朝の画面だけが「売却」と出る。"""
+        body = _func("renderSellCandidates")
+        assert "input_format === 'sbi'" in body and "n_policy_sell" in body
+        made = re.search(r"const (\w+) = bySbi && r\.action === 'SELL' \? [^;]*r\.policy_action", body)
+        assert made and f"${{{made.group(1)}}}</td>" in body, "作った文を、会社名の欄に入れる"
 
 
 class TestBaselineReference:
@@ -237,9 +315,10 @@ class TestBaselineReference:
         """基準線が遅い・失敗しても、買い候補と売り候補は先に出す。"""
         load = self.LOAD.group(0)
         assert "'/api/morning/baseline'" in load
-        main = load[load.index("const [enet, gbdt, sell]"):load.index("]);")]
+        main = load[load.index("const [enet, gbdt]"):load.index("renderBuyCandidates(")]
         assert "baseline" not in main.lower()
-        assert load.index("renderSellCandidates(sell)") < load.index("renderBaseline(")
+        assert load.index("renderBuyCandidates(CAND_MODELS[1]") < load.index("renderBaseline(")
+        assert "baseline" not in _func("loadSellCandidates").lower()
 
     def test_it_is_not_a_buying_model(self):
         models = re.search(r"const CAND_MODELS = \[(.*?)\];", JS, flags=re.S).group(1)

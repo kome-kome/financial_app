@@ -301,7 +301,7 @@ function markMuAsof(key, level) {
 }
 
 // 更新の間隔を基準日に添える。M-2 の基準日は 1 か月近く前でも正常で、添えないと止まって見える。
-function renderBuyCandidates({ key, cycle }, res, inBoth, held) {
+function renderBuyCandidates({ key, cycle }, res, inBoth) {
   const asof = document.getElementById(`cand-${key}-asof`);
   const body = document.getElementById(`cand-${key}-body`);
   if (res.status !== 'fulfilled' || !res.value) {
@@ -321,8 +321,7 @@ function renderBuyCandidates({ key, cycle }, res, inBoth, held) {
     : '基準日 不明（スコアはあるが日付の記録が無い）';
   body.innerHTML = d.rows.map(r => {
     const tags = (inBoth.has(r.edinet_code) ? '<span class="cand-tag cand-tag-both">両方</span>' : '')
-      + (r.sec_code && held.has(r.sec_code) ? '<span class="cand-tag cand-tag-held">保有中</span>' : '')
-      + `<span data-check="${esc(r.edinet_code)}"></span>`;
+      + `<span data-held="${esc(r.sec_code)}"></span><span data-check="${esc(r.edinet_code)}"></span>`;
     return `<tr>
       <td class="rank-num">${Number(r.rank)}</td>
       <td class="cand-code">${esc(r.sec_code || '—')}</td>
@@ -353,34 +352,63 @@ async function markBuyChecks(codes) {
   }
 }
 
-function renderSellCandidates(res) {
+// 「保有中」の印。保有は売りの判定が終わるまで分からないので、買い候補の表に置いた場所へ後から差し込む。
+function markHeld(codes) {
+  document.querySelectorAll('[data-held]').forEach(el => {
+    if (codes.has(el.dataset.held)) el.innerHTML = '<span class="cand-tag cand-tag-held">保有中</span>';
+  });
+}
+
+// どちらの保有で判定したか（#1553）。pasted は分析画面に貼った保有の控え（common.js）で、売買の記録の保有なら null。
+// 貼った保有は、売買した後に貼り直していないと気づけるよう、入力した日を必ず添える。
+function sellSource(pasted, count = '') {
+  if (!pasted) return `売買の記録の保有${count}`;
+  const day = pasted.day ? `${pasted.day} に入力` : '入力した日は分かりません';
+  return `分析画面に貼った保有${count}（${day}・売買したら貼り直してください）`;
+}
+
+function renderSellCandidates(res, pasted) {
   const note = document.getElementById('cand-sell-note');
   const body = document.getElementById('cand-sell-body');
+  note.classList.remove('stale-asof');
+  // 判定できない日は「保有中」の印も付かない。黙っていると「どれも持っていない」と読める
+  const failed = (head, why) => {
+    note.textContent = head;
+    body.innerHTML = candEmptyRow(5, `${why}（買い候補の「保有中」の印も付いていません）`);
+  };
   if (res.status !== 'fulfilled' || !res.value) {
-    note.textContent = '取得できませんでした';
-    body.innerHTML = candEmptyRow(5, (res.reason && res.reason.message) || '応答がありません');
+    failed(pasted ? `${sellSource(pasted)}を判定できませんでした` : '売買の記録の売り判定を取得できませんでした',
+      (res.reason && res.reason.message) || '応答がありません');
     return;
   }
   const d = res.value;
-  note.classList.remove('stale-asof');
   if (!d.n_holdings) {
-    note.textContent = '売買の記録に保有がありません';
+    if (pasted) {
+      failed(`${sellSource(pasted)}を判定できませんでした`, '貼った内容から証券コードを読み取れませんでした');
+      return;
+    }
+    note.textContent = '保有がまだ入っていません';
     // 記録は任意（ADR-0085）。「記録すると出ます」とだけ書くと、記録しないと判定できないように読める
-    body.innerHTML = candEmptyRow(5, '記録が無くても、分析画面の「売り候補ランキング」に保有を貼れば判定できます。売買を記録しておくと、ここにも売り判定が出ます');
+    body.innerHTML = candEmptyRow(5, '売買の記録が無くても、分析画面の「売り候補ランキング」に保有を貼れば、次に開いたときから、ここにも判定が出ます。貼った内容は、このブラウザの中にだけ残ります');
     return;
   }
+  const count = ` ${Number(d.n_holdings)} 銘柄`;
   const rk = d.ranking;
   if (!rk) {
-    note.textContent = `保有 ${Number(d.n_holdings)} 銘柄／判定できません`;
-    body.innerHTML = candEmptyRow(5, d.reason || '売り判定を作れませんでした');
+    failed(`${sellSource(pasted, count)}を判定できませんでした`, d.reason || '売り判定を作れませんでした');
     return;
   }
   // 並びに使った値を出す（ADR-0076）。S2 が使えずサーバーが M-6 の μ̂ へ倒した回は、見出しと色でそれを知らせる。
   const byS2 = rk.sell_key_source === 'sell_quantile';
   document.getElementById('cand-sell-key-th').textContent = byS2 ? '下振れの見込み' : '期待リターン';
   note.classList.toggle('stale-asof', !!rk.sell_key_fallback);
-  const parts = [`保有 ${Number(d.n_holdings)} 銘柄／売却 ${Number(rk.n_sell)}・保有継続 ${Number(rk.n_hold)}`
-    + (rk.n_no_data ? `・データ不足 ${Number(rk.n_no_data)}` : '')];
+  // SBI の CSV なら口座が分かるので、分析画面と同じ「方針後」も出す。札だけだと、持ち続ける方針の株にも、
+  // 朝の画面だけが「売却」と出る
+  const bySbi = rk.input_format === 'sbi';
+  const parts = [sellSource(pasted, count),
+    `売却 ${Number(rk.n_sell)}・保有継続 ${Number(rk.n_hold)}`
+    + (rk.n_no_data ? `・データ不足 ${Number(rk.n_no_data)}` : '')
+    + (bySbi ? `・方針後の売却候補 ${Number(rk.n_policy_sell)}（NISA の株と、特定口座の優待株は保有）` : '')];
   if (rk.n_kept_buy) parts.push(`下から 1/5 のうち ${Number(rk.n_kept_buy)} 銘柄は今の買い候補なので、売却にしていません`);
   if ((rk.buy_sources_missing || []).length)
     parts.push(`${rk.buy_sources_missing.join('・')} の買い候補が読めないため、それを除いて判定しました`);
@@ -394,10 +422,11 @@ function renderSellCandidates(res) {
     const [cls, label] = CAND_ACTION[r.action] || ['cand-tag-hold', r.action];
     const pnl = r.pnl_pct === null || r.pnl_pct === undefined ? '—'
       : `<span class="${r.pnl_pct >= 0 ? 'gap-positive' : 'gap-negative'}">${r.pnl_pct >= 0 ? '+' : ''}${Number(r.pnl_pct).toFixed(1)}%</span>`;
+    const policy = bySbi && r.action === 'SELL' ? `<div class="cand-asof">方針後: ${esc(r.policy_action)}</div>` : '';
     return `<tr>
       <td><span class="cand-tag ${cls}">${esc(label)}</span></td>
       <td class="cand-code">${esc(r.sec_code || '—')}</td>
-      <td class="cand-name">${candCompany(r, keptTag(r))}</td>
+      <td class="cand-name">${candCompany(r, keptTag(r))}${policy}</td>
       <td class="num">${fmtMu(byS2 ? r.q20 : r.mu)}</td>
       <td class="num cand-opt">${pnl}</td>
     </tr>`;
@@ -439,24 +468,44 @@ function renderBaseline(res, lists) {
   }).join('');
 }
 
-// 3 本は互いに独立なので、1 本が失敗しても他は出す（allSettled）。参考の基準線は同時に読み始めるが、
-// 遅れても失敗しても買い候補・売り候補の表示を待たせないよう、別に待つ。
+// 保有の売り判定。売買の記録に保有があればそれで、無ければ分析画面に貼った保有の控えで判定する（#1553）。
+// 返すのは「保有中」の印を付ける証券コード（判定できなければ空）。
+async function loadSellCandidates() {
+  let pasted = null;
+  let [sell] = await Promise.allSettled([apiFetch('/api/portfolio/sell-candidates')]);
+  // 記録を読めなかったときは、控えで代わりに判定しない（記録があるのか無いのかが分からない）
+  if (sell.status === 'fulfilled' && sell.value && !sell.value.n_holdings) {
+    const saved = savedSellHoldings();
+    if (saved.text.trim()) {
+      pasted = saved;
+      document.getElementById('cand-sell-note').textContent = `${sellSource(pasted)}を判定しています…`;
+      // 分析画面の「売り候補を判定」と同じ受け口。保有は本文で送る（URL はサーバーのアクセスログに残る）。
+      // 銘柄数は証券コードとして読めたものだけを数える（読めない行だけの控えを「2 銘柄」と言わない）
+      [sell] = await Promise.allSettled([apiFetch('/api/plugins/sell_ranking/run', {
+        method: 'POST', body: JSON.stringify({ holdings: saved.text }),
+      }).then(rk => rk && { ranking: rk, n_holdings: rk.count + rk.not_found.length })]);
+    }
+  }
+  renderSellCandidates(sell, pasted);
+  const rk = sell.status === 'fulfilled' && sell.value ? sell.value.ranking : null;
+  return new Set(rk ? [...(rk.results || []).map(r => r.sec_code), ...(rk.not_found || [])] : []);
+}
+
+// 買い候補の 2 本は互いに独立なので、1 本が失敗しても他は出す（allSettled）。売りの判定（数秒かかる）と参考の基準線は
+// 同時に始めるが、遅れても失敗しても買い候補の表示を待たせないよう、別に待つ。
 async function loadCandidates() {
   const baseline = Promise.allSettled([apiFetch('/api/morning/baseline')]);
-  const [enet, gbdt, sell] = await Promise.allSettled([
-    ...CAND_MODELS.map(m => apiFetch(`/api/plugins/${m.name}/saved?limit=${CAND_TOP_K}`)),
-    apiFetch('/api/portfolio/sell-candidates'),
-  ]);
+  const buying = Promise.allSettled(CAND_MODELS.map(m => apiFetch(`/api/plugins/${m.name}/saved?limit=${CAND_TOP_K}`)));
+  const selling = loadSellCandidates();
+  const [enet, gbdt] = await buying;
   const codes = res => new Set(res.status === 'fulfilled' && res.value && res.value.rows
     ? res.value.rows.map(r => r.edinet_code) : []);
   const a = codes(enet), b = codes(gbdt);
   const inBoth = new Set([...a].filter(ec => b.has(ec)));
-  const rk = sell.status === 'fulfilled' && sell.value ? sell.value.ranking : null;
-  const held = new Set(rk ? [...(rk.results || []).map(r => r.sec_code), ...(rk.not_found || [])] : []);
-  renderBuyCandidates(CAND_MODELS[0], enet, inBoth, held);
-  renderBuyCandidates(CAND_MODELS[1], gbdt, inBoth, held);
-  renderSellCandidates(sell);
+  renderBuyCandidates(CAND_MODELS[0], enet, inBoth);
+  renderBuyCandidates(CAND_MODELS[1], gbdt, inBoth);
   markBuyChecks([...new Set([...a, ...b])]);
+  selling.then(markHeld);
   renderBaseline((await baseline)[0], [{ label: 'M-6', codes: a }, { label: 'M-2', codes: b }]);
 }
 

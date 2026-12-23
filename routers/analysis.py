@@ -5,6 +5,7 @@
 import logging
 import statistics
 import time
+import traceback
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -195,6 +196,15 @@ async def model_status(db: Session = Depends(api.get_db)):
     }
 
 
+def _takes_pasted_text(plugin) -> bool:
+    """貼り付け欄（`textarea`）を持つ分析か（今は売り候補ランキングの保有だけ）。
+
+    その例外の文には、貼った中身（銘柄名・証券コード・金額）や、問い合わせに渡した値が入りうる。サーバーの
+    ログへは文を書かない（#1553）。検証で拒否した理由は、今までどおり画面へ返す。
+    """
+    return any(f.get("type") == "textarea" for f in plugin.params_schema().values())
+
+
 @router.post("/api/plugins/{plugin_name}/run", response_model=None)
 @api.limiter.limit(api.RATELIMIT_ANALYSIS)
 async def run_plugin(
@@ -237,10 +247,16 @@ async def run_plugin(
     except (plugin_registry.DependencyError, ValueError) as e:
         # パラメータ契約違反・依存不足のドメイン検証メッセージ（内部実装は露出しない）。
         # 可観測性のためログにも残す（#346）。
-        log.info("プラグイン '%s' の実行を検証で拒否: %s", plugin_name, e)
+        log.info("プラグイン '%s' の実行を検証で拒否: %s", plugin_name,
+                 type(e).__name__ if _takes_pasted_text(p) else e)
         raise HTTPException(400, str(e))
     except Exception as e:
-        log.error("Plugin '%s' error: %s", plugin_name, e, exc_info=True)
+        if _takes_pasted_text(p):
+            # exc_info は例外の文まで書くので、種類と止まった場所だけを残す
+            log.error("Plugin '%s' error: %s\n%s", plugin_name, type(e).__name__,
+                      "".join(traceback.format_tb(e.__traceback__)))
+        else:
+            log.error("Plugin '%s' error: %s", plugin_name, e, exc_info=True)
         raise HTTPException(500, "分析エラーが発生しました。")
 
 

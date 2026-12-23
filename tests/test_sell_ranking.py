@@ -7,8 +7,10 @@ S2 が使えない回は M-6 の μ̂ の低い順へ倒す。**S2 を入れて�
 execute(): 並び・札・データ不足・not_found / invalid・損益・トレンド（参考）（in-memory SQLite）。
 買い候補の社を売却から外す決まり（ADR-0088）は TestBuyCandidatesAreNotSold。
 依存ゲート（M-6 の μ̂）は execute_plugin 経由で確かめる。
+保有の中身をサーバーのログへ残さないこと（#1553）は TestHoldingsStayOutOfTheLog（API 経由）。
 """
 import asyncio
+import logging
 import os
 import re
 import sys
@@ -17,9 +19,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import api
 from database import FinancialMetric, iso_week_start
 from plugins import execute_plugin
 from plugins import sell_ranking as sr
@@ -766,3 +770,50 @@ class TestExecuteWithSbiCsv:
         _seed_m6(db, {f"E{i:04d}": 0.01 * i for i in range(1, 6)})
         res = _run({"holdings": "1001\n1002\n1003\n1004\n1005"}, db)
         assert res["input_format"] == "lines" and res["results"][0]["policy_action"] == "売却（口座不明）"
+
+
+class TestHoldingsStayOutOfTheLog:
+    """保有の銘柄名・証券コード・金額を、サーバーのログへ残さない（#1553）。画面には理由を返す。
+
+    朝の画面は開くたびに控えの保有を送る。控えが読めない形だと、開くたびにログへ書くことになる。
+    """
+
+    SECRETS = ("架空", "1001", "110000")
+
+    @pytest.fixture
+    def post(self, db, caplog):
+        _seed_m6(db, {"E0001": 0.1})   # 依存の確認（M-6 が計算済みか）を通す
+        api.app.dependency_overrides[api.get_db] = lambda: db
+        caplog.set_level(logging.INFO)
+        yield lambda name, body: TestClient(api.app).post(f"/api/plugins/{name}/run", json=body)
+        api.app.dependency_overrides.clear()
+
+    def _logged(self, caplog) -> str:
+        """受け口が残したログ。中身が漏れていないことも、ここで確かめる。"""
+        ours = [r for r in caplog.records if r.name == "routers.analysis"]
+        assert len(ours) == 1, "失敗したこと自体は残す（黙って消さない）"
+        leaked = [s for s in self.SECRETS if s in caplog.text]
+        assert not leaked, f"保有の中身がログに残った: {leaked}"
+        return caplog.text
+
+    def test_an_unreadable_csv_tells_the_screen_but_not_the_log(self, post, caplog):
+        r = post("sell_ranking", {"holdings": SBI_SAMPLE.replace("110000,+10000", "110000,+10001", 1)})
+        assert r.status_code == 400
+        assert "架空一" in r.json()["detail"] and "110000" in r.json()["detail"], "画面には、どの行が読めないかを返す"
+        assert "ValueError" in self._logged(caplog)
+
+    def test_an_unexpected_error_leaves_the_place_but_not_the_text(self, post, caplog, monkeypatch):
+        """想定外の例外の文にも、入力の値が入りうる（SQLAlchemy は問い合わせの値を文に含める）。"""
+        def boom(text):
+            raise RuntimeError(f"読めない行: {text}")
+
+        monkeypatch.setattr(sr, "read_holdings_input", boom)
+        r = post("sell_ranking", {"holdings": "1001, @110000"})
+        assert r.status_code == 500 and "1001" not in r.text
+        logged = self._logged(caplog)
+        assert "RuntimeError" in logged and "sell_ranking.py" in logged, "種類と止まった場所は残す（直す手がかり）"
+
+    def test_other_analyses_still_log_why(self, post, caplog):
+        r = post("gap_analysis", {})
+        assert r.status_code == 400
+        assert r.json()["detail"] in caplog.text, "伏せるのは、保有を貼る欄を持つ分析だけ"
