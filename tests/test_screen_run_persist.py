@@ -7,7 +7,8 @@
   1. `run` は既定で保存せず、`?persist=1` で保存する（ContextVar が `to_thread` の先まで届く）
   2. 保存を止める一か所（`tuning_dry_run()`）が heavy の全保存先に効く。**heavy の `writes` を
      足したら `SAVERS` に保存関数を足す**——書き忘れると、画面の既定の実行が黙って保存する
-  3. `writes` を持つ heavy は、利用者向けの影響先（`writes_impact`）を持つ
+  3. `writes` を持つ heavy は、利用者向けの影響先（`writes_impact`）を持つ。買い候補・売り候補の並びなど、
+     そのモデルが担う役割と、説明に書いた言葉が一致する（#1541）
   4. 画面が「結果を保存する」を差し込み、チェックしたときだけ `?persist=1` を付ける
   5. 押す前の確認は画面内の <dialog> で、既定のフォーカスは「やめる」（Enter 一打で走らない・#1185）
 """
@@ -41,9 +42,30 @@ SAVERS = {
 }
 
 
+# 売り候補の並びに使う値の出どころ（`sell_ranking.SELL_KEY_SOURCE`）→ その値が入る表
+SELL_KEY_TABLES = {"sell_quantile": "sell_quantile_scores", "macro_enet": "macro_enet_scores"}
+
+
 def _heavy_writers():
     from plugins import list_plugins
     return [p for p in list_plugins() if p.heavy and p.writes]
+
+
+def _models_that_must_say():
+    """影響先の説明に書く言葉 → その役割を担うモデル。役割は画面や集計が実際に読む定数から引く（書き写さない）。"""
+    from nightly_scores import NIGHTLY_MODELS
+    from plugins.recommend import MU_SOURCE_OPTIONS
+    from plugins.sell_ranking import BUY_SOURCES, SELL_KEY_SOURCE
+    from virtual_portfolio import LEGS
+    writers = _heavy_writers()
+    return {
+        "買い候補": set(BUY_SOURCES),
+        "売り候補の並び": {p.name for p in writers if SELL_KEY_TABLES[SELL_KEY_SOURCE] in p.writes},
+        "μ̂ の出所": {o["value"] for o in MU_SOURCE_OPTIONS} & {p.name for p in writers},
+        # 月ごとの記録（`prediction_snapshots`）は、夜間のモデルを回した後に取る。毎晩書き直すモデルは試しの値が
+        # 先に消えるが、そうでないモデルは試しの値のまま記録に残り、仮想運用の成績に入る
+        "仮想運用": set(LEGS) - set(NIGHTLY_MODELS),
+    }
 
 
 @pytest.fixture
@@ -119,11 +141,25 @@ class TestEveryWriterSaysWhatChanges:
         missing = [p.name for p in _heavy_writers() if not (p.writes_impact or "").strip()]
         assert not missing, f"writes_impact（利用者から何が変わるか）が無い heavy: {missing}"
 
+    @pytest.mark.parametrize("phrase", ["買い候補", "売り候補の並び", "μ̂ の出所", "仮想運用"],
+                             ids=["buy_list", "sell_order", "mu_source_option", "monthly_record"])
+    def test_the_text_names_the_role_the_model_plays(self, phrase):
+        """役割が変わったのに説明が古いまま、を失敗として出す（#1541）。
+
+        M-2 が買い候補を出すようになり、S2 が売りの並びに採用された後も、空でないことしか見ていなかったので、
+        説明は「選べない選択肢の値が変わる」「今の売りの並びでは使っていない」のまま残っていた。
+        """
+        expected = _models_that_must_say()[phrase]
+        said = {p.name for p in _heavy_writers() if phrase in p.writes_impact}
+        assert said == expected, (f"writes_impact に「{phrase}」と書いているのは {sorted(said)}、"
+                                  f"書くべきなのは {sorted(expected)}")
+
     def test_meta_and_preflight_carry_the_impact(self, local_db):
         from plugins import get_plugin
-        assert get_plugin("macro_enet").to_meta()["writes_impact"]
         body = client.get("/api/plugins/macro_enet/preflight").json()
         assert "売り候補" in body["writes_impact"]
+        # チェックの説明（to_meta）と実行前の確認（preflight）は同じ文を読む
+        assert get_plugin("macro_enet").to_meta()["writes_impact"] == body["writes_impact"]
         assert client.get("/api/plugins/model_comparison/preflight").json()["writes_impact"] == ""
 
 

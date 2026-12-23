@@ -42,6 +42,7 @@ class AnalysisPlugin(ABC):
     # `writes` の表が変わると**利用者から見て何が変わるか**（画面の「結果を保存する」の横と確認
     # ダイアログに出す・ADR-0072）。表名だけでは影響先が読めない。`writes` を持つなら必須
     # （`tests/test_screen_run_persist.py` が照合する）。次にどのバッチが書き直すかも書く。
+    # 買い候補や売り候補の並びを担うモデルは、その一覧の名前を書く（役割と言葉の一致も同テストが見る・#1541）。
     writes_impact: str = ""
 
     @abstractmethod

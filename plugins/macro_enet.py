@@ -169,11 +169,11 @@ class MacroEnetPlugin(AnalysisPlugin):
     )
     depends_on: list[str] = []
     heavy: bool = True
-    # 売りランキング既定の μ̂（mu_source）と、売り専用の候補 S2 の予測（#1202・既定の並びでは読まない）
+    # 買い候補を出す μ̂ と、売り候補の並びに使う売り専用の予測 S2（#1202・ADR-0076。S2 が使えない回は μ̂ で並べる）
     writes = ("macro_enet_scores", "sell_quantile_scores")
-    writes_impact = ("売り候補ランキングの μ̂（期待リターン）と、μ̂ を使うおすすめ銘柄。朝の推奨の μ̂ の鮮度表示も動きます。"
-                     "売り専用の候補 S2 の予測（今の売りの並びでは使っていません）も置き換わります。"
-                     "次の夜間バッチまでこの設定の値に置き換わります")
+    writes_impact = ("朝の推奨の買い候補（M-6 の上位）と、売り候補の並び（売り専用の予測）と判定が変わります。"
+                     "おすすめ銘柄で μ̂ の出所に M-6 を選んだときの値も変わります。"
+                     "次の夜間バッチが書き直すまで、この設定の値のままです")
     category = "将来リターンを予測"     # 本番（routers/analysis.PRODUCTION_MODELS）はここ
     ui_order = 110                       # サイドバーの先頭＝/analysis の既定タブ
 

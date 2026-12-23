@@ -393,7 +393,7 @@ def _last_run_min(db, plugin_name: str) -> Optional[float]:
 # どの分析をどのバッチが回すかは HEAVY_AUTOMATION が唯一の源で、ここは呼び名だけ持つ。
 _BATCH_LABELS = {
     "run_nightly": "毎晩の夜間バッチ",
-    "run_daytime": "平日の日中バッチ",
+    "run_daytime": "約 1 か月ごとの周回（平日の日中バッチ）",   # M-2 だけ。日中バッチは毎日動くが、書き直すのは周回の終わり
     "run_monthly": "毎月の月次バッチ",
 }
 
