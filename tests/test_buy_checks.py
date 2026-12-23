@@ -151,6 +151,11 @@ class TestForecast:
                                                fy="2026-03-31", f_div_ann=10.0, f_np=-1e9)])
         assert labels(got) == ["予想なし"]
 
+    def test_next_years_forecast_is_not_used_once_that_year_is_reported(self):
+        """翌期の決算が先に届いた社。予想していた年は、もう終わっている。"""
+        got = check(years(100.0, 100.0, last=date(2027, 3, 31)), [fy_disc(nxf_div_ann=50.0, nxf_np=-1e9)])
+        assert labels(got) == ["予想なし"]
+
     @pytest.mark.parametrize("numbers, expected", [
         ({"f_np": 1e9}, ["配当予想不明"]), ({"f_div_ann": 100.0}, ["利益予想不明"]), ({}, ["予想なし"])])
     def test_missing_forecasts_are_named(self, numbers, expected):
