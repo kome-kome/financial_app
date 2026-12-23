@@ -153,10 +153,12 @@ tr:hover td{background:var(--border-subtle)}
 .persist-impact{color:var(--text-muted)}
 /* 保存済みの結果（heavy のタブの先頭・ADR-0072）と、その下の「設定を変えて再計算」の折りたたみ */
 .saved-meta{font-size:12px;color:var(--text-muted);margin-bottom:10px}
-details.rerun{margin-bottom:16px}
-details.rerun>summary{cursor:pointer;font-size:13px;color:var(--text-secondary);padding:8px 2px}
-details.rerun>summary:hover{color:var(--text)}
-details.rerun[open]>summary{margin-bottom:8px}
+/* .fold は任意の欄と長い説明。見た目は同じだが、.rerun は「もうたたんだか」の目印に JS が使うので名前を分ける */
+details.fold,details.rerun{margin-bottom:16px}
+.card>details.fold{margin-bottom:0}
+details.fold>summary,details.rerun>summary{cursor:pointer;font-size:13px;color:var(--text-secondary);padding:8px 2px}
+details.fold>summary:hover,details.rerun>summary:hover{color:var(--text)}
+details.fold[open]>summary,details.rerun[open]>summary{margin-bottom:8px}
 /* 文字なので X-text を使う（--val-up / --val-down は線・点の色で、ダークとホバー行で対比 AA に届かない）。朝の推奨とそろえる */
 .gap-positive{color:var(--val-up-text);font-weight:600}
 .gap-negative{color:var(--val-down-text);font-weight:600}
@@ -389,133 +391,16 @@ details.rerun[open]>summary{margin-bottom:8px}
 
 </div>
 
-<!-- 売り候補ランキング（保有銘柄の中から売る銘柄を選ぶ・手法は 1 つだけ＝ADR-0071） -->
+<!-- 売り候補ランキング（保有銘柄の中から売る銘柄を選ぶ・手法は 1 つだけ＝ADR-0071）。
+     並びは、保有の入力と判定 → 判定結果 → 使い方 → 売買の記録（任意）。開いてすぐ判定できるように、入力を先頭に置く（#1543） -->
 <div id="tab-sell_ranking" class="hidden">
 
   <div class="card">
-    <h2 class="section-title">使い方<a class="co-link" href="/guide#sell_ranking" target="_blank" rel="noopener" style="float:right;font-size:12px;font-weight:400">❓ やさしい解説</a></h2>
+    <h2 class="section-title">保有銘柄を入力<a class="co-link" href="/guide#sell_ranking" target="_blank" rel="noopener" style="float:right;font-size:12px;font-weight:400">❓ やさしい解説</a></h2>
     <div class="info-box" style="margin-bottom:12px">
       <strong>何をするか:</strong> 持っている銘柄を、<strong>売り専用の予測（下振れの見込み＝今後 52 週のリターンの下側 20% 点）の低い順</strong>に並べ、
       <strong>下から 1/5 に「売却」</strong>、残りに「保有継続」を付けます。ただし、下から 1/5 でも<strong>今の買い候補（M-6 か M-2 の上位 10 社）の銘柄は「保有継続」</strong>にします。設定はありません。
     </div>
-    <ol style="margin:0 0 12px 18px;padding:0;font-size:12px;color:var(--text-secondary);line-height:1.8">
-      <li>下の欄に持っている銘柄を 1 行ずつ入れて「売り候補を判定」を押します。</li>
-      <li>「売却」が付いた銘柄を売ります。10 銘柄なら 2 銘柄、15 銘柄なら 3 銘柄までです（端数は切り捨て・買い候補の銘柄があればその分だけ減ります）。</li>
-      <li>売った分は、朝の画面の買い候補（M-6 と M-2 の上位）から買い直します。過去の検証は「上位から買い、保有の下位を入れ替える」この組み合わせで測っています。</li>
-      <li>売買の見直しは <strong>3 か月ごと</strong>（2・5・8・11 月の最終営業日から 5 営業日）です。それ以外の日の「売却」は参考として見ます。予測は毎晩更新され、判定結果の上に日付が出ます。</li>
-    </ol>
-    <div class="text-sm" style="line-height:1.7">
-      ※ <strong>下振れの見込み（下側 20% 点）とは:</strong> 今後 52 週のリターンが「悪い方から 2 割」に入ったときの水準を予測した値です。低いほど、大きく下がるおそれが大きいと見ています。M-6 と同じ材料・同じ夜の計算で作ります。<br>
-      ※ <strong>5 銘柄未満だと「売却」は付きません</strong>（下位 1/5 が 1 銘柄に満たないため）。並び順だけを参考にしてください。<br>
-      ※ 予測が無い銘柄（M-6 の計算対象に入っていない銘柄。上場して間もない銘柄のほか、一部の大企業も含みます）は「データ不足」として末尾に並び、売却の数にも数えません。<br>
-      ※ <strong>買い候補の銘柄を売却にしない理由:</strong> 買いと売りで違う予測を使うので、そのままだと M-2 だけが選んだ銘柄が、買った当日に「売却」になることがありました。外した分を次に低い銘柄で埋めることはしません。過去の検証では、こうしても成績は目に見えて悪くなりませんでした（良くなったとまでは言えません）。<br>
-      ※ <strong>売り専用の予測が使えない日</strong>（予測が全社で同じ値になった月・夜間の計算が失敗した日）は、M-6 の期待リターン（μ̂）の低い順に並べ、判定結果の上にその旨を出します。<br>
-      ※ 期待リターン（M-6 の μ̂）・トレンド・損益の列は参考表示です。上の「使えない日」を除き、判定には使いません。<br>
-      ※ <strong>手法を 1 つにしている理由:</strong> 「売った銘柄がその後、ほかの銘柄の平均をどれだけ下回ったか」で比べると、売り専用の予測で並べる方法が最も良く、M-6 の期待リターンで並べる方法がそれに次ぎました。
-      財務指標の組み合わせ（割高度・ROE など）や別モデルの μ̂、マクロリスクを足す方法は劣るか、売りとして測られていませんでした。そのため選択肢から外しています。
-      投資助言ではなく、保有を見直すための材料です。
-    </div>
-  </div>
-
-  <!-- 売買の記録と運用成績（#1222）。運用の成功指標（docs/VISION.md）を測る元データ -->
-  <div class="card">
-    <h2 class="section-title">売買の記録</h2>
-    <div class="info-box" style="margin-bottom:14px">
-      実際に買った・売った内容を 1 行ずつ記録します。ここから保有と運用成績（TOPIX との比較）を出します。<br>
-      単価と株数は<strong>約定したときの値</strong>をそのまま入れます。保有中に株式分割・併合があったら「分割」を 1 行足してください（足さないと株数と損益が食い違います）。<br>
-      記録は消せません。間違えたら「取消」を押して、正しい内容を入れ直します。
-    </div>
-    <div class="grid4" style="margin-bottom:4px">
-      <div class="form-group">
-        <label for="ledger-side">売買の別</label>
-        <select id="ledger-side" data-change="onLedgerSideChange">
-          <option value="buy" selected>買い</option>
-          <option value="sell">売り</option>
-          <option value="split">分割・併合</option>
-        </select>
-      </div>
-      <div class="form-group">
-        <label for="ledger-code">証券コード</label>
-        <input type="text" id="ledger-code" maxlength="4" autocomplete="off" placeholder="例: 7203">
-      </div>
-      <div class="form-group">
-        <label for="ledger-date" id="ledger-date-label">約定日</label>
-        <input type="date" id="ledger-date">
-      </div>
-      <div class="form-group ledger-trade-field">
-        <label for="ledger-price">単価（円）</label>
-        <input type="number" id="ledger-price" min="0" step="any" inputmode="decimal" placeholder="例: 1500">
-      </div>
-      <div class="form-group ledger-trade-field">
-        <label for="ledger-qty">株数</label>
-        <input type="number" id="ledger-qty" min="0" step="any" inputmode="decimal" placeholder="例: 100">
-      </div>
-      <div class="form-group ledger-trade-field">
-        <label for="ledger-fee">手数料（円・任意）</label>
-        <input type="number" id="ledger-fee" min="0" step="any" inputmode="decimal" placeholder="0">
-      </div>
-      <div class="form-group ledger-split-field hidden">
-        <label for="ledger-ratio">1 株が何株になったか</label>
-        <input type="number" id="ledger-ratio" min="0" step="any" inputmode="decimal" placeholder="1 対 2 の分割なら 2">
-      </div>
-      <div class="form-group">
-        <label for="ledger-memo">メモ（任意）</label>
-        <input type="text" id="ledger-memo" maxlength="200" placeholder="例: M-6 の上位">
-      </div>
-    </div>
-    <button class="btn btn-secondary" id="btn-ledger-add" data-click="addLedgerEntry">記録する</button>
-
-    <details id="ledger-list" style="margin-top:16px">
-      <summary style="cursor:pointer;font-size:12px;color:var(--text-secondary)" id="ledger-list-summary">記録の一覧</summary>
-      <div style="overflow-x:auto;margin-top:10px">
-        <table>
-          <thead>
-            <tr><th>日付</th><th>売買</th><th>証券コード</th><th>単価</th><th>株数</th><th>手数料</th><th>メモ</th><th>操作</th></tr>
-          </thead>
-          <tbody id="ledger-tbody"></tbody>
-        </table>
-      </div>
-    </details>
-  </div>
-
-  <div class="card">
-    <h2 class="section-title">保有と運用成績（記録から）</h2>
-    <div id="pf-empty" class="text-sm">売買の記録がまだありません。上の欄から記録すると、ここに保有と成績が出ます。</div>
-    <div id="pf-body" class="hidden">
-      <div id="pf-notes" class="text-sm" style="margin-bottom:12px"></div>
-      <div class="grid4">
-        <div class="stat-card"><div class="stat-label">運用開始来</div><div class="stat-value" id="pf-total">-</div></div>
-        <div class="stat-card"><div class="stat-label">同じ期間の TOPIX</div><div class="stat-value" id="pf-bench">-</div></div>
-        <div class="stat-card"><div class="stat-label">TOPIX との差</div><div class="stat-value" id="pf-excess">-</div></div>
-        <div class="stat-card"><div class="stat-label">最大下落（TOPIX）</div><div class="stat-value" id="pf-dd">-</div></div>
-      </div>
-      <div class="text-sm" style="margin-bottom:12px" id="pf-pnl"></div>
-      <div style="overflow-x:auto">
-        <table>
-          <thead>
-            <tr><th>証券コード</th><th>企業名</th><th>株数</th><th>取得単価</th><th>終値</th><th>評価額</th><th>評価損益</th><th>損益率</th></tr>
-          </thead>
-          <tbody id="pf-tbody"></tbody>
-        </table>
-      </div>
-      <details style="margin-top:14px">
-        <summary style="cursor:pointer;font-size:12px;color:var(--text-secondary)">月ごとの成績</summary>
-        <div style="overflow-x:auto;margin-top:10px">
-          <table>
-            <thead><tr><th>月</th><th>保有</th><th>TOPIX</th><th>差</th></tr></thead>
-            <tbody id="pf-months"></tbody>
-          </table>
-        </div>
-      </details>
-      <div class="text-sm" style="margin-top:12px;line-height:1.7">
-        ※ 成績は週末の終値で測ります（週の途中の下落は出ません）。買い増し・売却による入出金は増減に数えません。<br>
-        ※ TOPIX は連動 ETF（1306）の値動きで、配当は含みません。比べるのは保有していた週だけです。
-      </div>
-    </div>
-  </div>
-
-  <div class="card">
-    <h2 class="section-title">保有銘柄を入力</h2>
     <div class="info-box" style="margin-bottom:14px">
       書式: <code>証券コード[, @取得単価][, 購入日]</code>（証券コードだけでも可）　例: <code>7203, @1500, 2024-03-10</code> / <code>6758 @12000</code> / <code>9984</code><br>
       <strong>SBI 証券の「保有証券一覧」CSV</strong> は、「CSV を読み込む」でファイルを選ぶか、中身をそのまま貼れば読めます。口座（特定・NISA）が分かるので、判定結果に「方針後」の列が出ます。<br>
@@ -526,6 +411,7 @@ details.rerun[open]>summary{margin-bottom:8px}
       <input type="file" id="sell-csv-file" accept=".csv,text/csv" class="hidden" data-change="loadHoldingsCsv">
       <button class="btn btn-secondary btn-sm hidden" id="btn-ledger-fill" data-click="fillHoldingsFromLedger">売買の記録の保有を入れる</button>
     </div>
+    <label for="param-sell_ranking-holdings">持っている銘柄（1 行に 1 銘柄）</label>
     <textarea id="param-sell_ranking-holdings" rows="6" placeholder="7203, @1500, 2024-03-10&#10;6758 @12000&#10;9984&#10;（SBI の保有証券一覧 CSV をそのまま貼っても可）"
       style="width:100%;font-family:monospace;font-size:13px;resize:vertical;background:var(--bg-sunken);color:var(--text);border:1px solid var(--border-subtle);border-radius:6px;padding:8px"></textarea>
     <button class="btn btn-primary" id="btn-sell-ranking" data-click="runSellRanking" style="margin-top:16px">
@@ -552,6 +438,130 @@ details.rerun[open]>summary{margin-bottom:8px}
       </table>
     </div>
   </div>
+
+  <div class="card">
+    <h2 class="section-title">使い方</h2>
+    <ol style="margin:0 0 12px 18px;padding:0;font-size:12px;color:var(--text-secondary);line-height:1.8">
+      <li>上の欄に持っている銘柄を 1 行ずつ入れて「売り候補を判定」を押します。</li>
+      <li>「売却」が付いた銘柄を売ります。10 銘柄なら 2 銘柄、15 銘柄なら 3 銘柄までです（端数は切り捨て・買い候補の銘柄があればその分だけ減ります）。</li>
+      <li>売った分は、朝の画面の買い候補（M-6 と M-2 の上位）から買い直します。過去の検証は「上位から買い、保有の下位を入れ替える」この組み合わせで測っています。</li>
+      <li>売買の見直しは <strong>3 か月ごと</strong>（2・5・8・11 月の最終営業日から 5 営業日）です。それ以外の日の「売却」は参考として見ます。予測は毎晩更新され、判定結果の上に日付が出ます。</li>
+    </ol>
+    <details class="fold">
+      <summary>詳しい説明（数字の意味・「売却」が付かない場合・手法を 1 つにしている理由）</summary>
+      <div class="text-sm" style="line-height:1.7">
+        ※ <strong>下振れの見込み（下側 20% 点）とは:</strong> 今後 52 週のリターンが「悪い方から 2 割」に入ったときの水準を予測した値です。低いほど、大きく下がるおそれが大きいと見ています。M-6 と同じ材料・同じ夜の計算で作ります。<br>
+        ※ <strong>5 銘柄未満だと「売却」は付きません</strong>（下位 1/5 が 1 銘柄に満たないため）。並び順だけを参考にしてください。<br>
+        ※ 予測が無い銘柄（M-6 の計算対象に入っていない銘柄。上場して間もない銘柄のほか、一部の大企業も含みます）は「データ不足」として末尾に並び、売却の数にも数えません。<br>
+        ※ <strong>買い候補の銘柄を売却にしない理由:</strong> 買いと売りで違う予測を使うので、そのままだと M-2 だけが選んだ銘柄が、買った当日に「売却」になることがありました。外した分を次に低い銘柄で埋めることはしません。過去の検証では、こうしても成績は目に見えて悪くなりませんでした（良くなったとまでは言えません）。<br>
+        ※ <strong>売り専用の予測が使えない日</strong>（予測が全社で同じ値になった月・夜間の計算が失敗した日）は、M-6 の期待リターン（μ̂）の低い順に並べ、判定結果の上にその旨を出します。<br>
+        ※ 期待リターン（M-6 の μ̂）・トレンド・損益の列は参考表示です。上の「使えない日」を除き、判定には使いません。<br>
+        ※ <strong>手法を 1 つにしている理由:</strong> 「売った銘柄がその後、ほかの銘柄の平均をどれだけ下回ったか」で比べると、売り専用の予測で並べる方法が最も良く、M-6 の期待リターンで並べる方法がそれに次ぎました。
+        財務指標の組み合わせ（割高度・ROE など）や別モデルの μ̂、マクロリスクを足す方法は劣るか、売りとして測られていませんでした。そのため選択肢から外しています。
+        投資助言ではなく、保有を見直すための材料です。
+      </div>
+    </details>
+  </div>
+
+  <!-- 売買の記録と運用成績（#1222）。任意の機能で、運用の成否の判定には使わない（ADR-0085）ので、たたんで始める -->
+  <details class="fold">
+    <summary>売買の記録と運用成績（任意。記録しなくても判定できます）</summary>
+    <div class="card">
+      <h2 class="section-title">売買の記録</h2>
+      <div class="info-box" style="margin-bottom:14px">
+        実際に買った・売った内容を 1 行ずつ記録します。ここから保有と運用成績（TOPIX との比較）を出します。<br>
+        単価と株数は<strong>約定したときの値</strong>をそのまま入れます。保有中に株式分割・併合があったら「分割」を 1 行足してください（足さないと株数と損益が食い違います）。<br>
+        記録は消せません。間違えたら「取消」を押して、正しい内容を入れ直します。
+      </div>
+      <div class="grid4" style="margin-bottom:4px">
+        <div class="form-group">
+          <label for="ledger-side">売買の別</label>
+          <select id="ledger-side" data-change="onLedgerSideChange">
+            <option value="buy" selected>買い</option>
+            <option value="sell">売り</option>
+            <option value="split">分割・併合</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label for="ledger-code">証券コード</label>
+          <input type="text" id="ledger-code" maxlength="4" autocomplete="off" placeholder="例: 7203">
+        </div>
+        <div class="form-group">
+          <label for="ledger-date" id="ledger-date-label">約定日</label>
+          <input type="date" id="ledger-date">
+        </div>
+        <div class="form-group ledger-trade-field">
+          <label for="ledger-price">単価（円）</label>
+          <input type="number" id="ledger-price" min="0" step="any" inputmode="decimal" placeholder="例: 1500">
+        </div>
+        <div class="form-group ledger-trade-field">
+          <label for="ledger-qty">株数</label>
+          <input type="number" id="ledger-qty" min="0" step="any" inputmode="decimal" placeholder="例: 100">
+        </div>
+        <div class="form-group ledger-trade-field">
+          <label for="ledger-fee">手数料（円・任意）</label>
+          <input type="number" id="ledger-fee" min="0" step="any" inputmode="decimal" placeholder="0">
+        </div>
+        <div class="form-group ledger-split-field hidden">
+          <label for="ledger-ratio">1 株が何株になったか</label>
+          <input type="number" id="ledger-ratio" min="0" step="any" inputmode="decimal" placeholder="1 対 2 の分割なら 2">
+        </div>
+        <div class="form-group">
+          <label for="ledger-memo">メモ（任意）</label>
+          <input type="text" id="ledger-memo" maxlength="200" placeholder="例: M-6 の上位">
+        </div>
+      </div>
+      <button class="btn btn-secondary" id="btn-ledger-add" data-click="addLedgerEntry">記録する</button>
+
+      <details id="ledger-list" style="margin-top:16px">
+        <summary style="cursor:pointer;font-size:12px;color:var(--text-secondary)" id="ledger-list-summary">記録の一覧</summary>
+        <div style="overflow-x:auto;margin-top:10px">
+          <table>
+            <thead>
+              <tr><th>日付</th><th>売買</th><th>証券コード</th><th>単価</th><th>株数</th><th>手数料</th><th>メモ</th><th>操作</th></tr>
+            </thead>
+            <tbody id="ledger-tbody"></tbody>
+          </table>
+        </div>
+      </details>
+    </div>
+
+    <div class="card">
+      <h2 class="section-title">保有と運用成績（記録から）</h2>
+      <div id="pf-empty" class="text-sm">売買の記録がまだありません。上の欄から記録すると、ここに保有と成績が出ます。</div>
+      <div id="pf-body" class="hidden">
+        <div id="pf-notes" class="text-sm" style="margin-bottom:12px"></div>
+        <div class="grid4">
+          <div class="stat-card"><div class="stat-label">運用開始来</div><div class="stat-value" id="pf-total">-</div></div>
+          <div class="stat-card"><div class="stat-label">同じ期間の TOPIX</div><div class="stat-value" id="pf-bench">-</div></div>
+          <div class="stat-card"><div class="stat-label">TOPIX との差</div><div class="stat-value" id="pf-excess">-</div></div>
+          <div class="stat-card"><div class="stat-label">最大下落（TOPIX）</div><div class="stat-value" id="pf-dd">-</div></div>
+        </div>
+        <div class="text-sm" style="margin-bottom:12px" id="pf-pnl"></div>
+        <div style="overflow-x:auto">
+          <table>
+            <thead>
+              <tr><th>証券コード</th><th>企業名</th><th>株数</th><th>取得単価</th><th>終値</th><th>評価額</th><th>評価損益</th><th>損益率</th></tr>
+            </thead>
+            <tbody id="pf-tbody"></tbody>
+          </table>
+        </div>
+        <details style="margin-top:14px">
+          <summary style="cursor:pointer;font-size:12px;color:var(--text-secondary)">月ごとの成績</summary>
+          <div style="overflow-x:auto;margin-top:10px">
+            <table>
+              <thead><tr><th>月</th><th>保有</th><th>TOPIX</th><th>差</th></tr></thead>
+              <tbody id="pf-months"></tbody>
+            </table>
+          </div>
+        </details>
+        <div class="text-sm" style="margin-top:12px;line-height:1.7">
+          ※ 成績は週末の終値で測ります（週の途中の下落は出ません）。買い増し・売却による入出金は増減に数えません。<br>
+          ※ TOPIX は連動 ETF（1306）の値動きで、配当は含みません。比べるのは保有していた週だけです。
+        </div>
+      </div>
+    </div>
+  </details>
 
 </div><!-- /tab-sell_ranking -->
 

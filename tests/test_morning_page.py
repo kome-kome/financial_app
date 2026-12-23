@@ -187,6 +187,19 @@ class TestTradeCandidates:
     def test_sell_card_links_to_where_trades_are_recorded(self):
         assert 'class="cand-more" href="/analysis?tab=sell_ranking"' in HTML
 
+    def test_the_link_names_the_judgement_before_the_records(self):
+        """行き先の画面は入力と判定が先頭で、売買の記録は下にたたんである（#1543）。"""
+        text = re.search(r'<a class="cand-more"[^>]*>([^<]+)</a>', HTML).group(1)
+        assert text.index("判定") < text.index("記録"), text
+
+    def test_empty_sell_list_says_it_can_be_judged_without_records(self):
+        """売買の記録は任意。「記録すると出ます」とだけ書くと、記録しないと判定できないように読める（#1543）。"""
+        empty = re.search(r"if \(!d\.n_holdings\) \{(.*?)\n  \}", JS, flags=re.S).group(1)
+        assert "記録が無くても" in empty and "貼" in empty
+        plugin = (ROOT / "plugins" / "sell_ranking.py").read_text(encoding="utf-8")
+        label = re.search(r'^    label = "([^"]+)"', plugin, flags=re.M).group(1)
+        assert f"「{label}」" in empty, "行き先は、分析画面の左に出る名前で書く"
+
 
 class TestBaselineReference:
     """単純な基準線の上位 10 社（参考・#1436 / ADR-0087）。

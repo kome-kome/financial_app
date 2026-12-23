@@ -365,7 +365,8 @@ function renderSellCandidates(res) {
   note.classList.remove('stale-asof');
   if (!d.n_holdings) {
     note.textContent = '売買の記録に保有がありません';
-    body.innerHTML = candEmptyRow(5, '分析画面の「保有を見直す」で売買を記録すると、ここに売り判定が出ます');
+    // 記録は任意（ADR-0085）。「記録すると出ます」とだけ書くと、記録しないと判定できないように読める
+    body.innerHTML = candEmptyRow(5, '記録が無くても、分析画面の「売り候補ランキング」に保有を貼れば判定できます。売買を記録しておくと、ここにも売り判定が出ます');
     return;
   }
   const rk = d.ranking;
