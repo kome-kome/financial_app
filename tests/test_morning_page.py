@@ -26,7 +26,7 @@ def _func(name: str) -> str:
 
 class TestLoadingVerdictIsNeutral:
     def test_initial_box_is_not_a_status_colour(self):
-        box = re.search(r'<div class="([^"]*)" id="verdict">', HTML)
+        box = re.search(r'<div class="([^"]*)" id="verdict"[^>]*>', HTML)
         assert box, "判定の枠（#verdict）を拾えない"
         classes = box.group(1).split()
         assert "verdict-loading" in classes, classes
@@ -101,8 +101,9 @@ class TestFreshnessFoldFollowsTheVerdict:
 
     def test_the_one_line_summary_stays_visible_when_folded(self):
         """畳んでも状態が分かるのは、<summary> に 1 行の要約（✓ / ! / ×）を描いているから。"""
-        assert re.search(r'<summary[^>]*id="fresh-summary"', HTML)
-        assert "getElementById('fresh-summary')" in JS and "freshChip(" in JS
+        summary = re.search(r'<details class="fresh-details".*?<summary>(.*?)</summary>', HTML, flags=re.S).group(1)
+        assert '<h2 class="section-title">データ鮮度</h2>' in summary and 'id="fresh-chips"' in summary
+        assert "getElementById('fresh-chips')" in JS and "freshChip(" in JS
 
     def test_every_judged_input_is_on_the_screen(self):
         """判定に効く項目が、要約の 1 行にもカードにも出る（出ないと、黄や赤の原因を画面で探せない）。"""

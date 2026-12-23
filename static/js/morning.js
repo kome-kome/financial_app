@@ -126,7 +126,7 @@ function renderFreshness(f) {
   const m2 = f.mu_gbdt || {};
   const sk = f.sell_key || {};
   const mac = f.macro || {};
-  document.getElementById('fresh-summary').innerHTML = 'データ鮮度<span class="fresh-chips">' + [
+  document.getElementById('fresh-chips').innerHTML = [
     freshChip('夜間バッチ', (f.batch || {}).level),
     freshChip('株価', p.level),
     freshChip('M-6', m.level),
@@ -134,7 +134,7 @@ function renderFreshness(f) {
     freshChip('売り専用', sk.level),
     freshChip('マクロ', mac.level),
     freshChip('乖離率', g.level),
-  ].join('') + '</span>';
+  ].join('');
   document.getElementById('fresh-grid').innerHTML = [
     // **バッチを先頭に置く。** 下流（株価・スコア）の古さはバッチが走らなかった結果でしかない
     batchCard(f.batch || {}),

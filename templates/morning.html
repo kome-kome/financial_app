@@ -87,11 +87,12 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
    問題なしの朝は閉じて1行の要約だけ見せ、注意・警告のときだけ開く——開いたままだと
    カード7枚で主役の売買候補が1画面目から押し出される。既定は閉じておく（読み込み中に空の枠を見せない） */
 .fresh-details{margin-bottom:28px}
-.fresh-details>summary{cursor:pointer;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
+.fresh-details>summary{cursor:pointer;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px;margin-bottom:14px;font-size:13px;color:var(--text-muted)}
+.fresh-details .section-title{margin-bottom:0}
 .fresh-details>summary::-webkit-details-marker{display:none}
-.fresh-details>summary::before{content:'▸';color:var(--text-muted)}
+.fresh-details>summary::before{content:'▸'}
 .fresh-details[open]>summary::before{content:'▾'}
-/* 畳んだ要約の下に .section-title の余白が残ると、次の見出しまでが他の節の間隔（28px）より広がる */
+/* 畳んだ要約の下に余白が残ると、次の見出しまでが他の節の間隔（28px）より広がる */
 .fresh-details:not([open])>summary{margin-bottom:0}
 .legend{margin:0 0 12px;font-size:13px;color:var(--text-body)}
 .legend>summary{cursor:pointer;color:var(--text-secondary);display:inline-flex;gap:6px;align-items:center}
@@ -101,7 +102,7 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 .legend ul{margin:8px 0 6px 20px}
 .legend li{margin-bottom:4px;line-height:1.7}
 .legend>a{color:var(--status-good-text);font-size:12px}
-.fresh-chips{font-weight:400;letter-spacing:0;display:flex;flex-wrap:wrap;gap:4px 10px}
+.fresh-chips{display:flex;flex-wrap:wrap;gap:4px 10px}
 .lv-fresh{color:var(--status-good-text)}.lv-warn{color:var(--status-warn-text)}.lv-alert{color:var(--status-bad-text)}
 .fresh-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px}
 /* 先頭の夜間バッチは 1 枚だけ縦に長い。2 段ぶん使い、残り 6 枚をその横に詰める */
@@ -235,7 +236,7 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 <div class="container">
 
   <!-- 1 行目: 実際の売買を見直す時期か／2 行目: 今日の売買候補の元データが新しいか（ADR-0091・鮮度は必須表示） -->
-  <div class="verdict verdict-loading" id="verdict">
+  <div class="verdict verdict-loading" id="verdict" role="status">
     <div class="verdict-review" id="verdict-review"></div>
     <div class="verdict-head" id="verdict-head"><span class="spinner"></span> 鮮度を確認しています…</div>
     <ul class="verdict-reasons" id="verdict-reasons"></ul>
@@ -243,13 +244,13 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
   </div>
 
   <details class="fresh-details" id="fresh-details">
-    <summary class="section-title" id="fresh-summary">データ鮮度</summary>
+    <summary><h2 class="section-title">データ鮮度</h2><span class="fresh-chips" id="fresh-chips"></span></summary>
     <div class="fresh-grid" id="fresh-grid"></div>
   </details>
 
   <!-- 今日の売買候補（#1228）。実際の売買は M-6・M-2 の上位を買い、保有の下位を売る（ADR-0070）。
        参考のおすすめ銘柄ランキング（財務指標の点数）へ μ̂ を混ぜるのではなく、並べて見せるだけ -->
-  <div class="section-title">今日の売買候補</div>
+  <h2 class="section-title">今日の売買候補</h2>
   <p class="cand-lead">
     <strong>3 か月ごとの見直しの時期に、実際の売買に使う一覧</strong>です。それ以外の日は参考として見ます。買いは M-6 と M-2 の<strong>期待リターン（今後 52 週の見込み）の上位 10 社</strong>、
     売りは、持っている株（売買の記録の保有。無ければ、分析画面に貼った保有）を、売り専用の予測（下振れの見込み＝今後 52 週のリターンの下側 20% 点）の低い順に並べた<strong>下から 1/5</strong> です。

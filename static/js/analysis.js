@@ -2428,7 +2428,7 @@ function renderSectorOls(data) {
   let html = '';
   // 欠損が多く自動ドロップした説明変数の警告
   if (Array.isArray(data.dropped_features) && data.dropped_features.length) {
-    html += `<div style="margin-bottom:12px;padding:8px 12px;border-left:3px solid var(--status-warn);background:color-mix(in srgb, var(--status-warn) 8%, transparent);font-size:12px;color:var(--status-warn-text)">
+    html += `<div style="margin-bottom:12px;padding:8px 12px;border-radius:8px;background:color-mix(in srgb, var(--status-warn) 8%, transparent);font-size:12px;color:var(--status-warn-text)">
       欠損が多いため自動除外した説明変数（${data.dropped_features.length}件）:
       ${data.dropped_features.map(f => `${esc(f.label)}（NULL ${Number(f.missing_rate)}% / ${Number(f.missing)}社）`).join('、')}
     </div>`;
@@ -2438,14 +2438,14 @@ function renderSectorOls(data) {
   if (Number(data.n_excluded_missing) > 0) {
     const byCol = (data.excluded_by_feature || [])
       .map(f => `${esc(f.label)} ${Number(f.missing)}社`).join('・');
-    html += `<div style="margin-bottom:12px;padding:8px 12px;border-left:3px solid var(--status-warn);background:color-mix(in srgb, var(--status-warn) 8%, transparent);font-size:12px;color:var(--status-warn-text)">
+    html += `<div style="margin-bottom:12px;padding:8px 12px;border-radius:8px;background:color-mix(in srgb, var(--status-warn) 8%, transparent);font-size:12px;color:var(--status-warn-text)">
       説明変数が空欄のため回帰から外した会社: ${Number(data.n_excluded_missing)}社（${byCol}）。
       推測で埋めずに外しています。前回までの乖離率 ${Number(data.n_removed_stale || 0)}件を消しました。
     </div>`;
   }
   // 業種内欠損で外した説明変数の要約（業種ごとに採用列が違うことを明示・#434）
   if (Number(data.n_sectors_with_dropped_features) > 0) {
-    html += `<div style="margin-bottom:12px;padding:8px 12px;border-left:3px solid var(--accent);background:color-mix(in srgb, var(--accent) 8%, transparent);font-size:12px;color:var(--text-muted)">
+    html += `<div class="info-box" style="margin-bottom:12px">
       業種内の欠損が多く、その業種の回帰からのみ外した説明変数（${Number(data.n_sectors_with_dropped_features)}業種）。
       業種ごとに別の β を推定するモデルのため、採用列も業種別になります（例: 銀行業に売上総利益は存在しない）。
     </div>`;
