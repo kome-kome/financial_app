@@ -108,7 +108,7 @@ def note_text(ledger: IE.IndexLedger, st: IE.IndexStatus, known_at: date) -> str
                      f"指数のウエイトを四半期ごとに段階的に下げる日程（{len(sched.steps)} 回）。")
     else:
         coef = float(sched.steps[0].coefficient) if sched.steps else None
-        parts.append(f"TOPIX 定期入替で新規採用（{source_text(origin)}）。{st.effective.isoformat()} に調整係数 "
+        parts.append(f"TOPIX に新規採用（{source_text(origin)}）。{st.effective.isoformat()} に調整係数 "
                      f"{coef:g} で組み入れ、後の定期入替で継続基準を満たせば 1.0 になる場合があります。")
     resolver = IE.PENDING_REVIEWS.get((st.review, st.kind))
     when = _review_month(ledger, resolver)

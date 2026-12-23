@@ -18,6 +18,12 @@ TOPIX 以外の指数の一覧（`index_events.CONFOUNDER_LISTS`）のうち、1
 見出し行（`コード` が 2 回出る行）の 2 つ目の `コード` の位置より左のコードを left、右を right とし、注記
 （`*` の直後がコードでない行）か次の節（`2.`）の行で読み終える。通し番号は無いので、件数と重複だけを照合する。
 
+## 通し番号の無い 1 枚の表（#1280）
+
+定期入替によらない追加の公表（`TOPIXの構成銘柄への追加について`）は、登録表の sections を `{"table": 種別}` にする。
+見出し行（`コード 銘柄名 市場 …`）の次から注記（`(注）`）の手前までを読む。通し番号が無く欠けに気づけない
+代わりに、**その間に読めない行が 1 行でもあれば止める**。注記には `TOPIX 1000` のような 4 桁が出るので読まない。
+
 ## 文字の取り出し
 
 Git for Windows 同梱の `pdftotext`（Xpdf 4.x）の `-enc UTF-8 -table` を使う。新しい Python の依存を
@@ -132,6 +138,46 @@ def parse_two_column_text(text: str, sections: Mapping) -> list:
     return out
 
 
+SINGLE_TABLE = "table"
+_TABLE_HEAD = re.compile(r"^\s*コード\s+銘柄名")
+_TABLE_ROW = re.compile(rf"^\s*([0-9][0-9A-Z]{{3}})\s+\S.*?\s({'|'.join(MARKETS)})(?:\s|$)")
+_TABLE_END = re.compile(r"^\s*[（(]\s*注\s*[）)]")
+
+
+def parse_single_table_text(text: str, sections: Mapping) -> list:
+    """通し番号の無い 1 枚の表から `[(sec_code, kind, 市場区分), ...]` を作る（#1280）。
+
+    見出し行が無い・見出しから注記までに読めない行がある・コードが重複するときは `IndexListError`。
+    """
+    lines = text.splitlines()
+    head = next((i for i, line in enumerate(lines) if _TABLE_HEAD.match(line)), None)
+    if head is None:
+        raise IndexListError("1 枚の表の見出し行（コード 銘柄名 …）が無い")
+    rows = []
+    for line in lines[head + 1:]:
+        if _TABLE_END.match(line):
+            break
+        if not line.strip():
+            continue
+        row = _TABLE_ROW.match(line)
+        if row is None:
+            raise IndexListError(f"表の中に読めない行がある: {line.strip()[:40]!r}")
+        rows.append(row.groups())
+    dup = sorted(c for c, n in Counter(code for code, _ in rows).items() if n > 1)
+    if dup:
+        raise IndexListError(f"コードが重複している {dup[:10]}")
+    return [(code, sections[SINGLE_TABLE], market) for code, market in rows]
+
+
+def parser_of(sections: Mapping):
+    """登録表の sections の書き方から、一覧の読み方を選ぶ。"""
+    if set(sections) == set(TWO_COLUMN):
+        return parse_two_column_text
+    if set(sections) == {SINGLE_TABLE}:
+        return parse_single_table_text
+    return parse_list_text
+
+
 def check_counts(key: str, parsed: Sequence, review) -> None:
     """種別ごとの件数と市場区分の内訳を登録表と照合する。"""
     got = dict(Counter(kind for _, kind, _ in parsed))
@@ -180,8 +226,7 @@ def import_review(key: str, root: Path, pdftotext: Path, *,
     actual = IE.sha256_hex(src.read_bytes())
     if actual != review.source_sha256:
         raise IndexListError(f"{key}: 元資料の sha256 が登録表と違う（{actual} / 登録表 {review.source_sha256}）")
-    parse = parse_two_column_text if set(review.sections) == set(TWO_COLUMN) else parse_list_text
-    parsed = parse(extract_text(src, pdftotext), review.sections)
+    parsed = parser_of(review.sections)(extract_text(src, pdftotext), review.sections)
     check_counts(key, parsed, review)
     data = IE.normalized_bytes((code, kind) for code, kind, _ in parsed)
     return data, IE.sha256_hex(data)

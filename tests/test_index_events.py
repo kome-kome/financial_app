@@ -24,7 +24,7 @@ PREREG = ROOT / "docs" / "prereg" / "index-event-2026.md"
 
 # ── 架空の一覧 ────────────────────────────────────────────────────────────────
 # 2022 の指定 5 社 → 2023 の再評価で解除 1・継続 3（1006 は 1005 の承継先）・1004 は上場廃止等。
-# 2026 は新規追加 2001・移行措置 1001・継続 3001。
+# 2026 は新規追加 2001・移行措置 1001・継続 3001。2026-11 の定期入替によらない追加は 4001。
 
 LISTS = {
     "topix-2022-10": [("1001", "transition"), ("1002", "transition"), ("1003", "transition"),
@@ -33,16 +33,18 @@ LISTS = {
                              ("1006", "transition")],
     "topix-2026-10": [("2001", "new_add"), ("1001", "transition"),
                       ("2001", "constituent"), ("1001", "constituent"), ("3001", "constituent")],
+    "topix-2026-11-add": [("4001", "new_add")],
 }
 COUNTS = {
     "topix-2022-10": {"transition": 5},
     "topix-2023-10-review": {"released": 1, "transition": 3},
     "topix-2026-10": {"new_add": 1, "transition": 1, "constituent": 3},
+    "topix-2026-11-add": {"new_add": 1},
 }
 REVIEWS = {k: r._replace(counts=COUNTS[k], market_counts={}) for k, r in IE.REVIEWS.items()}
 DELISTED = {"d1": (IE.Delisted("1004", "架空A"),), "d2": None}
 SUCCESSIONS = {"d1": (IE.Succession("1005", "1006", False, "架空"),)}
-SEC_TO_EC = {s: f"E{s}" for s in ("1001", "1002", "1003", "1004", "1005", "1006", "2001", "3001")}
+SEC_TO_EC = {s: f"E{s}" for s in ("1001", "1002", "1003", "1004", "1005", "1006", "2001", "3001", "4001")}
 
 
 def build(lists=None, sec_to_ec=None, **kw):
@@ -136,12 +138,15 @@ class TestRegistry:
         assert IE.STEPS_2022[-1].coefficient == 0 and IE.STEPS_2026[-1].coefficient == 0
         released = IE.SCHEDULES[("topix-2023-10-review", "released")].steps
         assert [float(s.coefficient) for s in released] == [0.9, 0.8, 0.7, 0.6, 0.7, 0.8, 0.9, 1.0]
-        assert IE.SCHEDULES[("topix-2026-10", "new_add")].steps[0].coefficient == Fraction(3, 4)
+        for review in ("topix-2026-10", "topix-2026-11-add"):
+            assert IE.SCHEDULES[(review, "new_add")].steps[0].coefficient == Fraction(3, 4)
 
     def test_review_effective_is_first_step(self):
         assert IE.REVIEWS["topix-2022-10"].effective == IE.STEPS_2022[0].effective_on
         assert IE.REVIEWS["topix-2023-10-review"].effective == IE.STEPS_2022[4].effective_on
         assert IE.REVIEWS["topix-2026-10"].effective == IE.STEPS_2026[0].effective_on
+        # 定期入替によらない追加は、公表文の追加日がそのまま係数の始まる日になる
+        assert IE.SCHEDULES[("topix-2026-11-add", "new_add")].steps[0].effective_on == date(2026, 11, 30)
 
     def test_pending_reviews_resolve_to_known_dates(self):
         for (review, kind), resolver in IE.PENDING_REVIEWS.items():
@@ -261,6 +266,28 @@ class TestStatusAt:
         st = IE.status_at(ledger, "E3001", date(2026, 11, 2), date(2026, 11, 2))
         assert (st.kind, st.group, st.coefficient) == ("continuing", "other", 1.0)
         assert IE.status_at(ledger, "E3001", date(2028, 10, 31), date(2028, 10, 31)).coefficient is None
+
+    def test_addition_outside_the_regular_review(self, ledger):
+        """定期入替によらない追加（#1280）。引け後の公表なので翌日から見え、反映日から係数 0.75。"""
+        def at(d):
+            st = IE.status_at(ledger, "E4001", d, d)
+            return st.kind, st.status, st.group, st.coefficient
+        assert IE.status_at(ledger, "E4001", date(2026, 11, 9), date(2026, 11, 9)) == IE.UNKNOWN
+        assert at(date(2026, 11, 10)) == ("new_add", "announced", "new_add", 1.0)
+        assert at(date(2026, 11, 27)) == ("new_add", "announced", "new_add", 1.0)
+        assert at(date(2026, 11, 30)) == ("new_add", "in_effect", "new_add", 0.75)
+        assert at(date(2028, 10, 31)) == ("new_add", "pending", "new_add", None)
+        st = IE.status_at(ledger, "E4001", date(2026, 11, 30), date(2026, 11, 30))
+        assert (st.review, st.announced, st.effective, st.schedule_confirmed) == \
+            ("topix-2026-11-add", date(2026, 11, 9), date(2026, 11, 30), True)
+
+    def test_a_later_addition_does_not_change_the_other_companies(self, ledger):
+        """新しい公表に載らない社は、その社が載った最新の公表（定期入替）のまま答える。"""
+        d = date(2026, 12, 1)
+        assert {ec: IE.status_at(ledger, ec, d, d).review for ec in ("E1001", "E2001", "E3001")} == \
+            {ec: "topix-2026-10" for ec in ("E1001", "E2001", "E3001")}
+        assert IE.members(ledger, "topix-2026-10", "new_add") == frozenset({"E2001"})
+        assert IE.members(ledger, "topix-2026-11-add", "new_add") == frozenset({"E4001"})
 
     def test_not_in_any_list_is_unknown(self, ledger):
         assert IE.status_at(ledger, "E9999", date(2026, 11, 2), date(2026, 11, 2)) == IE.UNKNOWN

@@ -19,19 +19,22 @@ import index_event_notes as N  # noqa: E402
 import index_events as IE  # noqa: E402
 
 # 2022 の指定 2 社（2023 の再評価で 1001 は解除・1002 は継続）。2026 は新規追加 2001・移行措置 2002・継続 3001。
+# 2026-11 の定期入替によらない追加は 4001。
 LISTS = {
     "topix-2022-10": [("1001", "transition"), ("1002", "transition")],
     "topix-2023-10-review": [("1001", "released"), ("1002", "transition")],
     "topix-2026-10": [("2001", "new_add"), ("2002", "transition"),
                       ("2001", "constituent"), ("2002", "constituent"), ("3001", "constituent")],
+    "topix-2026-11-add": [("4001", "new_add")],
 }
 COUNTS = {
     "topix-2022-10": {"transition": 2},
     "topix-2023-10-review": {"released": 1, "transition": 1},
     "topix-2026-10": {"new_add": 1, "transition": 1, "constituent": 3},
+    "topix-2026-11-add": {"new_add": 1},
 }
 REVIEWS = {k: r._replace(counts=COUNTS[k], market_counts={}) for k, r in IE.REVIEWS.items()}
-SEC_TO_EC = {s: f"E{s}" for s in ("1001", "1002", "2001", "2002", "3001")}
+SEC_TO_EC = {s: f"E{s}" for s in ("1001", "1002", "2001", "2002", "3001", "4001")}
 TODAY = date(2026, 10, 22)
 
 
@@ -80,6 +83,15 @@ class TestRowNote:
         assert "調整係数 0.75 で組み入れ" in n["note"]
         assert "2028-10 の見直しの結果によって" in n["note"]
 
+    def test_addition_outside_the_regular_review_is_not_called_a_regular_one(self, ledger):
+        """定期入替によらない追加（#1280）。事実と違う「定期入替で採用」と書かない。"""
+        on = date(2026, 12, 1)
+        n = N.row_note(ledger, "E4001", on, on)
+        assert (n["label"], n["kind"], n["status"]) == ("TOPIX新規", "new_add", "in_effect")
+        assert n["note"].startswith("TOPIX に新規採用（出典: JPX「TOPIXの構成銘柄への追加について」2026-11-09 公表）。"
+                                    "2026-11-30 に調整係数 0.75 で組み入れ")
+        assert "定期入替で新規採用" not in n["note"]
+
     @pytest.mark.parametrize("ec", ["E3001", "E1001", "E1002", "E9999"])
     def test_continuing_released_excluded_and_unknown_get_no_note(self, ledger, ec):
         assert N.row_note(ledger, ec, TODAY, TODAY) is None
@@ -118,7 +130,7 @@ def _all_texts(ledger) -> list:
     texts = [N.BANNER_NO_LEDGER, N.IMPACT_NOTE, N.UNCONFIRMED_NOTE, *N.DISPLAY_KINDS.values()]
     cases = [("E2002", TODAY, TODAY), ("E2001", TODAY, TODAY), ("E2002", date(2027, 11, 1), date(2027, 11, 1)),
              ("E1002", date(2023, 3, 1), date(2023, 3, 1)), ("E1001", date(2023, 3, 1), date(2023, 3, 1)),
-             ("E1002", date(2025, 6, 1), date(2023, 3, 1))]
+             ("E1002", date(2025, 6, 1), date(2023, 3, 1)), ("E4001", date(2026, 12, 1), date(2026, 12, 1))]
     for ec, on, known in cases:
         n = N.row_note(ledger, ec, on, known, with_schedule=True)
         assert n is not None, (ec, on)

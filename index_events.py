@@ -127,6 +127,19 @@ REVIEWS: dict = {
         confirmed=True,
         basis="TOPIX初回定期入替における選定結果及び構成銘柄一覧（2026-10-07 公表）。"
               "#1002 でユーザーが DL・取得元 URL は未記録"),
+    # 定期入替によらない追加（#1280）。公表 1 本を 1 件で持つ。3 社とも 2026-10 中にプライムへ市場区分を変更した社
+    "topix-2026-11-add": Review(
+        announced=date(2026, 11, 9), after_close=True, effective=date(2026, 11, 30),
+        source="raw/ni.news_j_20261120.pdf",
+        source_sha256="7d214b2e58bb638650f1d16c2d656fe5b83af88991fcc2667695297002fea8c4",
+        source_url="https://www.jpx.co.jp/news/6030/t13vrt000002ke35-att/ni.news_j.pdf",
+        sections={"table": "new_add"},
+        counts={"new_add": 3},
+        market_counts={"new_add": {"プライム": 3, "スタンダード": 0, "グロース": 0}},
+        normalized_sha256="a4a4308390ce87eae077604913a0395f1c4a4c69b6b62c6a7524c8808720d855",
+        confirmed=True,
+        basis="TOPIXの構成銘柄への追加について（2026-11-09 公表）。係数は公表文に無く、算出要領 TOPIX 編"
+              " 2026-10-01 版 3.(3)a（2026-10 以前の市場区分の変更は調整係数を乗じて組み入れる）による"),
 }
 
 
@@ -205,6 +218,7 @@ STEPS_2026: tuple = tuple(Step(m, d, 1 - m * STEP_2026, "primary") for m, d in (
 ))
 
 # 新規採用は浮動株比率 × 調整係数 0.75 で組み入れ、後の定期入替で継続基準を満たせば解除（1.0 へ）。
+# 定期入替によらない追加も同じ（算出要領 TOPIX 編 Ⅱ.1 が 0.75 と定義し、3.(3)a・b が組入れに乗じる）。
 NEW_ADD_COEFFICIENT = Fraction(3, 4)
 
 # {(公表, 種別): 係数の道筋}。種別 `continuing` は 2026 の構成銘柄のうち新規追加でも移行措置でもない社。
@@ -217,6 +231,9 @@ SCHEDULES: dict = {
     ("topix-2026-10", "new_add"):
         Schedule("topix-2026-10", (Step(1, STEPS_2026[0].effective_on, NEW_ADD_COEFFICIENT, "primary"),)),
     ("topix-2026-10", "continuing"): Schedule("topix-2026-10", ()),
+    ("topix-2026-11-add", "new_add"):
+        Schedule("topix-2026-11-add",
+                 (Step(1, REVIEWS["topix-2026-11-add"].effective, NEW_ADD_COEFFICIENT, "primary"),)),
 }
 
 
@@ -247,6 +264,7 @@ PENDING_REVIEWS: dict = {
     ("topix-2026-10", "transition"): "topix-2027-10-review",
     ("topix-2026-10", "new_add"): "topix-2028-10",
     ("topix-2026-10", "continuing"): "topix-2028-10",
+    ("topix-2026-11-add", "new_add"): "topix-2028-10",
 }
 
 
