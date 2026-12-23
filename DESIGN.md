@@ -229,8 +229,8 @@ description: 暗色基調の業務画面に、操作と技術版は紫・入門�
 |---|---|
 | [tests/test_templates_a11y.py](tests/test_templates_a11y.py) | 全画面が両テーマのトークンを持つ／`--text-muted` の対比が4つの面で AA 以上／`outline` を消さない／`:focus-visible` の紫の枠がある／11px の床（SVG の `font-size` 属性と `font:` の短縮形を含む・#1387。viewBox を固定して幅 100% で伸縮させる SVG が無い・#1395）／`.term`・`.gloss` がキーボードで開き、右端では左へ開く（`placeTip` は common.js だけ）／`showNotif` を呼ぶ画面にトーストの CSS がある／9枚のトークン2ブロックが同一（#1132）／JS の inline style と色の値・テンプレートの属性と style に直書きの色が無い／JS のテンプレート文字列への `${cssVar(…)}` の焼き込みと `element.style` への `cssVar(…)` の代入が無い（#1394）／JS に `rgb`・`rgba` の数値の直書きが無く、グラフを描く関数が描き直しを登録している（分析画面 #1396・企業画面 #1401）／`onThemeChange` が API を取り直さない（例外は理由付き・#1397）／グラフの系列色が両テーマで 4.5:1 以上（#1266）／分析画面のラベルが欄と結ばれ、本文へのスキップリンク・サイドバーの `aria-current`・結果の行のボタンと企業リンクがある（#1176）／全画面でカードの題が見出しのタグ・並べ替えの見出しがボタン／朝の判定とホームの鮮度が読み上げに伝わる（#1544） |
 | [tests/test_templates_nav.py](tests/test_templates_nav.py) | 全テンプレートがナビ有り・無しに分類済み／ナビのマークアップが `.active` 以外同一／`.active` は自分だけ／`.gnav*` の CSS がある／リンク先が実在する |
-| [tests/test_guide_links.py](tests/test_guide_links.py) | `/guide#…` のリンクが全部実在する／全プラグインに /guide の節がある／各画面の「この画面の見方」が自分の節を指し、`.help-link` の CSS がある |
+| [tests/test_guide_links.py](tests/test_guide_links.py) | `/guide#…` のリンクが全部実在する／全プラグインに /guide の節がある／各画面の「この画面の見方」が自分の節を指し、`.help-link` の CSS がある／/guide の表の 1 列目が、狭い幅で 2 列目を押しつぶさない長さ（#1540） |
 | [tests/test_security_headers.py](tests/test_security_headers.py) | テンプレートと JS が組み立てる HTML にインラインのスクリプト・イベントハンドラが無い／外部の `<script src>` が無い（CSP は `script-src 'self'`、`<style>` のために `style-src` だけ `'unsafe-inline'` を残す） |
-| [tests/test_design_scale.py](tests/test_design_scale.py) | 全画面（JS を含む）の角の丸みが「Shapes」の段の中・色付きの左帯が決めた部品だけ（#1544）／/guide の表の 1 列目が、狭い幅で説明の列を押しつぶさない長さ／分析画面にグラデーションが無い／CSV のボタンの文言が1つ／バリュエーション分析の実行ボタンが通常の大きさ／ロック演出の CSS が無い／★ の注意が業種別OLS の結果が無いときだけ出る（#1177） |
+| [tests/test_design_scale.py](tests/test_design_scale.py) | 全画面（JS を含む）の角の丸みが「Shapes」の段の中・色付きの左帯が決めた部品だけ（#1544）／分析画面にグラデーションが無い／CSV のボタンの文言が1つ／バリュエーション分析の実行ボタンが通常の大きさ／ロック演出の CSS が無い／★ の注意が業種別OLS の結果が無いときだけ出る（#1177） |
 
 **照合されていないこと**: 部品の CSS が画面間で同じであることは、どのテストも見ていない。トークンを変えるときは9枚すべてを同じように直す（同一性はテストが照合する）。

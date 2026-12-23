@@ -7,7 +7,6 @@
 - 進捗バーだけグラデーションを持っていた（DESIGN.md「飾りの色・グラデーション・影は持たない」）
 - CSV のボタンが「CSV出力」と「CSVダウンロード」で混在、バリュエーション分析の実行ボタンだけ小さい（btn-sm）
 - 撤去したロック演出の CSS（`.locked`）が残っていた
-- 入門の解説の表は 1 列目を折らないので、長い見出しが狭い幅で説明の列を押しつぶしていた
 - おすすめタブの「★ 業種別OLS を先に実行すると…」が、夜間が計算済みのときも常に出ていた
 
 テンプレートと静的 JS をファイルとして読むだけで、アプリも DB も起動しない。
@@ -88,25 +87,6 @@ def test_left_bar_detector_catches_the_old_forms():
 
 def test_analysis_page_has_no_gradients():
     assert "gradient(" not in _read(ANALYSIS_HTML)
-
-
-# 幅 375px の本文は約 300px。1 列目の字（13px）がこれより長いと、説明の列が半分を割る
-GUIDE_LABEL_MAX_EM = 10
-
-
-def _em(text):
-    return sum(0.55 if ord(c) < 0x250 else 1 for c in text)
-
-
-def test_guide_table_labels_leave_room_for_the_text():
-    """ページは横にはみ出さず、表の中だけが潰れるので、はみ出しを測る確認では気づけない（#1544）。"""
-    html = _read(os.path.join(BASE_DIR, "templates", "guide.html"))
-    assert "td:first-child{white-space:nowrap}" in html, "1 列目を折るようになったら、このテストは要らない"
-    cells = re.findall(r"<tr>\s*<td[^>]*>(.*?)</td>", html, flags=re.S)
-    assert len(cells) >= 20, f"表の 1 列目を拾えない（{len(cells)} 件）"
-    lines = [re.sub(r"<[^>]+>", "", part).strip() for c in cells for part in re.split(r"<br\s*/?>", c)]
-    long = [x for x in lines if _em(x) > GUIDE_LABEL_MAX_EM]
-    assert not long, f"1 列目が長すぎる（<br> で分けるか短くする）: {long}"
 
 
 def test_csv_buttons_share_one_label():
