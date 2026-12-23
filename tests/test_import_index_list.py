@@ -2,8 +2,9 @@
 
 検体は `pdftotext -enc UTF-8 -table`（Xpdf 4.00）の実出力から**見出しと書式だけ**を写したもの
 （2026-10-21 に写した。元資料の sha256: 2026 一覧 7c8f87a3…d13d / 2023 一覧 cce5a965…9bfb /
-2022 一覧 b3005c8d…c9c2）。JPX の資料は無断転載不可なので、銘柄のコードと名前はすべて架空にして
-並びを写さない。実ファイルが要るテストは、ファイルか `pdftotext` が無ければ skip する（CI には無い）。
+2022 一覧 b3005c8d…c9c2。1 枚の表は 2026-12-24 に写した・7d214b2e…a8c4）。JPX の資料は無断転載不可なので、
+銘柄のコードと名前はすべて架空にして並びを写さない。実ファイルが要るテストは、ファイルか `pdftotext` が
+無ければ skip する（CI には無い）。
 """
 from __future__ import annotations
 
@@ -178,6 +179,58 @@ class TestTwoColumn:
     def test_registry_of_routes_confounder_keys(self):
         assert M.registry_of("growth250-2026-10") is IE.CONFOUNDER_LISTS
         assert M.registry_of("topix-2026-10") is IE.REVIEWS
+
+
+# 通し番号の無い 1 枚の表（#1280）の検体。架空の社で、見出し・空行・全角の社名・注記の書き方だけを写す
+SINGLE = """     TOPIXの構成銘柄への追加について
+
+                                                                     2026年11月9日
+
+ＪＰＸ総研は、2026年11月30日から、以下の銘柄をTOPIXの構成銘柄に追加します。
+
+コード   銘柄名                                          市場          業種     ニューインデックス区分
+
+9901  ＡＢ　ｋａｋｕ  プライム                                    不動産業   Small 2
+
+990A  架空ホールディングス           スタンダード                                   情報・通信業  Small 2
+
+(注） ニューインデックス区分欄には、「Core30」、「Small 1」、「Small 2」のいずれかを記載します。
+
+      ・Small 1… TOPIX Small、 TOPIX 1000、TOPIX Small500
+"""
+SINGLE_SECTIONS = {"table": "new_add"}
+
+
+class TestSingleTable:
+    def test_rows_between_the_header_and_the_note_are_read(self):
+        """本文の年（2026）と注記の `TOPIX 1000` をコードと読まない。"""
+        assert M.parse_single_table_text(SINGLE, SINGLE_SECTIONS) == [
+            ("9901", "new_add", "プライム"), ("990A", "new_add", "スタンダード")]
+
+    @pytest.mark.parametrize("old, new", [
+        ("990A  架空", "99X  架空"),                 # コードが崩れた行
+        ("スタンダード    ", "          "),          # 市場区分が無い行
+        ("(注） ", "備考 "),                         # 注記の書き方が変わって読み終える所が分からない
+    ])
+    def test_an_unreadable_line_in_the_table_raises(self, old, new):
+        """通し番号が無く欠けに気づけないので、読み飛ばさずに止める。"""
+        assert SINGLE.count(old) == 1
+        with pytest.raises(M.IndexListError, match="読めない行"):
+            M.parse_single_table_text(SINGLE.replace(old, new), SINGLE_SECTIONS)
+
+    def test_duplicate_code_raises(self):
+        with pytest.raises(M.IndexListError, match="重複"):
+            M.parse_single_table_text(SINGLE.replace("990A", "9901"), SINGLE_SECTIONS)
+
+    def test_missing_header_raises(self):
+        with pytest.raises(M.IndexListError, match="見出し"):
+            M.parse_single_table_text(SINGLE.replace("銘柄名", "名称"), SINGLE_SECTIONS)
+
+    def test_the_reader_is_chosen_from_the_registry(self):
+        chosen = {key: M.parser_of(r.sections) for key, r in {**IE.REVIEWS, **IE.CONFOUNDER_LISTS}.items()}
+        assert chosen["topix-2026-11-add"] is M.parse_single_table_text
+        assert chosen["topix-2026-10"] is M.parse_list_text
+        assert chosen["growth250-2026-10"] is M.parse_two_column_text
 
 
 class TestCheckCounts:

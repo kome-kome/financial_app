@@ -296,7 +296,7 @@ DBテーブル定義・upsert。主要テーブル（Company / FinancialRecord /
 
 ## `index_events.py`
 
-**指数イベント台帳**（#1003・[ADR-0068](adr/0068-index-events-live-apart-from-corporate-actions.md)）。TOPIX の移行措置・新規採用・2022 前例の段階的ウエイト低減を、JPX の公式一覧の登録表（`REVIEWS`・公表日・反映日・件数・元資料と正規化 CSV の sha256）と係数の道筋（`SCHEDULES`・`1 - m*step` の式・日付ごとの根拠）から公表日 as-of で時点再現する。入口は `load_ledger(db)`（`.index_lists/<公表>.csv` と企業表を読む。ファイルが無ければ `ok=False`）、問い合わせは `status_at(ledger, ec, on, known_at)` / `group_labels` / `panel_index_status` / `members`、次の見直しは `next_review_expected()`。件数・前後の一覧の差（`DELISTED_DURING` の d1 と `CODE_SUCCESSIONS`）・突合率 98%（一覧ごと）が合わなければ例外。**F・TTM・`tradable_filters` へは流さない**（`corporate_actions` / `ttm_composite` / `database` は import しない・テストで固定）。一覧は `scripts/import_index_list.py` が作る
+**指数イベント台帳**（#1003・[ADR-0068](adr/0068-index-events-live-apart-from-corporate-actions.md)）。TOPIX の移行措置・新規採用・2022 前例の段階的ウエイト低減を、JPX の公式一覧の登録表（`REVIEWS`・公表日・反映日・件数・元資料と正規化 CSV の sha256）と係数の道筋（`SCHEDULES`・`1 - m*step` の式・日付ごとの根拠）から公表日 as-of で時点再現する。定期入替によらない追加（#1280）も公表 1 本を 1 項目で持ち、種別 `new_add`・係数 0.75 は定期の新規採用と同じ。入口は `load_ledger(db)`（`.index_lists/<公表>.csv` と企業表を読む。ファイルが無ければ `ok=False`）、問い合わせは `status_at(ledger, ec, on, known_at)` / `group_labels` / `panel_index_status` / `members`、次の見直しは `next_review_expected()`。件数・前後の一覧の差（`DELISTED_DURING` の d1 と `CODE_SUCCESSIONS`）・突合率 98%（一覧ごと）が合わなければ例外。**F・TTM・`tradable_filters` へは流さない**（`corporate_actions` / `ttm_composite` / `database` は import しない・テストで固定）。一覧は `scripts/import_index_list.py` が作る
 
 種別: バックエンド ／ 依存先: 標準ライブラリのみ（I/O は database・panel は pandas を遅延 import）
 
