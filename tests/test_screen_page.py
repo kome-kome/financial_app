@@ -10,17 +10,15 @@ URL に残す状態は `tests/test_url_state.py`。
 from __future__ import annotations
 
 import json
-import os
 import random
 import re
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
 
 import api  # noqa: F401  （先に読む。routers.market を単独で読むと循環になる）
 from routers import market
+from tests import page_js
 
 ROOT = Path(__file__).resolve().parent.parent
 JS = (ROOT / "static" / "js" / "collection.js").read_text(encoding="utf-8")
@@ -30,11 +28,7 @@ TAB = HTML[HTML.index('<div id="tab-screen"'):HTML.index("<!-- 実行前の確�
 
 
 def _source(name: str) -> str:
-    """collection.js から、関数か定数を 1 つ分だけ切り出す。"""
-    m = (re.search(rf"^(?:async )?function {name}\(.*?^\}}", JS, flags=re.S | re.M)
-         or re.search(rf"^const {name} = .*?;", JS, flags=re.S | re.M))
-    assert m, f"collection.js に {name} が無い"
-    return m.group(0)
+    return page_js.source("collection.js", name)
 
 
 SORT_COLUMNS = re.findall(r"^\s*(\w+):\s*\{name:", _source("SCREEN_SORTS"), flags=re.M)
@@ -73,15 +67,8 @@ console.log(JSON.stringify(out));
 
 @pytest.fixture(scope="module")
 def ran() -> tuple[list[dict], dict]:
-    node = shutil.which("node")
-    if node is None:
-        # 飛ばしたまま緑にすると、並べ替えを誰も確かめていないことに気づけない
-        assert not os.environ.get("CI"), "CI の機械に node が無い（並べ替えの答えを確かめられない）"
-        pytest.skip("この PC に node が無い（CI で動かす）")
     rows = _rows()
-    done = subprocess.run([node, "-"], input=_harness(rows), capture_output=True, encoding="utf-8", timeout=30)
-    assert done.returncode == 0, done.stderr
-    return rows, json.loads(done.stdout)
+    return rows, page_js.run(_harness(rows))
 
 
 class TestSorting:

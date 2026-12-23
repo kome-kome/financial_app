@@ -29,6 +29,8 @@ const OUTCOME = {
   empty: ['空振り', 'st-idle'],
   gave_up: ['見送り（門）', 'st-warn'],
 };
+// 見るログの名前を添える結果（#1544）
+const STOPPED = ['failed', 'timeout', 'interrupted', 'gave_up'];
 const STATE = {
   running: ['実行中', 'st-running'],
   waiting: ['待機中', 'st-wait'],
@@ -95,7 +97,7 @@ function stepLine(s) {
 
 // ── いま ─────────────────────────────────────────────────────────────
 
-function nowCard(b, nowT) {
+function nowCard(b, nowT, runbookUrl) {
   const fp = b.footprint || {};
   const lines = [];
   let cls = '';
@@ -126,6 +128,9 @@ function nowCard(b, nowT) {
       + `${tag(OUTCOME[prev.outcome] || OUTCOME.empty)}${prev.trial ? ' <span class="st st-idle">試し実行</span>' : ''}</div>`);
     const bad = failedSteps(prev);
     if (bad.length) lines.push(`<div class="now-sub">止まったステップ: ${esc(bad.map(stepLine).join('・'))}</div>`);
+    if (prev.file && (b.state === 'stale' || STOPPED.includes(prev.outcome))) {
+      lines.push(`<div class="now-sub">見るログ: <code>.logs/${esc(prev.file)}</code></div>`);
+    }
     if (!cls && !prev.trial && prev.outcome === 'failed') cls = 'is-bad';
     if (!cls && !prev.trial && ['timeout', 'interrupted', 'gave_up'].includes(prev.outcome)) cls = 'is-warn';
   } else if (fp.last_run && b.state !== 'running') {
@@ -138,6 +143,10 @@ function nowCard(b, nowT) {
     if (!cls) cls = fp.level === 'warn' ? 'is-warn' : 'is-bad';
     lines.push(`<div class="now-sub">足跡 ${tag(LEVEL[fp.level] || LEVEL.unknown)} 最後に成功 <span class="nowrap">${fmtJst(ms(fp.last_success))}</span></div>`);
   }
+  // 止まった事実だけで終わらせない（#1544）。閲覧専用の環境はサーバーが URL を外すので、リンクも出ない（#733）
+  if (['is-bad', 'is-warn'].includes(cls) && /^https?:\/\//.test(runbookUrl || '')) {
+    lines.push(`<a class="now-fix" href="${esc(runbookUrl)}" target="_blank" rel="noopener">復旧手順を見る</a>`);
+  }
   lines.push(`<div class="now-sub">次 <span class="nowrap">${fmtJst(ms(b.next_at))}</span>（${esc(b.schedule || '—')}・窓 ${fmtDur(b.window_min)}）</div>`);
   return `<div class="now-card ${cls}">
     <div class="now-head"><span class="now-name">${esc(b.label)}</span>${tag(STATE[b.state] || STATE.idle)}</div>
@@ -147,7 +156,7 @@ function nowCard(b, nowT) {
 
 function renderNow(ov) {
   const nowT = ms(ov.now);
-  document.getElementById('now-grid').innerHTML = ov.batches.map(b => nowCard(b, nowT)).join('');
+  document.getElementById('now-grid').innerHTML = ov.batches.map(b => nowCard(b, nowT, ov.runbook_url)).join('');
 }
 
 // ── タイムライン ─────────────────────────────────────────────────────────

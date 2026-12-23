@@ -1,11 +1,13 @@
 """全バッチの概観（`batch_status`）・状態 md・暦の図・`GET /api/batch/overview` のテスト。
 
-守るのは5点:
+守るのは7点:
   1. 概観は `WATCHED` の全バッチを同じ順で返し、ログ・マーカー・足跡・日中キューを1つにまとめる
   2. ログもマーカーも無い環境（Render の写し）でも落ちず、足跡だけで組み立てる（`local: False`）
   3. 状態 md が書けなくても**バッチは落ちない**（`run_batch` は警告1行で続ける）
   4. DEPLOYMENT.md の暦の図は `python -m batch_status --calendar` の出力と一致する（貼り直し忘れを拾う）
   5. API は読むだけで、同じ概観を返す
+  6. 止まったバッチのカードに、見るログの名前と復旧手順への入口が出る（#1544）
+  7. 入口の行き先（DEPLOYMENT.md の先頭）に、失敗したときの手順がある
 
 ログ・マーカーの置き場所は conftest の `batch_activity_sandbox` が tmp へ向けている。
 """
@@ -28,6 +30,8 @@ import batch_status  # noqa: E402
 from batch_freshness import WATCHED  # noqa: E402
 from scripts import batch_common as bc  # noqa: E402
 from scripts import batch_gate  # noqa: E402
+from routers.morning import RUNBOOK_URL  # noqa: E402
+from tests import page_js  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 # conftest は各テストの前に `write_status_md` を止める。収集時（fixture より前）に本物を掴んでおく
@@ -281,6 +285,11 @@ class TestOverviewEndpoint:
         assert [b["label"] for b in body["batches"]] == [w.label for w in WATCHED]
         assert "writes_blocked" in body
 
+    @pytest.mark.parametrize("blocked, url", [(False, RUNBOOK_URL), (True, None)])
+    def test_the_recovery_link_is_dropped_where_nothing_can_be_fixed(self, api_db, monkeypatch, blocked, url):
+        monkeypatch.setattr(api, "writes_blocked", lambda: blocked)
+        assert client.get("/api/batch/overview").json()["runbook_url"] == url
+
     def test_local_returns_runs_and_queue(self, api_db, monkeypatch):
         directory = batch_activity.LOG_DIR
         _nightly_log(directory)
@@ -293,3 +302,84 @@ class TestOverviewEndpoint:
     def test_page_is_served(self):
         r = client.get("/batches")
         assert r.status_code == 200 and "/static/js/batches.js" in r.text
+
+
+FRESH = {"nightly_last_run": "2026-12-20T08:50:38+00:00", "nightly_last_success": "2026-12-20T08:50:38+00:00"}
+
+
+def _night_card(directory, url=RUNBOOK_URL, footprints=FRESH) -> str:
+    """サーバーが返す概観をそのまま画面の関数へ渡し、夜間バッチのカードを描かせる。"""
+    ov = batch_status.build_overview(now=NOW, directory=directory, get=_get(footprints),
+                                     queue_reader=lambda: QUEUE)
+    return page_js.run("\n".join([
+        page_js.source("common.js", "esc"),
+        page_js.source("batches.js", "JST_MS", "DAY_MS", "WD", "OUTCOME", "STOPPED", "STATE", "LEVEL", "ms", "tag",
+                       "jstParts", "fmtJst", "jstDay", "fmtSpan", "fmtDur", "failedSteps", "stepLine", "nowCard"),
+        f"const ov = {json.dumps(ov)};",
+        f"console.log(JSON.stringify(nowCard(ov.batches[0], ms(ov.now), {json.dumps(url)})));",
+    ]))
+
+
+class TestTheCardSaysWhatToDoNext:
+    """「止まったステップ: scores: exit 1」で終わると、次に何を見ればよいかが分からない（#1544）。"""
+    LINK = f'href="{RUNBOOK_URL}" target="_blank" rel="noopener">復旧手順を見る</a>'
+
+    def _log(self, directory, exit_code):
+        _write_log(directory, "nightly", "20261220", [
+            "[2026-12-20T08:20:04+00:00] 夜間バッチ開始（正本=ローカル・#503）",
+            "[2026-12-20T08:20:04+00:00] START scores: スコア",
+            f"[2026-12-20T08:50:37+00:00] END   scores: exit={exit_code} (30.5分) | end",
+            "[2026-12-20T08:50:38+00:00] 夜間バッチ終了",
+        ])
+
+    @pytest.mark.parametrize("exit_code", [1, 124])
+    def test_a_stopped_step_names_the_log_and_the_way_out(self, tmp_path, exit_code):
+        self._log(tmp_path, exit_code)
+        card = _night_card(tmp_path)
+        assert f"止まったステップ: scores: exit {exit_code}" in card
+        assert "見るログ: <code>.logs/nightly_20261220.log</code>" in card and self.LINK in card
+
+    def test_a_run_that_vanished(self, tmp_path):
+        _nightly_log(tmp_path)
+        card = _night_card(tmp_path)
+        assert ".logs/nightly_20261220.log" in card and self.LINK in card
+
+    def test_a_leftover_marker(self, tmp_path):
+        """実行中の印だけが残った（プロセスが途中で落ちた）とき。"""
+        _nightly_log(tmp_path)
+        _marker(tmp_path, "nightly", NOW - timedelta(hours=1))
+        card = _night_card(tmp_path)
+        assert "残骸" in card and ".logs/nightly_20261220.log" in card and self.LINK in card
+
+    def test_an_old_footprint_has_no_log_to_read(self, tmp_path):
+        """走っていないだけなら、最後の成功のログを読ませても理由は書いていない。"""
+        self._log(tmp_path, 0)
+        old = dict.fromkeys(FRESH, "2026-12-15T08:50:38+00:00")
+        card = _night_card(tmp_path, footprints=old)
+        assert "見るログ" not in card and self.LINK in card
+
+    def test_a_healthy_batch_says_nothing(self, tmp_path):
+        self._log(tmp_path, 0)
+        card = _night_card(tmp_path)
+        assert "成功" in card and "見るログ" not in card and "復旧手順" not in card
+
+    @pytest.mark.parametrize("url", [None, "", "javascript:alert(1)"])
+    def test_no_link_without_a_web_address(self, tmp_path, url):
+        """閲覧専用の環境では URL が来ない。'#' や空のリンクを出さない。"""
+        self._log(tmp_path, 1)
+        card = _night_card(tmp_path, url=url)
+        assert "止まったステップ" in card and "<a " not in card
+
+
+class TestRecoverySection:
+    """「復旧手順を見る」はアンカー無しで DEPLOYMENT.md の先頭に着く。節を下げても、画面には何も起きない。"""
+    TEXT = (ROOT / "docs" / "DEPLOYMENT.md").read_text(encoding="utf-8")
+
+    def test_it_is_the_first_section(self):
+        assert re.findall(r"^## (.+)$", self.TEXT, flags=re.M)[0] == "バッチが失敗した・止まったとき"
+
+    def test_every_batch_has_a_command_that_exists(self):
+        section = self.TEXT.split("\n## ")[1]
+        for w in WATCHED:
+            script = f"run_{w.log_prefix}.ps1"
+            assert (ROOT / script).is_file() and f"./{script}" in section, f"{w.label}: 手で回すコマンドが無い"
