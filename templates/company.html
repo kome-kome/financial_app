@@ -81,10 +81,18 @@ a{color:inherit}
 .co-head{display:flex;align-items:baseline;gap:14px;margin-bottom:20px;flex-wrap:wrap}
 .co-name{font-size:24px;font-weight:700;color:var(--text)}
 .co-meta{font-size:12px;color:var(--text-muted);display:flex;gap:10px;flex-wrap:wrap}
-.co-meta .tag{background:var(--bg-hover);color:var(--text-secondary);padding:2px 8px;border-radius:10px}
+.co-meta .tag,.buy-checks .tag{background:var(--bg-hover);color:var(--text-secondary);padding:2px 8px;border-radius:10px}
 .co-meta .tag.code{color:var(--status-info);font-family:'Consolas','Menlo',monospace}
 /* TOPIX 移行措置・新規採用の事実の印（#1013）。警告系で、赤は使わない */
-.co-meta .tag.tag-amber{background:var(--status-warn-bg);color:var(--status-warn-text)}
+.co-meta .tag.tag-amber,.buy-checks .tag.tag-amber{background:var(--status-warn-bg);color:var(--status-warn-text)}
+/* 買う前の確認（#1540）。1 行 = 判定の札・項目・根拠。当てはまらない項目は札にしない（緑だと「買ってよい」に見える） */
+.buy-checks{padding:14px 16px;margin-bottom:12px}
+.buy-checks ul{list-style:none;margin:8px 0 10px;padding:0;display:grid;gap:8px}
+.buy-checks li{display:grid;grid-template-columns:8em 10em minmax(0,1fr);gap:4px 12px;align-items:start;font-size:12px;line-height:1.7;color:var(--text-body)}
+.buy-checks .tag{justify-self:start;font-size:11px;white-space:nowrap}
+.buy-checks .tag.tag-none{background:none;color:var(--text-muted)}
+.buy-checks .chart-note{margin:0;line-height:1.7}
+@media(max-width:640px){.buy-checks li{grid-template-columns:auto minmax(0,1fr)}.buy-checks li>:last-child{grid-column:1/-1}}
 
 /* summary cards */
 .stats-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:24px}
@@ -203,6 +211,8 @@ table.cmp tbody tr:hover td{background:var(--border-subtle)}
       <div id="co-index-event"></div>
       <div id="co-liquidity"></div>
     </div>
+
+    <div id="co-buy-checks"></div>
 
     <div class="stats-grid s10" id="summary-cards"></div>
 

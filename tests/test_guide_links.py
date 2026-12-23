@@ -9,12 +9,14 @@
 1. テンプレートと JS に書かれた `/guide#<id>` と、guide.html 内の `#<id>` がすべて実在する
 2. `plugins/*.py` の全プラグイン（`name = "..."`）に同じ id の節がある（動的リンクの受け皿）
 3. 各画面のヘッダーの「この画面の見方」が、その画面の節を指している
+4. 表の 1 列目が、スマホの幅で 2 列目の説明を潰さない長さに収まっている
 
 プラグインは import しない（重い依存を読み込まず、DB も要らない）。
 """
 import glob
 import os
 import re
+import unicodedata
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GUIDE = os.path.join(BASE_DIR, "templates", "guide.html")
@@ -34,6 +36,10 @@ HELP_LINKS = {
 MIN_EXTERNAL_LINKS = 15   # 他の画面・JS からの /guide#… （2026-11 時点で 20 本超）
 MIN_INTERNAL_LINKS = 60   # guide.html 内の #… （目次だけで 30 本超）
 MIN_PLUGINS = 10          # plugins/*.py のプラグイン（2026-11 時点で 11）
+MIN_TABLE_ROWS = 20       # guide.html の表の行（2026-12 時点で 28）
+
+# 表の 1 列目の幅の上限（半角で数える）。今の一番長いマス（26）で、幅 375px の 2 列目に 115px 残る
+MAX_FIRST_COLUMN = 28
 
 _ID_RE = re.compile(r'\bid="([^"]+)"')
 _EXTERNAL_RE = re.compile(r'/guide#([A-Za-z0-9_-]+)')
@@ -126,3 +132,17 @@ class TestScreenHelpLinks:
         assert pages == set(HELP_LINKS), (
             f"「この画面の見方」を持つ画面が HELP_LINKS と食い違う: 余分={sorted(pages - set(HELP_LINKS))} "
             f"不足={sorted(set(HELP_LINKS) - pages)}")
+
+
+class TestTablesFitPhones:
+    """1 列目は折り返さない（`td:first-child{white-space:nowrap}`）ので、長い言葉を 1 マスに並べると、
+    2 列目が潰れて読めない。`.content` がはみ出しを切るため、ページの幅を測っても気づけない（#1540）。
+    """
+
+    def test_first_column_is_short(self):
+        cells = re.findall(r"<tr>\s*<td[^>]*>(.*?)</td>", _read(GUIDE), re.S)
+        assert len(cells) >= MIN_TABLE_ROWS, "表の行を拾えていない（正規表現の空振り）"
+        lines = [re.sub(r"<[^>]+>", "", line).strip() for c in cells for line in re.split(r"<br\s*/?>", c)]
+        long = [x for x in lines
+                if sum(2 if unicodedata.east_asian_width(ch) in "WFA" else 1 for ch in x) > MAX_FIRST_COLUMN]
+        assert not long, f"解説の表の 1 列目が長すぎる（スマホで 2 列目が潰れる）: {long}"

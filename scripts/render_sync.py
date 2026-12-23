@@ -81,6 +81,7 @@ from urllib.parse import unquote, urlsplit
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+import buy_checks
 import database
 import db_egress
 import tuning_cycle
@@ -127,6 +128,13 @@ class Replica:
 _FAMILY_NOTE = ("FK で companies につながる5表。1文の TRUNCATE で空にしてコミットしてから流す"
                 "（同じトランザクションだと大きい表のぶん一時的に 117% まで膨らむ）")
 
+# 買う前の確認（`buy_checks.latest_forecasts`・#1540）が読む行＝会社ごとの、最新の決算短信の日以降の開示。
+# 短信の種類は読む側の定数から作る（ずれると、Render でだけ減配予想などの印が欠けて気づけない）。
+_BUY_CHECK_ROWS = (
+    "disc_date >= coalesce((SELECT max(d.disc_date) FROM public.statement_disclosure AS d"
+    " WHERE d.edinet_code = statement_disclosure.edinet_code AND substr(d.doc_type, 1, 2) IN ("
+    + ", ".join(f"'{p}'" for p in buy_checks.SUMMARY_PREFIXES) + ")), '')")
+
 REPLICA_PLAN: dict[str, Replica] = {
     # ── family（親が先・この並びで流す） ──
     "companies": Replica(MODE_FAMILY, note="全行。4表の FK の参照先・業種や上場状態は VIEW と画面の土台。"
@@ -140,9 +148,9 @@ REPLICA_PLAN: dict[str, Replica] = {
     "statement_disclosure": Replica(
         MODE_FAMILY,
         where=("created_at >= (SELECT max(s.created_at) FROM public.statement_disclosure AS s)"
-               " - interval '35 days'"),
-        note="Render が読むのは鮮度表示の max(created_at) だけ（run_daytime の暦の produced）。"
-             "最新から35日（会社予想の収集は月1回）だけ送り、13.9→約1 MiB にする"),
+               f" - interval '35 days' OR {_BUY_CHECK_ROWS}"),
+        note="Render が読むのは、鮮度表示の max(created_at)（run_daytime の暦の produced）と、買う前の確認の"
+             "会社ごとの最新の短信以降の行（#1540）。その2つに要る分だけ送り、13.9→約1.2 MiB にする"),
 
     # ── swap（表ごとに1トランザクション） ──
     "macro_data": Replica(MODE_SWAP, note="全行。系列ごとの窓・ベンチマーク・/api/macro/data"),

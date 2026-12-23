@@ -17,6 +17,7 @@ from sqlalchemy import String, func, inspect, literal, or_, select, text, union_
 from sqlalchemy.orm import Session
 
 import api
+import buy_checks
 import index_event_notes
 import schema_relations
 import serializers
@@ -42,6 +43,8 @@ log = logging.getLogger(__name__)
 # `/api/companies` の limit 上限（#254）。画面 JS が直書きする limit は
 # `tests/test_api.py` がこの値と照合する（超えると毎回 400 で、画面は黙って空になる・#803）。
 COMPANIES_LIMIT_MAX = 500
+# `/api/buy-checks` に一度に渡せる社数（朝の買い候補は 1 モデル 10 社）
+BUY_CHECKS_MAX = 50
 
 
 # ── DB ビューア設定 ─────────────────────────────────────────────────────────
@@ -631,10 +634,30 @@ async def get_financials(edinet_code: str, db: Session = Depends(api.get_db)):
     return {"edinet_code": edinet_code, "records": out,
             "index_event": note, "index_events": index_events,
             "liquidity": _company_liquidity(db, edinet_code),
+            # 買う前の確認 3 点（#1540）。朝の買い候補の印（/api/buy-checks）と同じ関数で、答えが食い違わない
+            "buy_checks": _company_buy_checks(db, edinet_code),
             # 市場区分は companies.market（最新の表示用・#1015）。VIEW の market は年度の行で常に空（#1472）
             "market": db.query(Company.market).filter(Company.edinet_code == edinet_code).scalar(),
             # 財務を外貨で報告する社だけ通貨コード（他は null）。画面は注記を出す（#1507）
             "reporting_currency": FOREIGN_CURRENCY_REPORTERS.get(edinet_code)}
+
+
+def _company_buy_checks(db, edinet_code: str) -> dict | None:
+    checks = buy_checks.load(db, [edinet_code]).get(edinet_code)
+    return {**checks, **buy_checks.asof(db)} if checks else None
+
+
+@router.get("/api/buy-checks")
+async def get_buy_checks(codes: str = "", db: Session = Depends(api.get_db)):
+    """買う前の確認 3 点の印（`buy_checks.py`・#1540）。`codes` は edinet_code のカンマ区切り。
+
+    朝の画面が、**表に出した社のコード**を渡す。ここで買い候補を計算し直すと約 5 秒かかり、表と違う社に
+    印が付くこともありうる。通期の決算が無い社は `checks` に入れない（画面は「未確認」と出す）。
+    """
+    ecs = codes.split(",")
+    if len(ecs) > BUY_CHECKS_MAX or not all(api._EDINET_CODE_RE.match(c) for c in ecs):
+        raise HTTPException(400, f"codes は EDINET コードのカンマ区切りで、{BUY_CHECKS_MAX} 社までです（例: E02167,E02144）")
+    return {"checks": buy_checks.load(db, ecs), **buy_checks.asof(db)}
 
 
 def _company_liquidity(db, edinet_code: str) -> dict | None:

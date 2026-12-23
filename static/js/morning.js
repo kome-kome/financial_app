@@ -321,7 +321,8 @@ function renderBuyCandidates({ key, cycle }, res, inBoth, held) {
     : '基準日 不明（スコアはあるが日付の記録が無い）';
   body.innerHTML = d.rows.map(r => {
     const tags = (inBoth.has(r.edinet_code) ? '<span class="cand-tag cand-tag-both">両方</span>' : '')
-      + (r.sec_code && held.has(r.sec_code) ? '<span class="cand-tag cand-tag-held">保有中</span>' : '');
+      + (r.sec_code && held.has(r.sec_code) ? '<span class="cand-tag cand-tag-held">保有中</span>' : '')
+      + `<span data-check="${esc(r.edinet_code)}"></span>`;
     return `<tr>
       <td class="rank-num">${Number(r.rank)}</td>
       <td class="cand-code">${esc(r.sec_code || '—')}</td>
@@ -329,6 +330,27 @@ function renderBuyCandidates({ key, cycle }, res, inBoth, held) {
       <td class="num">${fmtMu(r.mu)}</td>
     </tr>`;
   }).join('');
+}
+
+// 買う前の確認 3 点の印（buy_checks.py・#1540）。判定も文もサーバーが作り、ここは印を差し込むだけ。
+// 表に出した社のコードを渡すので、印の付く社と表の社は必ず同じ。表より後から届き、失敗しても表は残す。
+const NO_CHECK = { tags: [{ level: 'check', label: '未確認', note: '通期の決算が無いため、確かめていません' }] };
+
+async function markBuyChecks(codes) {
+  const note = document.getElementById('cand-check-note');
+  if (!codes.length) return;
+  note.textContent = '買う前の確認の印を読み込んでいます…';
+  try {
+    const d = await apiFetch(`/api/buy-checks?codes=${codes.join(',')}`);
+    document.querySelectorAll('[data-check]').forEach(el => {
+      el.innerHTML = (d.checks[el.dataset.check] || NO_CHECK).tags.map(t =>
+        `<span class="cand-tag cand-tag-${t.level === 'stop' ? 'stop' : 'check'}" title="${esc(t.note)}">${esc(t.label)}</span>`).join('');
+    });
+    note.textContent = d.note;
+  } catch (e) {
+    note.classList.add('stale-asof');
+    note.textContent = `買う前の確認の印を読めませんでした（${e.message}）。印が無くても、確認済みという意味ではありません。`;
+  }
 }
 
 function renderSellCandidates(res) {
@@ -433,6 +455,7 @@ async function loadCandidates() {
   renderBuyCandidates(CAND_MODELS[0], enet, inBoth, held);
   renderBuyCandidates(CAND_MODELS[1], gbdt, inBoth, held);
   renderSellCandidates(sell);
+  markBuyChecks([...new Set([...a, ...b])]);
   renderBaseline((await baseline)[0], [{ label: 'M-6', codes: a }, { label: 'M-2', codes: b }]);
 }
 
