@@ -436,25 +436,27 @@ JOBS: dict[str, Job] = {
     # M-2 の early stopping の検証集合を末尾の月の塊で取るか（#969）を測る道具（#976）。
     # **積むのは人**。2026-10-17 の結果（#969）と行の抽出の結果（#987）を合わせて、2026-10-18 に本番
     # （`macro_gbdt._VALID_SPLIT`）を `months` へ切り替えた（#987）。
-    # PER → 益利回り E/P（#1082・親 #950）。本番は per。`gate:fin-fill` と同じ形（M-2 は種の平均・共通域）。
+    # PER → 益利回り E/P（#1082・親 #950）。#950 で本番は E/P になった。`gate:fin-fill` と同じ形（M-2 は種の平均・共通域）。
     "gate:earnings-yield": Job(
         name="gate_earnings_yield",
         argv=("{python}", "-m", "scripts.momentum_gate", "--earnings-yield",
               "--stride", "1", "--allow-full-pull", "--refresh-cache"),
         why="M-2 / M-6 の特徴量の per を、赤字の行にも値が入る益利回り E/P（financial_metrics.earnings_yield・"
-            "per と同じ F）へ差し替えたら良くなるかを共通域で測る（#1082・#950）。広がった赤字の社は raw で読む。",
+            "per と同じ F）へ差し替える（本番・ep・#950）か、差し替えない（per）かを共通域で比べる（#1082）。"
+            "広がった赤字の社は raw で読む。",
         # 2026-10-30 日中枠の実測（並走なし・exit=0・#950）。見積りは `gate:fin-fill` の実測 36.5 分を借りていた
         # （E/P 側の学習行が約 17% 多い）。
         measured_min=46.6,
         parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
     ),
-    # 株式移転の新会社の最初の通期の前年比を前身から埋めるか（#1465）。本番は埋めない（split）。`gate:fin-fill` と同じ形。
+    # 株式移転の新会社の最初の通期の前年比を前身から埋めるか（#1465）。2026-12-18 から本番は埋める（linked）。
+    # `gate:fin-fill` と同じ形。
     "gate:fin-succession": Job(
         name="gate_fin_succession",
         argv=("{python}", "-m", "scripts.momentum_gate", "--fin-succession",
               "--stride", "1", "--allow-full-pull", "--refresh-cache"),
         why="M-2 / M-6 の入力で、株式移転の台帳（succession_ledger）の新会社の最初の通期の空欄の前年比を前身の最後の"
-            "通期から埋める（linked）と、今の本番（split）を共通域で比べる（#1465）。戻った新会社は raw で読む。"
+            "通期から埋める（本番・linked・#1465）か、空欄のまま捨てる（split）かを共通域で比べる。戻った新会社は raw で読む。"
             "前年比を1つも埋められないときは非0で止まる。4検定・alpha 0.0125。",
         # 見積り。2 条件で今の本番のパネルを組む形が同じ `gate:value-asof` の実測（2026-12-15・52.3 分）を借りた。
         measured_min=52.3,
@@ -486,14 +488,15 @@ JOBS: dict[str, Job] = {
         measured_min=52.6,
         parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
     ),
-    # 財務特徴量の列を外すか（#1145）。#950（per → E/P）のマージ後に積む＝本番の財務特徴量が決まってから測る。
+    # 財務特徴量の列を外すか（#1145）。2026-11-09 に測り、営業利益系 5 列と da_intensity を本番の既定から外した。
+    # 外す列が既定に無いので、いま積んでも組み立てで止まる（測り直すなら keep を 25 列に戻す改修が先）。
     "gate:fin-drop": Job(
         name="gate_fin_drop",
         argv=("{python}", "-m", "scripts.momentum_gate", "--fin-drop",
               "--stride", "1", "--allow-full-pull", "--refresh-cache"),
         why="M-2 / M-6 の財務特徴量 25 列から da_intensity を外す（drop_da）・営業利益系 5 列と da_intensity を外す"
-            "（drop_op_da）と、今の 25 列（keep）を共通域で比べる（#1145）。外す側は空欄の判定に使う列も減るので"
-            "母集団が広がり、広がった社（営業利益を開示しない IFRS の社など）は raw の水準と社数で読む。8検定・alpha 0.00625。",
+            "（drop_op_da）と、測った時点の本番の 25 列（keep）を共通域で比べる（#1145）。外す側は空欄の判定に使う列も"
+            "減るので母集団が広がり、広がった社（営業利益を開示しない IFRS の社など）は raw の水準と社数で読む。8検定・alpha 0.00625。",
         # 2026-11-09 日中枠の実測（exit=0・#1145）。見積り 70.0（`gate:earnings-yield` の実測 46.6 分 × 3/2）から
         # 差し替えた。3 条件とも約 21 万行（keep 206,241・drop_op_da 209,358）で、CV 1 回あたりは 10/29 の E/P 側
         # より 15〜20% 遅い（開始時の物理メモリの空きが 926MB・10/29 は 2,404MB）。
@@ -503,8 +506,8 @@ JOBS: dict[str, Job] = {
     # 割安の指標を各月末の株価で作り直すかを測った `gate:value-asof`（#1420・2026-12-15・52.3 分）は、採用になって本番を
     # 切り替えた（ADR-0089）ので退役した。分母の `fixed` はもう本番ではない。
     # M-6 のマクロ 53 列を、学習の答えから月平均を引くだけで置き換えられるか（#1421）。判定の規則は事前登録
-    # （docs/prereg/macro-demean.md）に凍結した。**積むのは、過去の行の書き戻し（#1429）と割安の指標の採否（#1420）が
-    # 決まり、採用なら本番の切り替えも済んでから**（同 §5）。
+    # （docs/prereg/macro-demean.md）に凍結した。積む条件（同 §5・過去の行の書き戻し〔#1429〕と割安の指標の採否〔#1420〕が
+    # 決まった後）はどちらも済み、2026-12-16 に測り終えた。
     "gate:macro-demean": Job(
         name="gate_macro_demean",
         argv=("{python}", "-m", "scripts.momentum_gate", "--macro-demean",
@@ -1343,7 +1346,7 @@ JOBS: dict[str, Job] = {
     # #852 の parse 修正は既存の行を直さない（NULL 補完の経路は既存値を上書きしない）。対象は
     # doc_id を持つ全行（年度行＋H1 行・数万件）で、1件1〜2秒なら十数〜20時間＝1回の窓に入らない。
     # 締切の手前で畳み、app_settings の進捗から翌日に続きを回す＝**終わるまで日数ぶん積む**。
-    # **積むのは人**（#858 で試運転の差分を読み、#859 の会計基準のマージを待ってから）。
+    # **積むのは人**（試運転の差分を読んでから。全件の 1 回目は 2026-10-10 に終わった・#858）。
     "refetch:financials": Job(
         name="refetch_financials",
         argv=("{python}", "-m", "scripts.refetch_financials", "--apply"),

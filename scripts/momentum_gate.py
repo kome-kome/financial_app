@@ -131,6 +131,20 @@ p は分母の選び方に依存しない（変わるのは差の符号と判定
 マクロを外したらモデルの前提そのものが消える（モメンタム2軸のように探索空間から落とす
 選択肢が無い）。出すのは母集団を揃えても差が残るかどうかだけである。
 
+## 交互作用モードと列数モード（`--interactions`・`--max-features`・#615）
+
+どちらも、測る意味があるのは **M-1 だけ**（交差項を作るのも、BIC で列を選ぶのも M-1 だけ。既定のモデルも
+M-1）。マクロ列を入れると、M-1 ではマクロそのものの列と「財務 × マクロ」の交差項が同時に増え、BIC が選ぶ
+列数の上限にも当たる。マクロを入れて悪化したとき、どれが原因かを分けるためのモード。モメンタムは OFF、
+マクロは ON に固定する（マクロを切ると交差項も消える）。
+
+    python -m scripts.momentum_gate --interactions
+    python -m scripts.momentum_gate --max-features 5,10,20,30,40
+
+`--interactions` は、交差項を作らない `nointer`（分母）と作る `inter` を比べる。`--max-features` は、交差項を
+作ったまま、選ぶ列数の上限だけを振る（条件名は `mf20` など）。分母は本番の上限で、振った値の中に本番の上限が
+無ければ、いちばん小さい値になる（`base_of`）。
+
 ## 行の基準モード（`--fin-rows`・#424 子3）
 
 最新業績を「直近12か月（TTM）」の行として学習パネルへ入れるか（`plugins.macro_snapshots.
@@ -296,8 +310,9 @@ OOF 予測で、画面の `mu_raw`（全データで学び直した最終モデ�
 ## 財務の空欄モード（`--fin-nan`・#938/#916）
 
 M-2 / M-6 で、財務特徴量が空欄の行を捨てずに NaN で学習へ通すか（`build_snapshots(fin_nan_ok=)`）を測る。
-本番の既定の財務特徴量は `FIN_BASE_OPTIONS` の 25 列すべてで、どれかが空欄の行は丸ごと外れる。2026-10-13 の
-実測で通期の 65% がそうで、主因は #900 の IFRS・US-GAAP の営業利益ではなく JGAAP の `rd_intensity` の空欄だった:
+本番は、既定の財務特徴量（`plugins.macro_snapshots.M2_M6_DEFAULT_FIN_FEATURES`）のどれかが空欄の行を丸ごと外す。
+既定が `FIN_BASE_OPTIONS` の 25 列すべてだった 2026-10-13（#1145 で 6 列を外す前）の実測で通期の 65% がそうで、
+主因は #900 の IFRS・US-GAAP の営業利益ではなく JGAAP の `rd_intensity` の空欄だった:
 
     drop … 財務が1つでも空欄の行を捨てる（本番の構成）＝基準
     nan  … 空欄を NaN で通す（M-2 は XGBoost が分岐で扱い、M-6 は fold 内の列平均で補完する）
@@ -365,9 +380,10 @@ blank_groups`（`OOF_CSV_COLUMNS`）で、`standard` は会計基準、`blank_gr
 ## PER → 益利回りのモード（`--earnings-yield`・#1082・親 #950）
 
 特徴量の `per` の列を、`financial_metrics.earnings_yield`（`(pl_eps ÷ stock_price) ÷ F`・per と同じ分割補正係数 F・
-赤字の行にも値が入る）に差し替えた `ep` と、本番の `per`（分母）を比べる。列の名前は `per` のままで、値の向きは
-逆（大きいほど割安）。E/P の無い行は `per` も空欄にする（2 つの量を混ぜない・`swap_per_for_earnings_yield`）。
-読み込みは本番の `plugins.macro_snapshots.load_earnings_yields`（`_FinRow` に列を足さない）。`per` 側は `ep` 側に
+赤字の行にも値が入る）に差し替えた `ep`（#950 で本番になった＝分母・`plugins.macro_snapshots.FIN_EARNINGS_YIELD`
+から取る）と、差し替えない `per` を比べる。列の名前は `per` のままで、値の向きは逆（大きいほど割安）。E/P の無い行は
+`per` も空欄にする（2 つの量を混ぜない・`swap_per_for_earnings_yield`）。読み込みは本番の
+`plugins.macro_snapshots.load_earnings_yields`（`_FinRow` に列を足さない）。`per` 側は `ep` 側に
 ほぼ含まれるので、共通域で測れるのは「赤字の行を学習に足すと、per のある社の予測がどう変わるか」で、広がった
 赤字の社は raw で読む。M-1 には渡さない（`fin_source_key`）。差し替えても per の空欄が1行も埋まらなければ CV の前に
 止まる。日中キューの名前は `gate:earnings-yield`。
@@ -376,12 +392,12 @@ blank_groups`（`OOF_CSV_COLUMNS`）で、`standard` は会計基準、`blank_gr
 
 単独の株式移転で新しい EDINET コードになった社は、新会社の最初の通期で VIEW の前年比（`rev_growth`・`eps_growth`・
 `delta_roe`）が空欄になり、M-2 / M-6 から 1〜2 年外れる。台帳（`succession_ledger.SUCCESSIONS`）の新会社だけ、その
-空欄を前身の最後の通期と比べた値で埋め、準備会社の通期（`SHELL_ROWS`）を外す `linked` と、今の本番の `split`（分母・
-`plugins.macro_snapshots.FIN_SUCCESSION` から取る）を比べる。埋める純関数（`link_successions`）と材料の読み込み
-（`load_succession_sources`）は本番から import する。`split` 側のパネルは `linked` 側にほぼ含まれるので、共通域で
-測れるのは「埋めた行を学習に足すと、ほかの社の予測がどう変わるか」で、戻った新会社の効果は raw で読む。台帳は数社
-なので差は小さいはずで、主に見るのは「悪化しないか」。前年比を1つも埋められなければ CV の前に止まる。M-1 には
-渡さない（`fin_source_key`）。日中キューの名前は `gate:fin-succession`。
+空欄を前身の最後の通期と比べた値で埋め、準備会社の通期（`SHELL_ROWS`）を外す `linked`（#1465 で本番になった＝分母・
+`plugins.macro_snapshots.FIN_SUCCESSION` から取る）と、空欄のまま捨てる `split` を比べる。埋める純関数
+（`link_successions`）と材料の読み込み（`load_succession_sources`）は本番から import する。`split` 側のパネルは
+`linked` 側にほぼ含まれるので、共通域で測れるのは「埋めた行を学習に足すと、ほかの社の予測がどう変わるか」で、
+戻った新会社の効果は raw で読む。台帳は数社なので差は小さいはずで、主に見るのは「悪化しないか」。前年比を1つも
+埋められなければ CV の前に止まる。M-1 には渡さない（`fin_source_key`）。日中キューの名前は `gate:fin-succession`。
 
 ## 構造的な空欄モード（`--fin-structural`・#1466）
 
@@ -407,11 +423,11 @@ M-1 には渡さない（`fin_source_key`）。日中キューの名前は `gate
 
 ## 財務特徴量の列を外すモード（`--fin-drop`・#1145）
 
-本番の M-2 / M-6 は財務特徴量 25 列（`FIN_BASE_OPTIONS`）が1つでも空欄の行を外す。営業利益を開示しない IFRS の社
-（日立・ソフトバンクG）と減価償却費の取れない社は、そのせいで予測が出ない。空欄の多い列を**特徴量から外した**条件を、
-今の 25 列（`keep`・分母）と比べる:
+測った時点の本番の M-2 / M-6 は、財務特徴量 25 列（`FIN_BASE_OPTIONS`）が1つでも空欄の行を外していた。営業利益を開示
+しない IFRS の社（日立・ソフトバンクG）と減価償却費の取れない社は、そのせいで予測が出なかった。空欄の多い列を
+**特徴量から外した**条件を、25 列（`keep`・分母）と比べる:
 
-    keep        … 25 列すべて（本番の構成）＝基準
+    keep        … 25 列すべて（測った時点の本番）＝基準
     drop_da     … `da_intensity` を外す
     drop_op_da  … `da_intensity` と営業利益系 5 列（`op_margin`・`op_growth`・`z_op_margin`・`delta_op_margin`・
                   `z_op_margin_sec`）を外す
@@ -517,7 +533,8 @@ rank-IC・売り側spread・上位10社超過は月内で完結するので、�
 その条件のその期の値を 0（でたらめに並べたときの平均）として数える（`flat_prediction_periods`）——外すと、順位を
 付けられなかった側の失敗が消えて有利に見える（ADR-0045 と同じ形）。
 財務の列からは月平均を引かない。引かない影響の大きさは、列の分散のうち月平均の動きが占める割合
-（`between_month_share`）を出して読む。日中キューの名前は `gate:macro-demean`（**積むのは #1420 の採否が決まってから**）。
+（`between_month_share`）を出して読む。日中キューの名前は `gate:macro-demean`（2026-12-16 に測り、
+判定は `keep`＝マクロ列を残す・#1421）。
 
 ## 規模で中立化した順位を比べるモード（`--size-neutral`・#970）
 
@@ -738,8 +755,8 @@ class Cond(NamedTuple):
     取る。`inner_cv` と同じく**パネルを動かさず**、M-6 の CV へ渡す opts にだけ効く。
 
     `valid_split`（#976）は M-2 の early stopping の検証集合の取り方。既定は本番の構成
-    （`macro_gbdt._VALID_SPLIT`・`rows`）から取る。`inner_cv` と同じく**パネルを動かさず**、M-2 の CV へ渡す
-    opts にだけ効く。
+    （`macro_gbdt._VALID_SPLIT`・#987 で `months`）から取る。`inner_cv` と同じく**パネルを動かさず**、M-2 の CV へ
+    渡す opts にだけ効く。
 
     `subsample`（#989）は M-2 の XGBoost が木ごとに抽出する学習行の割合。既定は本番の構成
     （`macro_gbdt._SUBSAMPLE`・#987 で 1.0）から取る。`valid_split` と同じく**パネルを動かさず**、M-2 の CV へ渡す
@@ -881,7 +898,7 @@ FIN_FILL_CONDS: dict[str, bool] = {"drop": False, "fill": True}
 FIN_FILL_BASE_COND = next(name for name, flag in FIN_FILL_CONDS.items() if flag == _M2M6_FIN_FILL)
 FIN_FILL_MODELS = ["xgb_m2", "elasticnet"]
 
-# PER → 益利回り E/P のモード（`--earnings-yield`・#1082・親 #950）。**基準は本番の構成**（`per`）。`ep` は
+# PER → 益利回り E/P のモード（`--earnings-yield`・#1082・親 #950）。**基準は本番の構成**（#950 で `ep`）。`ep` は
 # 特徴量の `per` の列を `financial_metrics.earnings_yield`（`(pl_eps ÷ stock_price) ÷ F`・per と同じ F）に
 # 差し替える。赤字の行（per が入らない）にも値が入るので `ep` 側のパネルは広がる＝共通域で読み、広がった社は raw の
 # 水準で読む（`--fin-fill` と同じ形）。列の名前は `per` のままで、値の向きは逆（大きいほど割安）。
@@ -918,7 +935,8 @@ FIN_PERIOD_MODELS = ["xgb_m2", "elasticnet"]
 FIN_PERIOD_GROWTH_COLUMNS = ("rev_growth", "eps_growth")
 FIN_PERIOD_BLANK_COLUMNS = ("z_roe", "z_roe_sec", "delta_roe")
 
-# 財務特徴量の列を外すモード（`--fin-drop`・#1145）。条件名は {名前: 外す列}。**基準は本番の構成**（`keep`・25 列）。
+# 財務特徴量の列を外すモード（`--fin-drop`・#1145）。条件名は {名前: 外す列}。**基準は測った時点の本番**
+# （`keep`・25 列）で、#1145 で `drop_op_da` を採ったあとの今は `build_conditions` が組み立てで止める。
 # 外す側は空欄の判定に使う列も減るので母集団が広がる＝共通域で読み、広がった社は raw の水準と社数で読む。
 # **条件は事前登録したこの3つに固定する**（列の組を足すと検定数と α が変わる）。営業利益系 5 列は IFRS で営業利益を
 # 開示しない社（#905）で、`da_intensity` は減価償却費のタグを持たない社（#1146 の後も残る分）で空欄になる。
@@ -982,8 +1000,8 @@ MACRO_DEMEAN_MIN_IC_DIFF = -0.01
 MACRO_DEMEAN_ALPHA = 0.05
 
 # M-2 の early stopping の検証集合の取り方を比べるモード（`--valid-split`・#976）。**基準は本番の構成**（M-2 本体の
-# `macro_gbdt._VALID_SPLIT`・`rows`）で、書き写さずにそこから取る。条件名は {名前: 取り方}。取り方は関数の選択肢
-# そのもので、名前には接頭辞 `valid_` を付ける——分母を名前で引く `base_of` が他のモードの条件名と取り違えない
+# `macro_gbdt._VALID_SPLIT`・#987 で `months`）で、書き写さずにそこから取る。条件名は {名前: 取り方}。取り方は関数の
+# 選択肢そのもので、名前には接頭辞 `valid_` を付ける——分母を名前で引く `base_of` が他のモードの条件名と取り違えない
 # ため（足した当時は `--inner-cv` の `rows` / `months` と衝突した・#968 で退役）。M-6・M-1 にこの軸は無いので測らない。
 VALID_SPLIT_CONDS: dict[str, str] = {f"valid_{s}": s for s in _VALID_SPLIT_CHOICES}
 VALID_SPLIT_BASE_COND = f"valid_{_M2_VALID_SPLIT}"
@@ -3397,14 +3415,15 @@ def main() -> None:
                          "VIEW は変えず、読み込んだ財務の行だけを差し替える。他モードと併用不可")
     ap.add_argument("--earnings-yield", dest="earnings_yield", action="store_true",
                     help="PER → 益利回りのモード（特徴量の per を financial_metrics.earnings_yield＝per と同じ F の E/P に"
-                         f"差し替える ep と、本番の per を共通域で比べる・#1082）。モデル既定は {','.join(EARNINGS_YIELD_MODELS)}。"
+                         f"差し替える ep と、差し替えない per を共通域で比べる・#1082。分母は本番の {EARNINGS_YIELD_BASE_COND}）。"
+                         f"モデル既定は {','.join(EARNINGS_YIELD_MODELS)}。"
                          "VIEW は変えず、読み込んだ財務の行だけを差し替える。他モードと併用不可")
     ap.add_argument("--fin-drop", dest="fin_drop", action="store_true",
                     help="財務特徴量の列を外すモード（25 列の keep と、da_intensity を外す drop_da と、営業利益系 5 列と "
                          f"da_intensity を外す drop_op_da を共通域で比べる・#1145）。モデル既定は {','.join(FIN_DROP_MODELS)}。"
                          "外す側は空欄の判定に使う列も減るので母集団が広がる。他モードと併用不可")
     ap.add_argument("--value-asof", dest="value_asof", action="store_true",
-                    help="割安の指標のモード（per（E/P）・pbr・div_yield・nc_ratio を決算期末の株価で計算した fixed＝本番と、"
+                    help="割安の指標のモード（per（E/P）・pbr・div_yield・nc_ratio を決算期末の株価で計算した fixed＝測った時点の本番と、"
                          f"各月末の株価で作り直した asof を比べる・#1420）。行は2条件で同一。モデル既定は {','.join(VALUE_ASOF_MODELS)}。"
                          f"--prereg {VALUE_ASOF_PREREG} と --prereg-sha が必須。他モードと併用不可")
     ap.add_argument("--macro-demean", dest="macro_demean", action="store_true",
@@ -3438,8 +3457,8 @@ def main() -> None:
                          "圧力日が入る行を落とす exclude_index を共通域で比べる・#1068・#1010 の (e)）。パネルと評価域は"
                          f"2条件で同一。モデル既定は {','.join(TRAIN_EXCLUDE_INDEX_MODELS)}。台帳が要る。他モードと併用不可")
     ap.add_argument("--size-neutral", dest="size_neutral", action="store_true",
-                    help="規模の中立化のモード（予測そのまま raw＝本番と、月ごとに予測を log 時価総額へ OLS で回帰した"
-                         "残差 size_neutral を共通域で比べる・#970）。CV は1回。時価総額の無い行は両条件から落とす。"
+                    help="規模の中立化のモード（予測そのまま raw＝M-2 の本番と、月ごとに予測を log 時価総額へ OLS で"
+                         "回帰した残差 size_neutral＝M-6 の本番を共通域で比べる・#970）。CV は1回。時価総額の無い行は両条件から落とす。"
                          f"モデル既定は {','.join(SIZE_NEUTRAL_MODELS)}。他モードと併用不可")
     ap.add_argument("--smoke", action="store_true", help="サンプルを間引いた短時間確認")
     ap.add_argument("--stride", type=int, default=1, help="各月のサンプル間引き幅")
