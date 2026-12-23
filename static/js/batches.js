@@ -318,8 +318,8 @@ function renderFootprints(ov) {
       <td><code>${esc(b.task_name || '—')}</code></td>
       <td>${fmtJst(ms(fp.last_run))}</td>
       <td>${fmtJst(ms(fp.last_success))}</td>
-      <td class="num">${fp.age_h === null || fp.age_h === undefined ? '—' : `${fp.age_h.toFixed(1)}時間`}</td>
-      <td class="num">${fp.stale_h === null || fp.stale_h === undefined ? '—' : `${Math.round(fp.stale_h)}時間`}</td>
+      <td class="num">${fmtHours(fp.age_h)}</td>
+      <td class="num">${fmtHours(fp.stale_h)}</td>
       <td>${tag(LEVEL[fp.level] || LEVEL.unknown)}</td>
     </tr>`;
   }).join('');

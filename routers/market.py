@@ -7,7 +7,7 @@ import csv
 import io
 import json
 import logging
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -288,7 +288,7 @@ async def get_stock_history(
     resolution=weekly: 全履歴の週次終値（全期間表示・長期用）
     """
     if not api._EDINET_CODE_RE.match(edinet_code):
-        raise HTTPException(400, "edinet_code の形式が不正です（例: E02167）")
+        raise HTTPException(400, "EDINET コードの形が違います（例: E02167）")
     if not 1 <= days <= 3650:
         raise HTTPException(400, "days は 1〜3650 の範囲で指定してください")
     if resolution not in ("daily", "weekly"):
@@ -396,9 +396,19 @@ def _batch_status(db: Session, get=None) -> dict:
     return {**summarize(snap, fmt_time=api._utc_to_jst_str), "url": RUNBOOK_URL}
 
 
+def _days_since(updated_at: Optional[datetime], now: datetime) -> Optional[int]:
+    """最後の更新から何日たったか。**日本時間の日付の差**で数える（#1544）。
+
+    24 時間刻みで数えると、前日 17:33 の更新が翌朝 06:30 でも 0 日＝「本日」になる。
+    """
+    if updated_at is None:
+        return None
+    ref = updated_at if updated_at.tzinfo else updated_at.replace(tzinfo=timezone.utc)
+    return (now.astimezone(api._JST).date() - ref.astimezone(api._JST).date()).days
+
+
 @router.get("/api/stats")
 async def get_stats(db: Session = Depends(api.get_db)):
-    from datetime import date, timezone as _tz
     n_companies   = db.query(Company).count()
     n_records     = db.query(FinancialRecord).count()
     n_stock_price = db.query(func.count(StockPriceWeekly.edinet_code)).scalar() or 0
@@ -420,10 +430,7 @@ async def get_stats(db: Session = Depends(api.get_db)):
     today = date.today()
     expected_year = today.year if today.month >= 7 else today.year - 1
 
-    days_since: Optional[int] = None
-    if last_db_update:
-        _ref = last_db_update if last_db_update.tzinfo else last_db_update.replace(tzinfo=_tz.utc)
-        days_since = (datetime.now(_tz.utc) - _ref).days
+    days_since = _days_since(last_db_update, datetime.now(timezone.utc))
     if days_since is None:
         freshness = "empty"
     elif days_since <= 2:
@@ -567,7 +574,7 @@ async def list_peers(
     if not industry:
         raise HTTPException(400, "industry を指定してください")
     if code is not None and not api._EDINET_CODE_RE.match(code):
-        raise HTTPException(400, "code の形式が不正です（例: E02167）")
+        raise HTTPException(400, "EDINET コードの形が違います（例: E02167）")
     if not (1 <= top <= 50):
         raise HTTPException(400, "top は 1〜50 の範囲で指定してください")
     # annual で絞る（#680）。同じ年度に通期行が2本ある社（決算期変更）は period_end の新しい方を採る。
@@ -612,7 +619,7 @@ async def list_peers(
 @router.get("/api/financials/{edinet_code}")
 async def get_financials(edinet_code: str, db: Session = Depends(api.get_db)):
     if not api._EDINET_CODE_RE.match(edinet_code):
-        raise HTTPException(400, "edinet_code の形式が不正です（例: E02167）")
+        raise HTTPException(400, "EDINET コードの形が違います（例: E02167）")
     # 決算期変更の年は同じ year に通期が2行ある（#1473）。期末日でも並べ、画面の「最新」を後の期にする
     records = (db.query(FinancialMetric)
                .filter_by(edinet_code=edinet_code)
@@ -1056,7 +1063,7 @@ async def db_company_drilldown(edinet_code: str, db: Session = Depends(api.get_d
     財務表の列は `financial_columns`（`_DRILLDOWN_FIN_COLUMNS`）の並びで描く。
     """
     if not api._EDINET_CODE_RE.match(edinet_code):
-        raise HTTPException(400, "edinet_code の形式が不正です（例: E02167）")
+        raise HTTPException(400, "EDINET コードの形が違います（例: E02167）")
     company = db.query(Company).filter_by(edinet_code=edinet_code).first()
     if not company:
         raise HTTPException(404, "企業が見つかりません")

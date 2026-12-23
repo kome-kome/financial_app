@@ -373,6 +373,15 @@ const SCHED_LEVEL = {
 // unconfirmed（#1376）は watchdog 自身の行だけ: 走ったが通知経路（gh）が使えず、その晩の起票が止まっていた。
 const SCHED_ROW_WORD = { stale: '遅れ', missing: '記録なし', unreadable: '読めず', unconfirmed: '通知止まり' };
 
+// 経過と閾値の時間数。1 日を超えたら日数にする——「784時間」では長さがつかめない（#1544）。
+// 丸めてから日と時間に分ける（逆にすると 47.6 時間が「1日24時間」になる）。
+function fmtHours(h) {
+  if (h === null || h === undefined || !Number.isFinite(Number(h))) return '—';
+  const n = Math.round(Number(h));
+  if (n < 24) return `${n}時間`;
+  return `${Math.floor(n / 24)}日${n % 24 ? `${n % 24}時間` : ''}`;
+}
+
 function schedRowValue(r) {
   if (r.level === 'fresh') return esc(r.last_run || '未実行');
   if (!r.last_run) return '未実行';
@@ -399,10 +408,10 @@ function renderSchedule(b, opts) {
     grid.innerHTML = '';
   } else {
     const age = night.age_h === null || night.age_h === undefined
-      ? '' : `・${Math.round(night.age_h)}時間前`;
+      ? '' : `・${fmtHours(night.age_h)}前`;
     head.textContent = night.level === 'fresh'
       ? `${lv.head}（最終実行 ${night.last_run}${age}）`
-      : `${lv.head}（最終実行 ${night.last_run || '記録なし'}${age}・閾値 ${Math.round(night.stale_h || 0)}時間）`;
+      : `${lv.head}（最終実行 ${night.last_run || '記録なし'}${age}・閾値 ${fmtHours(night.stale_h || 0)}）`;
 
     grid.innerHTML = rows.map(r => `
       <div class="sched-item">
