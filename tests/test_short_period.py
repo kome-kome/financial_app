@@ -281,11 +281,11 @@ class TestGrowthOnTheScreens:
         assert self._screen(client, min_rev_growth=-5.0) == ["E00002"]
         assert self._screen(client) == ["E00001", "E00002", "E00003", "E33345"], "条件なしの結果が変わった"
 
-    def test_the_screener_limit_holds_after_the_recheck(self, client):
-        """多めに取った分で件数が増えたり、外した分だけ減ったりしない。"""
-        assert self._screen(client, min_rev_growth=-6.0, limit=1) == ["E00002"]
-        assert self._screen(client, min_rev_growth=-9.0, limit=2) == ["E00001", "E00002"]
-        assert self._screen(client, min_rev_growth=-9.0, limit=3) == ["E00001", "E00002", "E33345"]
+    def test_the_screener_counts_after_the_recheck(self, client):
+        """多めに取ってから外した社を件数に数えず、比べるために読んだ生の前年比も返さない。"""
+        body = client.post("/api/screen", json={"min_rev_growth": -6.0}).json()
+        assert body["count"] == len(body["results"]) == 2
+        assert not [k for r in body["results"] for k in r if "rev_growth" in k]
 
 
 def test_the_screens_read_the_display_value():

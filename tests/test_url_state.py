@@ -105,7 +105,32 @@ class TestCollection:
         assert ids == number_inputs, f"表と欄が食い違う: {ids ^ number_inputs}"
         keys = re.findall(r"\['sc-[a-z-]+','([a-z_]+)'\]", table.group(1))
         assert len(keys) == len(set(keys)), "URL のキーが重複している"
-        assert not {"tab", "industry", "market", "delisted"} & set(keys)
+        assert not {"tab", "industry", "market", "delisted", "pro", "sort", "dir"} & set(keys)
+
+    def test_every_checkbox_is_kept(self):
+        """チェックを足したら URL にも足す。「TOKYO PRO Market を含める」が、書き忘れで再読込のたびに外れていた。"""
+        js = _js("collection.js")
+        html = (TEMPLATES / "collection.html").read_text(encoding="utf-8")
+        boxes = re.findall(r'<input type="checkbox" id="(sc-[a-z-]+)"', html[html.index('<div id="tab-screen"'):])
+        write = re.search(r"function writeScreenUrl\(\)\{(.*?)\n\}", js, flags=re.S).group(1)
+        restore = re.search(r"async function restoreScreenFromUrl\(\)\{(.*?)\n\}", js, flags=re.S).group(1)
+        assert len(boxes) == 2, boxes
+        for box in boxes:
+            key = re.search(rf"pairs\.(\w+)\s*= document\.getElementById\('{box}'\)\.checked \? '1' : '';", write)
+            assert key, f"{box} を URL に書いていない"
+            assert re.search(rf"urlStateGet\('{key.group(1)}'\) === '1'\)\{{ "
+                             rf"document\.getElementById\('{box}'\)\.checked = true; any = true; \}}", restore), box
+
+    def test_the_sort_round_trips(self):
+        """並べ替えだけを付けた一覧も、開き直したら同じ順で引き直す。一覧に無い列名は無視する。"""
+        js = _js("collection.js")
+        sort = re.search(r"function sortScreen\(col\)\{(.*?)\n\}", js, flags=re.S).group(1)
+        assert re.search(r"urlStateSet\(\{sort:.*?, dir:", sort)
+        restore = re.search(r"async function restoreScreenFromUrl\(\)\{(.*?)\n\}", js, flags=re.S).group(1)
+        found = re.search(r"if\(Object\.keys\(SCREEN_SORTS\)\.includes\(col\)\)\{(.*?)\n  \}", restore, flags=re.S)
+        assert "const col = urlStateGet('sort');" in restore and found
+        assert "_scSort = {col," in found.group(1) and "any = true;" in found.group(1)
+        assert restore.index("_scSort = {col,") < restore.index("runScreen()")
 
     def test_numbers_are_validated_before_restore(self):
         fn = re.search(r"async function restoreScreenFromUrl\(\)\{(.*?)\n\}", _js("collection.js"), flags=re.S)

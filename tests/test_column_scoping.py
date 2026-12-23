@@ -166,8 +166,6 @@ def scan() -> tuple[dict, set]:
 # 理由は「なぜ列を絞っても意味が無いか／絞れないか」を書く（20文字以上）。
 FULL_ROW_LOADS: dict[str, str] = {
     # ── A. 表示・CSV が VIEW を広く要求する（#482 のスコープ外・消費列の棚卸しが先）──
-    "routers/market.py::screening::FinancialMetric":
-        "exempt: スクリーニング条件が VIEW の広い範囲を参照し結果も record_to_dict で返す。行数は limit で上限あり",
     "routers/market.py::get_financials::FinancialMetric":
         "exempt: serializers.record_to_dict が VIEW 全列を返す API 契約。1社分の年度数（数十行）で行数が小さい",
     "routers/market.py::list_companies::FinancialMetric":
@@ -262,6 +260,8 @@ SCOPED_SITES = {
     "plugins/sector_ols.py::SectorOLSPlugin._load_records": "FinancialRecord",
     "plugins/utils.py::get_macro_features": "MacroData",
     "database.py::get_macro_beta": "MacroBetaLoading",
+    # #1542 で該当する全社を返すようにした。全列へ戻すと、返す量も VIEW の計算も社の数だけ膨らむ
+    "routers/market.py::screening": "FinancialMetric",
 }
 
 

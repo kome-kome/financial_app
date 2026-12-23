@@ -12,7 +12,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from sqlalchemy import String, func, inspect, literal, or_, select, text, union_all
 from sqlalchemy.orm import Session
 
@@ -675,6 +675,13 @@ def _company_liquidity(db, edinet_code: str) -> dict | None:
 
 # ── スクリーニング ─────────────────────────────────────────────────────────
 
+# 画面（収集画面のスクリーニング）の表と CSV が読む列。**これだけを返す**: VIEW の全列を読むと、使わない Z スコア
+# まで全社ぶん計算し、500 社でも 2.7 秒かかっていた（この列だけなら 2,404 社で 0.2 秒・2026-12-23）。
+# 読む側（static/js/collection.js）との食い違いは tests/test_screen_page.py が照合する。
+SCREEN_COLUMNS = ("edinet_code", "sec_code", "company_name", "industry", "is_active",
+                  "per", "pbr", "roe", "op_margin", "equity_ratio", "div_yield", "cf_ratio")
+
+
 class ScreenRequest(BaseModel):
     year: Optional[int] = None
     industry: Optional[str] = None
@@ -692,7 +699,6 @@ class ScreenRequest(BaseModel):
     min_cf_ratio: Optional[float] = None
     include_delisted: bool = False
     include_pro_market: bool = False
-    limit: int = Field(default=200, ge=1, le=500)
 
 
 @router.post("/api/screen")
@@ -702,7 +708,10 @@ async def screening(request: Request, req: ScreenRequest, db: Session = Depends(
     # period_type='annual' 限定。annual で絞らないと H1 しか持たない新しい年度が
     # max_year になり、その企業がスクリーニング結果から丸ごと落ちる（#436 と同型）。
     subq = latest_year_subq(db, FinancialRecord, period_type="annual")
-    query = (db.query(FinancialMetric)
+    cols = [getattr(FinancialMetric, c) for c in SCREEN_COLUMNS]
+    if req.min_rev_growth is not None:
+        cols.append(FinancialMetric.rev_growth)        # 下の判定し直しにだけ使う（画面へは返さない）
+    query = (db.query(*cols)
                .join(subq, (FinancialMetric.edinet_code == subq.c.edinet_code) &
                            (FinancialMetric.year == subq.c.max_year)
                            & (FinancialMetric.period_end == subq.c.max_period_end)))
@@ -738,7 +747,7 @@ async def screening(request: Request, req: ScreenRequest, db: Session = Depends(
         query = query.filter(FinancialMetric.edinet_code.in_(
             db.query(Company.edinet_code).filter(Company.market == req.market)))
     # 売上成長率の下限は、画面に出す値（12 か月でない決算は年換算・#1520）で比べる。VIEW を 2 回計算しない
-    # よう、SQL では該当しうる社を多めに取り、下で判定し直してから件数を切る。
+    # よう、SQL では該当しうる社を多めに取り、下で判定し直す。
     short: dict = {}
     if req.min_rev_growth is not None:
         short = _latest_short_periods(db)
@@ -765,15 +774,15 @@ async def screening(request: Request, req: ScreenRequest, db: Session = Depends(
     if req.min_cf_ratio is not None:
         query = query.filter(FinancialMetric.cf_ratio >= req.min_cf_ratio)
 
-    # 並べてから切る（#801）。並びが無いと limit で残る社が DB の返却順で決まる。
-    rows = (query.order_by(FinancialMetric.market_cap.desc().nullslast(),
-                           FinancialMetric.edinet_code)
-                 .limit(req.limit + len(short)).all())
+    # 時価総額の大きい順（#801）。画面が並べ替える前の順で、同じ値どうしの順にもなる。
+    # **件数で切らない**（#1542）。画面は受け取った社だけを並べ替えるので、切ると上位が黙って抜ける
+    # （500 社で切っていた頃、PER の低い順の上位 10 社のうち 9 社が出なかった）。1 社 1 行なので会社の数より増えない。
+    rows = query.order_by(FinancialMetric.market_cap.desc().nullslast(), FinancialMetric.edinet_code).all()
     if short:
         rows = [r for r in rows if r.edinet_code not in short
                 or _at_least(serializers.display_growth(r.rev_growth, *short[r.edinet_code])[0],
-                             req.min_rev_growth)][:req.limit]
-    return {"count": len(rows), "results": [serializers.record_to_dict(r) for r in rows]}
+                             req.min_rev_growth)]
+    return {"count": len(rows), "results": [{c: getattr(r, c) for c in SCREEN_COLUMNS} for r in rows]}
 
 
 def _at_least(value: float | None, floor: float) -> bool:

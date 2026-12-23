@@ -744,20 +744,23 @@ class TestScreenEndpoint:
         assert r.status_code == 200
         assert r.json()["count"] == 0
 
-    def test_invalid_limit_type_returns_422(self, db):
+    def test_returns_every_match_not_the_largest_500(self, db, make_fin, make_metric):
+        """該当する全社を返し、件数も総数にする（#1542）。以前は時価総額の大きい 500 社で切り、件数も 500 と
+        返していた。画面は受け取った社だけを並べ替えるので、切ると PER の低い順の 1 位が黙って消える。"""
+        self._setup(db, make_fin, make_metric, [
+            {"edinet_code": f"E{i:05d}", "market_cap": 1000.0 - i, "per": 1000.0 - i} for i in range(501)])
         api.app.dependency_overrides[api.get_db] = lambda: db
-        r = client.post("/api/screen", json={"limit": "not_a_number"})
-        assert r.status_code == 422
+        r = client.post("/api/screen", json={"max_per": 1000.0})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["count"] == len(body["results"]) == 501
+        # 時価総額が最も小さい社が、PER の低い順の 1 位
+        assert min(body["results"], key=lambda x: x["per"])["edinet_code"] == "E00500"
+        assert set(body["results"][0]) == set(_market.SCREEN_COLUMNS), "画面が読む列だけを返す"
 
-    def test_limit_out_of_range_returns_422(self, db):
+    def test_invalid_condition_type_returns_422(self, db):
         api.app.dependency_overrides[api.get_db] = lambda: db
-        assert client.post("/api/screen", json={"limit": 0}).status_code == 422
-        assert client.post("/api/screen", json={"limit": 501}).status_code == 422
-
-    def test_valid_limit_boundary_returns_200(self, db):
-        api.app.dependency_overrides[api.get_db] = lambda: db
-        assert client.post("/api/screen", json={"limit": 1}).status_code == 200
-        assert client.post("/api/screen", json={"limit": 500}).status_code == 200
+        assert client.post("/api/screen", json={"max_per": "not_a_number"}).status_code == 422
 
     def test_excludes_delisted_by_default(self, db, make_fin, make_metric):
         """廃止社は廃止前の古い財務のまま並ぶので既定で外す（#801）。NULL（旧データ）は残す。"""
@@ -781,8 +784,8 @@ class TestScreenEndpoint:
         flags = {r["edinet_code"]: r["is_active"] for r in body["results"]}
         assert flags == {"E00001": True, "E00002": False}
 
-    def test_orders_by_market_cap_before_limit(self, db, make_fin, make_metric):
-        """時価総額の降順（NULL は最後・同値は edinet_code）に並べてから limit で切る（#801）。"""
+    def test_orders_by_market_cap(self, db, make_fin, make_metric):
+        """時価総額の降順（NULL は最後・同値は edinet_code）で返す（#801）。並べ替える前の表の順になる。"""
         self._setup(db, make_fin, make_metric, [
             {"edinet_code": "E00001", "market_cap": 10.0},
             {"edinet_code": "E00002", "market_cap": None},
@@ -793,8 +796,6 @@ class TestScreenEndpoint:
         api.app.dependency_overrides[api.get_db] = lambda: db
         codes = [r["edinet_code"] for r in client.post("/api/screen", json={}).json()["results"]]
         assert codes == ["E00003", "E00004", "E00005", "E00001", "E00002"]
-        top2 = client.post("/api/screen", json={"limit": 2}).json()["results"]
-        assert [r["edinet_code"] for r in top2] == ["E00003", "E00004"]
 
 
 class TestPeersEndpoint:

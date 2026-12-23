@@ -822,12 +822,26 @@ const SCREEN_NUM_FIELDS = [
   ['sc-roe','roe'], ['sc-equity-ratio','equity_ratio'], ['sc-de','de'],
   ['sc-per','per'], ['sc-pbr','pbr'], ['sc-div','div'], ['sc-cf','cf'],
 ];
+// 表に描く行数の上限。サーバーは該当する全社を返し、並べ替えと CSV は全社に効く（#1542）
+const SCREEN_ROWS_MAX = 500;
+// 並べ替えられる列。asc は、見出しを最初に押したときの向き（true＝低い順）
+const SCREEN_SORTS = {
+  per:          {name:'PER', asc:true},
+  pbr:          {name:'PBR', asc:true},
+  roe:          {name:'ROE', asc:false},
+  op_margin:    {name:'営業利益率', asc:false},
+  equity_ratio: {name:'自己資本比率', asc:false},
+  div_yield:    {name:'配当利回り', asc:false},
+  score:        {name:'スコア', asc:false},
+};
+let _scSort = null;   // {col, asc}。null は並べ替えなし（受け取った順＝時価総額の大きい順）
 function writeScreenUrl(){
   const pairs = {};
   SCREEN_NUM_FIELDS.forEach(([id,key])=>{ pairs[key] = document.getElementById(id).value.trim(); });
   pairs.industry = document.getElementById('sc-industry').value;
   pairs.market   = document.getElementById('sc-market').value;
   pairs.delisted = document.getElementById('sc-include-delisted').checked ? '1' : '';
+  pairs.pro      = document.getElementById('sc-include-pro-market').checked ? '1' : '';
   urlStateSet(pairs);
 }
 async function restoreScreenFromUrl(){
@@ -839,6 +853,14 @@ async function restoreScreenFromUrl(){
   });
   if(urlStateApplySelect('sc-market','market')) any = true;
   if(urlStateGet('delisted') === '1'){ document.getElementById('sc-include-delisted').checked = true; any = true; }
+  if(urlStateGet('pro') === '1'){ document.getElementById('sc-include-pro-market').checked = true; any = true; }
+  // 並べ替えは一覧にある列だけ。向きが読めなければ、その列の最初の向き
+  const col = urlStateGet('sort');
+  if(Object.keys(SCREEN_SORTS).includes(col)){
+    const dir = urlStateGet('dir');
+    _scSort = {col, asc: dir === 'asc' || (dir !== 'desc' && SCREEN_SORTS[col].asc)};
+    any = true;
+  }
   // 業種の選択肢は API から届く。届いてから戻す（届く前に入れても選択肢に無く、空へ落ちる）
   if(urlStateGet('industry') !== null){
     await loadIndustries();
@@ -863,38 +885,54 @@ async function runScreen(){
     industry: document.getElementById('sc-industry').value||null,
     market:   document.getElementById('sc-market').value||null,
     include_delisted: document.getElementById('sc-include-delisted').checked,
-    include_pro_market: document.getElementById('sc-include-pro-market').checked,
-    limit: 500
+    include_pro_market: document.getElementById('sc-include-pro-market').checked
   };
+  const btn = document.getElementById('btn-screen-run');
   writeScreenUrl();
   clearTabError();
+  btn.disabled = true;     // 待っている間に 2 回目を送らない（ボタンが使えない間は Enter も効かない）
+  screenResults = [];      // 前の条件の結果を、今の条件の結果と読ませない
+  renderScreen('問い合わせ中です…');
   try{
     const d = await apiFetch('/api/screen',{method:'POST',body:JSON.stringify(body)});
     if(!d) return;
     screenResults = d.results;
-    document.getElementById('screen-count').textContent = d.count+'社';
-    renderScreenResults();
+    renderScreen();
     log(`スクリーニング完了: ${d.count}社ヒット`,'success');
   }catch(e){
-    // 件数を前回のまま（初回は「0社」）残すと「条件に合う社が無い」と読める。取れなかったことを件数の札にも出す。
-    document.getElementById('screen-count').textContent = '取得失敗';
+    renderScreen(`取得できませんでした（${_errDetail(e)}）。もう一度「実行」を押してください`);
     log('スクリーニング失敗: '+e.message+'。条件を確かめて、もう一度実行してください','error');
+  }finally{
+    btn.disabled = false;
   }
 }
 
-function renderScreenResults(){
-  document.getElementById('screen-tbody').innerHTML = screenResults.map(r=>{
+// 件数の文・表・CSV のボタン・見出しの矢印を、ここ 1 か所でそろえて変える（別々に変えると「まだ実行していない」と
+// 「合う会社が無い」の見分けが崩れる）。message を渡すのは、結果が無いとき（問い合わせ中・取得失敗）だけ。
+function renderScreen(message){
+  const rows = message ? [] : sortScreenRows(screenResults, _scSort);
+  document.getElementById('screen-status').textContent = message || screenSummary(rows.length, _scSort);
+  document.getElementById('screen-table').classList.toggle('hidden', !rows.length);
+  document.getElementById('btn-screen-csv').disabled = !rows.length;
+  document.querySelectorAll('#screen-table .th-sort').forEach(b=>{
+    const on = _scSort !== null && _scSort.col === b.dataset.arg;
+    b.querySelector('span').textContent = !on ? '↕' : _scSort.asc ? '▲' : '▼';
+    if(on) b.parentElement.setAttribute('aria-sort', _scSort.asc ? 'ascending' : 'descending');
+    else   b.parentElement.removeAttribute('aria-sort');
+  });
+  const num = v => v != null ? Number(v) : '-';
+  document.getElementById('screen-tbody').innerHTML = rows.slice(0, SCREEN_ROWS_MAX).map(r=>{
     const score = calcScore(r);
     return `<tr>
       <td><span class="tag tag-blue">${esc(r.sec_code||r.edinet_code)}</span></td>
       <td>${r.edinet_code ? `<a href="/company/${esc(r.edinet_code)}" class="co-link" target="_blank" rel="noopener" style="font-weight:500">${esc(r.company_name)}</a>` : esc(r.company_name)}${r.is_active === false ? ' <span class="tag tag-red" style="font-size:11px">廃止</span>' : ''}</td>
-      <td><span class="tag tag-amber" style="font-size:11px">${esc(r.industry)||'-'}</span></td>
-      <td>${r.val?.per!=null?Number(r.val.per):'-'}</td>
-      <td>${r.val?.pbr!=null?Number(r.val.pbr):'-'}</td>
-      <td class="${(r.val?.roe||0)>10?'text-green':'text-amber'}">${r.val?.roe!=null?Number(r.val.roe):'-'}</td>
-      <td class="${(r.pl?.op_margin||0)>10?'text-green':'text-amber'}">${r.pl?.op_margin!=null?Number(r.pl.op_margin):'-'}</td>
-      <td>${r.bs?.equity_ratio!=null?Number(r.bs.equity_ratio):'-'}</td>
-      <td>${r.val?.div_yield!=null?Number(r.val.div_yield):'-'}</td>
+      <td style="white-space:nowrap"><span class="tag tag-amber" style="font-size:11px">${esc(r.industry)||'-'}</span></td>
+      <td>${num(r.per)}</td>
+      <td>${num(r.pbr)}</td>
+      <td class="${(r.roe||0)>10?'text-green':'text-amber'}">${num(r.roe)}</td>
+      <td class="${(r.op_margin||0)>10?'text-green':'text-amber'}">${num(r.op_margin)}</td>
+      <td>${num(r.equity_ratio)}</td>
+      <td>${num(r.div_yield)}</td>
       <td>
         <div class="score-bar">
           <div class="score-track"><div class="score-fill" style="width:${score}%;background:${score>70?'var(--status-good)':score>40?'var(--status-warn)':'var(--status-bad)'}"></div></div>
@@ -905,32 +943,46 @@ function renderScreenResults(){
   }).join('');
 }
 
-let _scSortCol = null, _scSortAsc = true;
+// 件数と並び順の文。全社を描かないときは、描いた数と「CSV には全社」を添える
+function screenSummary(total, sort){
+  if(!total) return '条件に合う会社はありません。条件をゆるめて、もう一度実行してください';
+  const n = v => v.toLocaleString('ja-JP');
+  const order = sort ? `${SCREEN_SORTS[sort.col].name}の${sort.asc ? '低い' : '高い'}順` : '時価総額の大きい順';
+  return total > SCREEN_ROWS_MAX
+    ? `該当 ${n(total)} 社（${order}に ${n(SCREEN_ROWS_MAX)} 社を表示。CSV には全社が入ります）`
+    : `該当 ${n(total)} 社（${order}）`;
+}
+
+// 並べ替えた写しを返す（受け取った順は壊さない）。値の無い社はどちらの向きでも末尾、同じ値どうしは受け取った順のまま
+function sortScreenRows(rows, sort){
+  if(!sort) return rows;
+  const value = r => sort.col === 'score' ? calcScore(r) : r[sort.col];
+  const sign = sort.asc ? 1 : -1;
+  return rows.map(r => [value(r), r])
+    .sort(([a],[b]) => a == null || b == null ? (a == null) - (b == null) : sign * (a - b))
+    .map(([,r]) => r);
+}
+
+// 見出しを押すたびに、最初の向き → 逆の向き → 並べ替えなし。表に時価総額の列が無いので、戻す手段はここだけ
+function nextScreenSort(cur, col){
+  const first = SCREEN_SORTS[col].asc;
+  if(!cur || cur.col !== col) return {col, asc:first};
+  return cur.asc === first ? {col, asc:!first} : null;
+}
 function sortScreen(col){
-  if(_scSortCol === col){ _scSortAsc = !_scSortAsc; }
-  else { _scSortCol = col; _scSortAsc = (col === 'per' || col === 'pbr'); }
-  const get = r => {
-    if(col === 'score')        return calcScore(r);
-    if(col === 'per')          return r.val?.per  ?? ((_scSortAsc) ? Infinity : -Infinity);
-    if(col === 'pbr')          return r.val?.pbr  ?? ((_scSortAsc) ? Infinity : -Infinity);
-    if(col === 'roe')          return r.val?.roe  ?? -Infinity;
-    if(col === 'op_margin')    return r.pl?.op_margin     ?? -Infinity;
-    if(col === 'equity_ratio') return r.bs?.equity_ratio  ?? -Infinity;
-    if(col === 'div_yield')    return r.val?.div_yield    ?? -Infinity;
-    return 0;
-  };
-  screenResults.sort((a,b) => _scSortAsc ? get(a)-get(b) : get(b)-get(a));
-  renderScreenResults();
+  _scSort = nextScreenSort(_scSort, col);
+  urlStateSet({sort: _scSort && _scSort.col, dir: _scSort && (_scSort.asc ? 'asc' : 'desc')});
+  renderScreen();
 }
 
 function calcScore(r){
   let s=0;
-  if((r.val?.roe||0)>10) s+=20;
-  if((r.pl?.op_margin||0)>10) s+=20;
-  if((r.bs?.equity_ratio||0)>50) s+=15;
-  if((r.val?.per||99)<20) s+=20;
-  if((r.val?.pbr||99)<2) s+=15;
-  if((r.cf?.cf_ratio||0)>8) s+=10;
+  if((r.roe||0)>10) s+=20;
+  if((r.op_margin||0)>10) s+=20;
+  if((r.equity_ratio||0)>50) s+=15;
+  if((r.per||99)<20) s+=20;
+  if((r.pbr||99)<2) s+=15;
+  if((r.cf_ratio||0)>8) s+=10;
   return s;
 }
 
@@ -1014,10 +1066,10 @@ function bsRow(label, oku, bold=false, rawStr=null){
 async function exportCSV(){
   window.open(apiBase()+'/api/export/csv','_blank');
 }
+// 画面と同じ順で、該当する全社を出す。結果が無い間はボタンを押せない（renderScreen）
 function exportScreenCSV(){
-  if(!screenResults.length){ log('先にスクリーニングを実行してください', 'error'); return; }
   const h='証券コード,企業名,業種,PER,PBR,ROE%,営業利益率%,自己資本比率%,配当利回%\n';
-  const b=screenResults.map(r=>[r.sec_code,r.company_name,r.industry,r.val?.per,r.val?.pbr,r.val?.roe,r.pl?.op_margin,r.bs?.equity_ratio,r.val?.div_yield].join(',')).join('\n');
+  const b=sortScreenRows(screenResults, _scSort).map(r=>[r.sec_code,r.company_name,r.industry,r.per,r.pbr,r.roe,r.op_margin,r.equity_ratio,r.div_yield].join(',')).join('\n');
   dl('\uFEFF'+h+b,'screening.csv');
 }
 function dl(content, name){
@@ -1043,6 +1095,9 @@ function showTab(t, initial){
   clearTabError();
   _TABS.forEach(x=>document.getElementById('tab-'+x).classList.toggle('hidden',x!==t));
   document.querySelectorAll('.nav-btn[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===t));
+  // 帯が横に流れる幅（スマホ）では、今いるタブを帯の中央へ寄せる。動かすのは帯の中だけで、ページは動かさない
+  const on = document.querySelector('.nav-btn.active'), nav = on.parentElement;
+  nav.scrollLeft = on.offsetLeft - nav.offsetLeft - (nav.clientWidth - on.offsetWidth) / 2;
   // 開いているタブを URL に残す（再読込・戻る・共有で同じタブへ戻る・#1213）。履歴は積まない
   if(initial !== true) urlStateSet({tab: t});
   if(t==='dataview') loadDB();
@@ -1200,6 +1255,8 @@ initLightMode();
   showTab(_TABS.includes(urlTab) ? urlTab : 'collect', true);
 }
 checkApi();
+// 「実行」と、条件の欄での Enter を同じ入口で受ける
+document.getElementById('screen-form').addEventListener('submit', e => { e.preventDefault(); runScreen(); });
 restoreScreenFromUrl();
 
 // 画面離脱時にタイマー・SSE・debounce タイマーをまとめてクリーンアップ
