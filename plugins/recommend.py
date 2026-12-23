@@ -14,11 +14,11 @@ METRICS = [
 
 # financial_metrics VIEW の列ではなく実行時計算で埋める指標（SELECT_COLS から除く）。
 # z_momentum = 週次株価から都度計算（compute_momentum_z）
-# mu         = μ producer（M-1/M-2/M-3/M-4/M-6）の永続化スコア（compute_mu_z・Issue #423 子4）
+# mu         = 選ばれた μ producer（MU_SOURCE_OPTIONS）の永続化スコア（compute_mu_z・Issue #423 子4）
 RUNTIME_METRICS = ("z_momentum", "mu")
 
-# μ̂ の出所（sell_ranking の mu_source と同じ producer 集合・ADR-0004）。
-# 買い側の既定は **None＝μ̂ を使わない**（Issue #423 子4）。売り側は既定 macro_enet だが、
+# μ̂ の出所（利用者が選ぶ。producer の契約は ADR-0004）。
+# 既定は **None＝μ̂ を使わない**（Issue #423 子4）。売り候補ランキングは M-6 の実行が作る予測で並べるが、
 # 買い側 rank-IC と売り側 spread は順位が逆転しうる（ADR-0022）ため、買いの既定重みへ
 # 無検証で持ち込まない。既定を動かすときは ADR-0028 の昇格ゲート（増減どちらも補正後αを
 # 通す実測）を必ず通すこと。
@@ -270,9 +270,8 @@ def weighted_score(r: Any, weights: dict, view_stats: dict, *, min_coverage: flo
 def compute_momentum_z(db: Any, edinet_codes: list, as_of_date: str) -> dict:
     """12-1モメンタム（get_momentum_return）を候補集団横断でZスコア化する。
 
-    z_momentum は financial_metrics VIEW の列ではなく実行時計算（sell_ranking の
-    _resolve_metric と同じ方式）。モメンタムは週次で更新される価格由来データで、
-    VIEW の年度別Zスコアとは cadence が異なるため。
+    z_momentum は financial_metrics VIEW の列ではなく実行時計算。モメンタムは週次で
+    更新される価格由来データで、VIEW の年度別Zスコアとは cadence が異なるため。
 
     as_of_date 以前の StockPriceWeekly のみ参照するため、backtest の as-of 検証でも
     リークしない（get_momentum_return 自体も ref_date 以前でフィルタする二重の安全策）。
@@ -381,9 +380,7 @@ def compute_mu_z(db: Any, mu_source: str, edinet_codes: list) -> dict:
 
     標準化の母集団は**フィルタ適用後の候補集団**（compute_momentum_z と同一基準）。
     業種・時価総額で絞ったときは絞った集団内での相対順位になる＝同一画面内の他指標と
-    基準が揃う。売り側（sell_ranking）は保有銘柄がユニバースの一部でしかないため
-    ユニバース（tradable）にいる社の μ̂ を母集団に取っており、そちらとは基準が異なる
-    （意図的）。どちらも廃止・価格停止の社の μ̂ は基準に入らない（#605・#780）。
+    基準が揃う。廃止・価格停止の社の μ̂ は基準に入らない（#605・#780）。
 
     有効サンプルが4件未満なら空 dict（winsorize が機能しない・compute_momentum_z と同じ）。
     """

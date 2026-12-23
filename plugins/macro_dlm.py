@@ -27,7 +27,7 @@ M-1（macro_risk_return, OLS 線形）・M-2（macro_gbdt, XGBoost 非線形）�
     `DEFAULT_MACRO_FEATURES` が唯一の源。顔ぶれをここへ書き写さない）。指数/FX/商品は対数リターン、
     金利は週次差分（bp スケール）。
   - 自前 割引 DLM（West & Harrison 型・numpy）。全適格銘柄・heavy=True。
-  - 初版は API/UI のみ（producer 化・sell_ranking 統合はフォロー Issue）。
+  - producer あり: μ̂ を `macro_dlm_scores` へ全置換永続化する。μ̂ を誰が読むかは `database.py` の 5f-2 の一覧。
 
 参考文献:
   West, M. & Harrison, J. (1997) Bayesian Forecasting and Dynamic Models, 2nd ed., Springer.
@@ -579,7 +579,7 @@ class MacroDlmPlugin(AnalysisPlugin):
         return y, X, used_dates
 
     def produced_output(self, db: Any) -> bool:
-        """M-3 producer μ̂（macro_dlm_scores）を DB に永続化済みか（sell_ranking の graceful 判定用）。"""
+        """M-3 producer μ̂（macro_dlm_scores）を DB に永続化済みか（producer の契約・ADR-0004）。"""
         try:
             from database import get_macro_dlm_scores
             return bool(get_macro_dlm_scores(db))
@@ -587,7 +587,7 @@ class MacroDlmPlugin(AnalysisPlugin):
             return False
 
     def read_producer_scores(self, db: Any, macro_snapshot: dict | None = None) -> dict:
-        """M-1 と同一形 {edinet_code: {mu, r_macro, r1_prime}} を返す（sell_ranking 共用）。
+        """M-1 と同一形 {edinet_code: {mu, r_macro, r1_prime}} を返す（producer の契約・ADR-0004）。
 
         mu は永続化済み macro_dlm_scores、r_macro は共有 macro_beta producer から
         マージ、r1_prime は常に None（DLM は OLS 予測SE を持たない）。"""
@@ -904,7 +904,7 @@ class MacroDlmPlugin(AnalysisPlugin):
         # oof_bt は per-company ループ直後（Issue #299 の早期return判定の直前）で
         # 算出済み（この後の β経路構築・診断集計とは非依存）。
 
-        # ── producer μ̂ を永続化（sell_ranking が mu_source=macro_dlm で読む・ADR-0004）─
+        # ── producer μ̂ を永続化（ADR-0004）─────────────────────────────────
         from database import replace_macro_dlm_scores
         with progress.persisting():     # 画面の取消はここまで（#849）
             try:

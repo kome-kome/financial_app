@@ -34,10 +34,9 @@ M-2（macro_gbdt・XGBoost）の**線形兄弟**。Issue #372 の候補メニュ
     0.1474→0.1379）。**昇格ゲートを通らなかったため本プラグインには入れない**（ラッパー
     `model_candidates.wrap_macro_pca` は探索枠に残す）。
   - **producer あり（Issue #396）**: 予測は M-1/M-2 と同じ 52 週先対数リターン単位のため、
-    `macro_enet_scores`（M-2 の `macro_gbdt_scores` と同型・r1_prime 付き）へ全置換永続化し、
-    `sell_ranking` の `mu_source="macro_enet"` へ供給する。#372 の昇格時は DDL を避けて
-    切り出していた残タスク。既定 `mu_source` は M-2 のまま（切替は要バックテスト事後検証）。
-    順位スコアで水準を持たない M-5 とは異なり、M-6 は水準を持つため統合できる。
+    `macro_enet_scores`（M-2 の `macro_gbdt_scores` と同型・r1_prime 付き）へ全置換永続化する
+    （#372 の昇格時は DDL を避けて切り出していた残タスク）。順位スコアで水準を持たない M-5 とは
+    異なり、M-6 は水準を持つため producer にできる。μ̂ を誰が読むかは `database.py` の 5f-2 の一覧。
   - **規模の中立化（#957・#995）**: 予測から断面ごとに log(時価総額) の線形の効果を除く後処理
     （`_SIZE_NEUTRAL`）。CV の OOF と現断面の μ̂ の両方に掛け、社ごとの補正量を内訳の行に出す。
     採否の根拠は `_SIZE_NEUTRAL` のコメントと ADR-0050 の 2026-10-18 の追記。
@@ -304,10 +303,10 @@ class MacroEnetPlugin(AnalysisPlugin):
 
     # ── producer（M-2 と同一契約・Issue #396）────────────────────────────────
     def produced_output(self, db: Any) -> bool:
-        """M-6 producer μ̂（macro_enet_scores）を DB に永続化済みか（sell_ranking の graceful 判定用）。
+        """M-6 producer μ̂（macro_enet_scores）を DB に永続化済みか（producer の契約・ADR-0004）。
 
-        M-6 を一度ローカル実行すると execute() が μ̂ を永続化する。未実行なら False を返し、
-        consumer（sell_ranking, mu_source=macro_enet）は graceful-degrade する（ADR-0004）。"""
+        M-6 を一度ローカル実行すると execute() が μ̂ を永続化する。未実行なら False
+        （`depends_on` に M-6 を挙げた側は、これが False の間は実行できない）。"""
         try:
             from database import get_macro_enet_scores
             return bool(get_macro_enet_scores(db))
@@ -315,11 +314,11 @@ class MacroEnetPlugin(AnalysisPlugin):
             return False
 
     def read_producer_scores(self, db: Any, macro_snapshot: dict | None = None) -> dict:
-        """M-1/M-2 と同一形 {edinet_code: {mu, r_macro, r1_prime}} を返す（sell_ranking 共用）。
+        """M-1/M-2 と同一形 {edinet_code: {mu, r_macro, r1_prime}} を返す（producer の契約・ADR-0004）。
 
         mu / r1_prime は永続化済み macro_enet_scores、r_macro は共有 macro_beta producer
-        からマージ。r1_prime はコンフォーマル区間半幅（ADR-0020）＝ sell_ranking の R3 足切り
-        ゲートが読む確実性軸。未蓄積・旧スナップショットでは None（ゲート素通り）。"""
+        からマージ。r1_prime はコンフォーマル区間半幅＝確実性軸（ADR-0020）。
+        未蓄積・旧スナップショットでは None。"""
         from database import get_macro_enet_producer
         prods = get_macro_enet_producer(db)
         if not prods:
@@ -532,7 +531,7 @@ class MacroEnetPlugin(AnalysisPlugin):
         raw_items.sort(key=lambda x: x.get("mu_raw") or -1e18, reverse=True)
         r_macro_available = any(it["r_macro"] is not None for it in raw_items)
 
-        # ── producer μ̂ を永続化（sell_ranking が mu_source=macro_enet で読む・Issue #396）─
+        # ── producer μ̂ を永続化（Issue #396）────────────────────────────────
         # as-of は max ではなく中央値を代表値にする（Issue #417）。
         # 母集団は今買える社だけ（廃止・価格停止の社の μ̂ は保存するが as-of には数えない・#780）。
         _asof = tradable_snapshot_asof(

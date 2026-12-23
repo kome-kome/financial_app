@@ -2250,10 +2250,10 @@ def build_oof_meta(stock_ids_by_ym: dict | None, sample_meta_by_ym: dict, yms) -
 # XGBoost（M-2）は OLS のような閉形式の予測 SE を持たない。代わりに無リーク
 # walk-forward OOF 残差の絶対値の τ 分位を区間半幅（r1_prime）とする分割コンフォーマル
 # （Lei et al. 2018, JASA DOI:10.1080/01621459.2017.1307116）で確実性軸を与える。
-# marginal 版（全銘柄一定半幅）は sell_ranking の R3 足切りゲートを全通過/全遮断の二択に
-# 退化させるため、既存 R3 バケット（業種×サイズ三分位）条件付きで per-stock 化する
-# （Koenker & Bassett 1978 の分位のノンパラ近似）。バケット→業種→global の順に最小標本数を
-# 満たす最も細かい粒度を採用（_compute_r3_buckets / _r3_for と同一フォールバック規約）。
+# marginal 版（全銘柄一定半幅）では銘柄ごとの確実性の差が出ないため、既存 R3 バケット
+# （業種×サイズ三分位）条件付きで per-stock 化する（Koenker & Bassett 1978 の分位の
+# ノンパラ近似・ADR-0020）。バケット→業種→global の順に最小標本数を満たす最も細かい粒度を
+# 採用（_compute_r3_buckets / _r3_for と同一フォールバック規約）。
 CONFORMAL_TAU = 0.9          # 既定被覆水準（|resid| の 0.9 分位＝片側 90% を半幅とする）
 CONFORMAL_MIN_BUCKET = 20    # τ=0.9 分位が安定する最小 |resid| 標本数（未満は下位粒度へ）
 
@@ -2412,7 +2412,7 @@ def oof_backtest(residuals_by_ym: dict, n_quantiles: int = 5, cost_bps: float = 
       - long_short_spread = top分位平均 − bottom分位平均（期間平均）。
       - hit_rate = top分位 > bottom分位 だった期の割合。
       - short_side_spread = 期内全体平均 − bottom分位平均（期間平均・Issue #402）。売り判定
-        （sell_ranking は μ̂ 下位を売る）専用の識別力。正なら売り候補が市場平均を下回った。
+        （売り候補ランキングは予測の下位を売る）専用の識別力。正なら売り候補が市場平均を下回った。
         short_side_hit_rate はそれが成立した期の割合、short_side_spread_by_period は per-fold 系列。
       - 期内サンプルが n_quantiles*2 未満の期は分位計算から自動除外（IC には使用）。
       - yhat が全行同じ期も分位計算から除外（同点が社の順で分位へ切られるため・#977）。rank-IC も
@@ -2505,9 +2505,9 @@ def oof_backtest(residuals_by_ym: dict, n_quantiles: int = 5, cost_bps: float = 
     # 分位の stock_id 集合を保持し、後段で隣接期の Jaccard 非重複を平均する。yms は昇順の
     # ため append 順＝時系列順。
     membership: list[tuple[set, set]] = []
-    # 売り側（ショート側）識別力（Issue #402）: sell_ranking（ADR-0004 の下流）は μ̂ **下位**を
-    # 売る。long_short_spread は top 分位の強さに引っ張られるため、μ̂ 出所を売り判定基準で
-    # 選ぶ材料にならない（top が強いだけのモデルでも spread は大きくなる）。ロングオンリーの
+    # 売り側（ショート側）識別力（Issue #402）: 売り候補ランキングは予測の**下位**を売る。
+    # long_short_spread は top 分位の強さに引っ張られるため、売りに使う予測を選ぶ材料に
+    # ならない（top が強いだけのモデルでも spread は大きくなる）。ロングオンリーの
     # 保有者にとっての売りの価値は「市場平均 − 売り候補平均」なので、期内全体平均を
     # ベンチマークに bottom 分位の劣後幅を測る。正なら売り候補が市場平均を下回った＝有効。
     ss_spread_by_period: dict[str, float] = {}
@@ -2687,7 +2687,7 @@ def oof_backtest(residuals_by_ym: dict, n_quantiles: int = 5, cost_bps: float = 
         "monotonicity":          monotonicity,
         "long_short_spread":     long_short_spread,
         "hit_rate":              hit_rate,
-        # 売り側識別力（Issue #402・sell_ranking の μ 出所選定用）。期内全体平均 − bottom
+        # 売り側識別力（Issue #402・売りに使う予測を選ぶため）。期内全体平均 − bottom
         # 分位平均の期間平均／勝率／per-fold 系列（model_stats.paired_ic_significance で
         # モデル間の共通 test 期ペアリング検定に渡せる形）。
         "short_side_spread":           short_side_spread,

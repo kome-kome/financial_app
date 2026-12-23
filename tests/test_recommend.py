@@ -43,8 +43,8 @@ class TestConstants:
     def test_no_preset_carries_mu(self):
         """μ̂ の既定は OFF（Issue #423 子4・ADR-0030）。
 
-        買い側 rank-IC と売り側 spread は順位が逆転しうる（ADR-0022）ため、売り側の
-        既定 mu_source をそのまま買いの既定重みへ持ち込まない。既定へ入れるときは
+        買い側 rank-IC と売り側 spread は順位が逆転しうる（ADR-0022）ため、売りに使う
+        モデルをそのまま買いの既定重みへ持ち込まない。既定へ入れるときは
         ADR-0028 の昇格ゲート（補正後αを通す実測）が必要＝このテストを外す前に ADR。
         """
         for name, weights in PRESETS.items():

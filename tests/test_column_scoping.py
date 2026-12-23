@@ -223,7 +223,7 @@ FULL_ROW_LOADS: dict[str, str] = {
 
     # ── F. producer スコア（行数は銘柄数どまり）──
     # M-2/M-3/M-4/M-6 の 6 経路は #489 で `_producer_score_map` へ寄せて列指定にした
-    # （読むのは edinet_code/mu＋R3 ゲートの r1_prime だけ）。ここに残るのは別性質のもの。
+    # （読むのは edinet_code/mu と、頼まれたときの r1_prime だけ）。ここに残るのは別性質のもの。
     "database.py::get_latest_factor_premia::RecommendFactorPremium":
         "exempt: 1ラン＝ファクタ数（10行程度）。行数が銘柄数にも時間にも比例せず絞る利得が無い",
 }

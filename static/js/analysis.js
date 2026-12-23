@@ -3981,7 +3981,7 @@ function exportCSV(name) {
 // 初期化
 initAuth();
 initRecommend();  // おすすめ銘柄タブのプリセット取得（既存タブ用）
-initSellRanking();  // 売り候補タブ: ウェイトグリッド描画＋保有入力の localStorage 復元
+initSellRanking();  // 売り候補タブ: 保有入力の localStorage 復元
 // 軽量モード判定を先に解決してから動的タブを生成（重い回帰の無効化に必要）
 initLightMode().then(() => initPlugins()).then(refreshBatchActivity);
 preflight();

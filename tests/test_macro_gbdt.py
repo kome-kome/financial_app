@@ -764,8 +764,7 @@ class TestExecuteSmoke:
         """R1（確実性軸）= コンフォーマル区間半幅（Issue #365）。OLS 予測SE の代替。
 
         XGBoost は閉形式の予測SE を持たないため、OOF 残差 |resid| の τ 分位（区間半幅）で
-        r1 を埋める。非負・有限（None もフォールバック不能時は許容）で、sell_ranking の
-        R3 足切りゲートが読める形であることを確認する。"""
+        r1 を埋める。非負・有限（None もフォールバック不能時は許容）であることを確認する。"""
         db, prices_by_co, fin_by_co, companies = self._make_db()
         params = self._make_params(use_macro=False)
 

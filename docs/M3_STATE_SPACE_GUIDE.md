@@ -268,10 +268,11 @@ M-3 の予想は**来週 1 週分**で、毎週その週のデータを見る前
 OOF の rank-IC で選んだものだったので、自動選択は上書きして悪くする危険のほうが大きく、撤去しました
 （[ADR-0007](adr/0007-hyperparameter-tuning-shared-engine.md)）。
 
-### 6-5. 売り候補のランキングで使える
+### 6-5. 予測の使い道
 
-売り候補のランキングは、どのモデルの μ̂ を使うかを選べます。M-3 はその選択肢の一つです（今の既定は M-6。
-売りの見分けの力は買いの強さとは別の指標で選んでいます・[ADR-0022](adr/0022-short-side-oof-metric-and-default-mu-source.md)）。
+M-3 の μ̂ は保存していて、おすすめ銘柄の画面で「μ̂ の出所」に M-3 を選ぶと使えます（選ばなければ使いません）。
+売り候補のランキングには使っていません。以前は売り候補でもどのモデルの μ̂ を使うかを選べましたが、今は売り専用の予測で並べています
+（[ADR-0071](adr/0071-sell-ranking-keeps-only-the-measured-best.md)・[ADR-0076](adr/0076-sell-ranking-orders-by-the-sell-quantile-model.md)）。
 
 ---
 

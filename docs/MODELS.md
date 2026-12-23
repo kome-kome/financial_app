@@ -501,7 +501,7 @@ coverage_i = Σⱼ∈present |weight_j| / Σⱼ |weight_j|
 推定の比 2.504 : 0.449 を分析画面スライダーの 0.1 刻みに乗せて 2.8 : 0.5）。
 
 `z_momentum` は他指標と異なり `financial_metrics` VIEW の列ではなく、`plugins/recommend.py::
-compute_momentum_z()` が実行時に計算する（sell_ranking の `_resolve_metric` と同じ方式）。
+compute_momentum_z()` が実行時に計算する。
 12-1モメンタム（直近1ヶ月を除く12ヶ月の log リターン、`plugins/utils.py::
 get_momentum_return()`）を候補集団横断で winsorize → Zスコア化する。価格データは週次更新
 （`StockPriceWeekly`）で他指標の年度カデンスと異なるため、VIEW の年度別 WINDOW 関数には
@@ -820,7 +820,7 @@ NCAV比率           = NCAV / 時価総額                              [無次�
 ネットキャッシュとその比率は **列に保存せず、読むたびに計算する**。計算する場所は次の 2 つで、空欄と 0 の扱い（流動資産か総負債が空欄、または両方 0 なら計算しない）はどちらも同じ（#915・#923）。分母の `market_cap` もどちらも VIEW の分割補正後の値を使う（[ADR-0055](adr/0055-valuation-basis-mismatch-is-corrected-in-the-view.md)）。
 
 1. **`financial_metrics` VIEW**（[sql/financial_metrics_view.sql](../sql/financial_metrics_view.sql)）が `financial_records` の BS 列から `net_cash` → `nc_ratio` → `z_nc_ratio`（年度内 Zスコア・モデル 5）を都度計算する。収集時の `calc_derived()`（`collector_financials.py`）も `net_cash` を作るが、`derived` に入るので `upsert_financial` が破棄する。
-2. **プラグイン**（画面のネットキャッシュ分析 [plugins/net_cash_analysis.py](../plugins/net_cash_analysis.py)・`plugins/sell_ranking.py`・`backtest.py`）は VIEW の `net_cash` / `nc_ratio` を読まない。VIEW から BS の 3 列（`bs_current_assets` / `bs_investment_securities` / `bs_total_liabilities`）と `market_cap` を読み、`compute_net_cash()` / `compute_nc_ratio()`（NCAV は `compute_ncav()` / `compute_ncav_ratio()`）で計算する。
+2. **プラグイン**（画面のネットキャッシュ分析 [plugins/net_cash_analysis.py](../plugins/net_cash_analysis.py)・`backtest.py`）は VIEW の `net_cash` / `nc_ratio` を読まない。VIEW から BS の 3 列（`bs_current_assets` / `bs_investment_securities` / `bs_total_liabilities`）と `market_cap` を読み、`compute_net_cash()` / `compute_nc_ratio()`（NCAV は `compute_ncav()` / `compute_ncav_ratio()`）で計算する。
 
 ### 投資有価証券の取得対応
 
@@ -933,7 +933,7 @@ $$U = \mu_{\text{raw}} - \lambda \cdot R_{\text{axis}}$$
 
 λ はリスク回避度（スライダー、0〜5、既定 1.0）。$R_{\text{axis}}$ は `risk_axis` で選んだリスク（R2 既定 / R_macro）。期待リターンは **μ_raw**（OLS の生予測値。セクター収縮は低シグナル時に銘柄差を消すため廃止）。
 
-**R3 足切りゲート（`r3_gate`）**: CV-RMSE がスライダー値を超える銘柄を上位表示から除外（0=ゲートなし）。低信頼銘柄（モデルがその企業タイプを苦手とするバケット）を推奨集合から取り除くための信頼度 machinery。#217 SELL ランキングにも R3 ゲートを action-label 段で実装（低信頼保有を SELL から除外）。売り推奨側のゲートが読む確実性軸 `r1_prime` は M-1=OLS 予測SE／**M-2=コンフォーマル区間半幅（§11.7.1・#365）**で、M-2 選択時もゲートが機能する。
+**R3 足切りゲート（`r3_gate`）**: CV-RMSE がスライダー値を超える銘柄を上位表示から除外（0=ゲートなし）。低信頼銘柄（モデルがその企業タイプを苦手とするバケット）を推奨集合から取り除くための信頼度 machinery。効くのは分析画面の表示だけ。売り候補ランキングにも確実性軸 `r1_prime` で保有を足切りする段があったが（#217・#365）、売りとして測られていなかったので外した（§10.3・ADR-0071）。
 
 **効用 U・Pareto 判定・並べ替え・`top_n` 抽出・R3 ゲートは λ／リスク軸にのみ依存する後処理であり、モデル再学習に一切関与しない**。そのためサーバー（`_score_companies`）は**全社の raw 値**（`mu_raw / r1 / r2 / r3 / r_macro`）を返し、これら後処理は**クライアント側（`static/js/analysis.js`）で算出**する。結果として λ 調整・リスク軸切替・表示件数変更・R3 ゲート変更は**再計算なし（再API なし）で即時反映**される（重い計算が走るのは特徴量・マクロ・`max_features` 等モデル本体のパラメータを変えた時のみ）。Pareto 判定軸は表示中の `risk_axis` に追従する。
 
@@ -996,7 +996,7 @@ walk-forward CV の無リーク残差（`cv_residuals_by_ym`）に適用し、`o
 決まるため（#977。M-6 の walk-forward の最初の fold で係数がすべて 0 になる期が実例）。rank-IC も無分散の期を
 外すので、両者の期の集合が揃う。
 
-> **purge の実測影響（#375・2026-07-23・本番データ・`scripts/measure_embargo_impact.py`）**: embargo=0→12 で **M-2 の OOF rank-IC は 0.348→0.141（−59%）**、M-1（財務のみ OLS）は 0.237→0.195（−18%）。embargo=0 が過去記録値（M-2≈0.33）を再現した上での低下＝**旧 M-2≈0.33 は大半が 52週先ラベルの前方リーク由来で honest 値は約0.14**。柔軟な XGBoost ほどリークを吸っていた。3兄弟比較や `mu_source` 選択は honest 値（embargo 済み）で判断する。
+> **purge の実測影響（#375・2026-07-23・本番データ・`scripts/measure_embargo_impact.py`）**: embargo=0→12 で **M-2 の OOF rank-IC は 0.348→0.141（−59%）**、M-1（財務のみ OLS）は 0.237→0.195（−18%）。embargo=0 が過去記録値（M-2≈0.33）を再現した上での低下＝**旧 M-2≈0.33 は大半が 52週先ラベルの前方リーク由来で honest 値は約0.14**。柔軟な XGBoost ほどリークを吸っていた。3兄弟比較や、どのモデルの予測を使うかの選択は honest 値（embargo 済み）で判断する。
 
 ### 9.12 モデル比較の統計的厳密化（#369・全モデル横断）
 
@@ -1074,7 +1074,7 @@ $\hat{q}_i$ は S2 の現在の予測（52 週先リターンの下側 20% 点�
 
 S2 は、M-6（`macro_enet`・§16）と同じパネル・前処理・内側 CV で、当てる答えだけを下側 20% 点に替えた L1+L2 の分位回帰（§15 の候補の表）。M-6 の実行が同じ夜に解いて保存する。
 
-**S2 が使えない回**——表が空（未保存・予測が全社同じ値の回）か、S2 の断面の日付が M-6 と違う——は、保有**全体**を M-6 の現在μ̂（52週先リターン・`read_producer_scores`）の昇順で並べ、理由を応答の `sell_key_fallback` と画面に出す（`choose_sell_keys`）。保有ごとに S2 と μ̂ を混ぜない（下側の分位と平均は尺度が違い、混ぜると順位が壊れる）。実際に使った出どころは応答の `sell_key_source`。
+**S2 が使えない回**——表が空（未保存・予測が全社同じ値の回）か、S2 の断面の日付が M-6 と違う——は、保有**全体**を M-6 の現在μ̂（52週先リターン・`database.get_producer_saved`）の昇順で並べ、理由を応答の `sell_key_fallback` と画面に出す（`choose_sell_keys`）。保有ごとに S2 と μ̂ を混ぜない（下側の分位と平均は尺度が違い、混ぜると順位が壊れる）。実際に使った出どころは応答の `sell_key_source`。
 
 ### 10.3 この手法だけを残した根拠
 
@@ -1343,17 +1343,17 @@ M-1（§9）と同一形式で散布図・効用・フロンティアの client 
 
 M-2 の `execute()` は walk-forward CV の**無リーク OOF 予測**（`{test_ym:[(yhat,y_true),…]}`）から、**再学習・追加価格取得なしで** `oof_backtest` を返す。指標は ① **分位リターン**（各期で μ̂ を横断ランク→分位→分位平均実現リターン→期間平均＝per-period cross-sectional・μ̂ 水準の時系列ドリフトに頑健）、② **rank-IC**（Spearman(μ̂, y) を fold 毎→平均±std）、③ **ロングショート spread**（top−bottom 分位）、④ **hit-rate**（top>bottom だった期の割合）、⑤ **区間被覆率**（`interval_coverage`＝コンフォーマル区間の honest walk-forward 実測被覆率・§11.7.1）、⑥ **売り側 spread**（`short_side_spread`＝期内全体平均−最低 μ̂ 分位平均・§11.7.2）、⑦ **上位K社の参考指標**（`top_k`・`top_decile_rank_ic`＝判定には使わない・§11.7.4）。**既存「バックテスト」（§7・preset/as-of のポートフォリオ模擬）とは別概念**で「予測 μ̂ が将来リターンを順序付けるか」を測る（用語は CONTEXT.md「[[アウトオブサンプル検証]]」）。共有ヘルパ `plugins/macro_snapshots.py::oof_backtest`。
 
-あわせて per-stock μ̂ と `r1_prime` を `macro_gbdt_scores` テーブルへ**全置換で永続化**する（`sector_ols`→`regression_results` と同型・producer.execute 直書き）。かつては**売り候補ランキング（§10）が `mu_source` トグル**で M-2 を選べたが、**2026-09-07 に供給者から降ろした**（#572・ADR-0052）＝トグルの選択肢は M-1／M-3／M-6 のみになった。永続化自体は続く（M-4 が基底として読むため）。M-2 の `read_producer_scores` は M-1 と同一形 `{mu, r_macro, r1_prime}` を返す（`r_macro` は共有 `macro_beta`）。**`r1_prime` は §11.7.1 のコンフォーマル区間半幅**で埋め、**R3 足切りゲートは M-2 選択時も機能する**（#365・ADR-0020。列未 migration / 旧スナップショットの `r1_prime=None` はゲート素通り）。
+あわせて per-stock μ̂ と `r1_prime` を `macro_gbdt_scores` テーブルへ**全置換で永続化**する（`sector_ols`→`regression_results` と同型・producer.execute 直書き）。**この μ̂ の上位が朝の買い候補の M-2 の欄になる**（ADR-0070）。売り候補ランキング（§10）は並びには M-2 を使わず、買い候補に入っている社を `SELL` にしないための確認にだけ読む（ADR-0088）。かつては売りの μ̂ の出所に M-2 を選べたが、2026-09-07 に供給者から降ろし（#572・ADR-0052）、その後に選択ごと外した（ADR-0071）。M-2 の `read_producer_scores` は M-1 と同一形 `{mu, r_macro, r1_prime}` を返す（`r_macro` は共有 `macro_beta`）。**`r1_prime` は §11.7.1 のコンフォーマル区間半幅**で埋める（#365・ADR-0020。列未 migration / 旧スナップショットでは None）。
 
 #### 11.7.1 コンフォーマル予測区間（確実性軸 r1_prime・#365・ADR-0020）
 
-XGBoost は OLS のような閉形式の予測 SE を持たない。代わりに**無リーク OOF 残差 |resid| の τ 分位（既定 τ=0.9）を区間半幅**とする**分割コンフォーマル**（Lei et al. 2018）で確実性軸 `r1_prime` を与える。marginal 版（全銘柄一定半幅）は sell_ranking の R3 足切りゲートを全通過/全遮断の二択に退化させるため、**既存 R3 バケット（業種×サイズ三分位）条件付き**で per-stock 化する（`_compute_r3_buckets`／`_r3_for` と同一の bucket→sector→global フォールバック規約・標本数 <`CONFORMAL_MIN_BUCKET`=20 は下位粒度へ）。R3（=√平均二乗残差＝リスク軸）と同一残差から出るが役割は別（`r1_prime`=|resid| の τ分位＝**確実性軸**）。共有ヘルパ `conformal_bucket_halfwidths` / `conformal_halfwidth_for`（`macro_snapshots.py`・M-1/M-2 family-wide）。
+XGBoost は OLS のような閉形式の予測 SE を持たない。代わりに**無リーク OOF 残差 |resid| の τ 分位（既定 τ=0.9）を区間半幅**とする**分割コンフォーマル**（Lei et al. 2018）で確実性軸 `r1_prime` を与える。marginal 版（全銘柄一定半幅）では銘柄ごとの確実性の差が出ないため、**既存 R3 バケット（業種×サイズ三分位）条件付き**で per-stock 化する（`_compute_r3_buckets`／`_r3_for` と同一の bucket→sector→global フォールバック規約・標本数 <`CONFORMAL_MIN_BUCKET`=20 は下位粒度へ）。R3（=√平均二乗残差＝リスク軸）と同一残差から出るが役割は別（`r1_prime`=|resid| の τ分位＝**確実性軸**）。共有ヘルパ `conformal_bucket_halfwidths` / `conformal_halfwidth_for`（`macro_snapshots.py`・M-1/M-2 family-wide）。
 
 被覆診断は `oof_backtest` に `interval_coverage`（honest walk-forward: 各 test 期をそれより過去の全 |resid| で較正した半幅で被覆判定→標本加重平均）を追加し、`model_comparison`（`/api/backtest/model-comparison`）へ**全モデル横並びで表示**（理想は ≈`interval_tau`）。追加学習・Egress ゼロの純後処理。
 
 #### 11.7.2 売り側（ショート側）識別力（#402・ADR-0022・全モデル横断）
 
-下流の売り候補ランキング（§10）は μ̂ の**下位**を売る。ところが `long_short_spread`（top−bottom）は **top 分位の強さに引っ張られる**ため、「買い候補としては強いが売り候補の見分けは弱い」モデルでも大きく出る。μ 出所（`mu_source`）を売り判定基準で選ぶには売り側専用の指標が必要になる。
+下流の売り候補ランキング（§10）は予測の**下位**を売る。ところが `long_short_spread`（top−bottom）は **top 分位の強さに引っ張られる**ため、「買い候補としては強いが売り候補の見分けは弱い」モデルでも大きく出る。売りに使う予測を選ぶには売り側専用の指標が必要になる。
 
 $$
 \text{売り側 spread} = \frac{1}{T}\sum_{t=1}^{T}\Big(\overline{y}_t - \overline{y}_t^{\,(q_1)}\Big)
@@ -1559,7 +1559,7 @@ M-1/M-2 と同じ「リターン予測ファミリ」に属し、最新の潜在
 | 推定エンジン | **自前 割引係数 DLM（West & Harrison 型・numpy）**。割引 δ で状態ノイズを与え銘柄ごとの数値最適化が不要（1パス高速）。観測分散は Normal-Gamma 共役で学習し予測分布は Student-t |
 | α のダイナミクス | **ランダムウォーク（ローカルレベル）** α_t = α_{t-1} + ω |
 | ユニバース | 全適格銘柄（最低週数を満たすもの）・`heavy=True`（Render では 403・ローカル限定）。モデル非永続・毎回学習 |
-| 出力統合 | 初版は API/UI のみ（µ̂ ランキング・β 経路・診断）。producer 化（`macro_dlm_scores`）と売り推奨連携（§10）は将来 Issue |
+| 出力統合 | 画面に µ̂ ランキング・β 経路・診断を出し、µ̂ を `macro_dlm_scores` へ保存する。使うのは、おすすめ銘柄で µ̂ の出所に M-3 を選んだときと、予測の月ごとの写し。売り候補ランキング（§10）は使わない |
 | 価格行動系特徴量（既定全選択・Issue #317） | `price_features` で選択する銘柄固有の**遅行特徴量**（週次実現ボラ `px_rvol`・出来高z-score `px_volz`・52週高値乖離 `px_high52dev`・4週リバーサル `px_rev4w`）。マクロ列（同時点変化＝ファクター・エクスポージャー）とは意味が異なり、week (t-1) までの情報のみで計算した既知値を y_t の説明変数に追加する。本番データのOOF比較（rank_ic mean +35%・std半減・long_short_spread負→正・hit_rate 0.45→0.59）で一貫した改善を確認しユーザー承認の上で既定全選択化。r_macro（マクロリスク）の共分散計算からはこの列を除外する。**定義は #364 で `macro_snapshots.build_price_features` へ抽出し M-2（§11.3）と共有化**（M-3 は `PRICE_FEATURE_OPTIONS`/`build_price_features` を re-export・従来シンボル互換維持） |
 
 ### 12.3 モデル定式化
@@ -1676,7 +1676,7 @@ M-1（線形 OLS+BIC）・M-2（非線形 XGBoost）・M-6（正則化線形 Ela
 3. **二段目（無リーク）**: 月 t の統合重みは t より前の月の共通 OOF ペアだけで学習（expanding・`_stack_walk_forward`）。学習前は等重み。基底 μ̂ が embargo=12 済み OOF のため二段目もリークしない。
 4. **重み**: 既定 `rank_ic_grid`（期内平均 Spearman 最大化・**n 次元シンプレックス格子** `_simplex_grid` を走査。格子点数 C(steps+n−1, n−1) が上限を超えると刻みを自動で粗くする）。代替 `nnls`（`scipy.optimize.nnls`→和1正規化・和0は等重み）/ `equal`。**既定が rank-IC 最大化なのは二段目の学習目的を評価指標へ揃えるため**——#397 の本番実測で、MSE 最小化の NNLS は縮小推定で予測分散の小さい M-6 を重み 0 で捨て、OOF の改善が現在μ̂（producer）へ反映されない非整合が出た（ADR-0007「周辺尤度 ≠ OOF rank-IC」と同型。OOF 性能自体は両者誤差レベル・p=0.326）。
 5. **評価**: 統合残差 `{t:[(ŷ_stack, y)]}` → 共有 `oof_backtest`（§9.11/§11.7 と同一指標・同一 honest 前提）→ `model_comparison` に M-4 として並ぶ。
-6. **現在μ̂（producer）**: M-1 `_fit_final`+`_score_companies`・M-2 全データ最終 XGB・M-6 `_fit_final_and_score` の現在μ̂を intersection し、全共通 OOF で学習した最終重み `w_final` を適用（`w_final` は現在μ̂専用・OOF に使い回さない）。結果行には基底ごとの内訳 `mu_m1`/`mu_m2`/`mu_m6` を併記する。`macro_ensemble_scores` へ全置換永続化し、売り候補ランキング（§10）の `mu_source="macro_ensemble"` で利用可能。
+6. **現在μ̂（producer）**: M-1 `_fit_final`+`_score_companies`・M-2 全データ最終 XGB・M-6 `_fit_final_and_score` の現在μ̂を intersection し、全共通 OOF で学習した最終重み `w_final` を適用（`w_final` は現在μ̂専用・OOF に使い回さない）。結果行には基底ごとの内訳 `mu_m1`/`mu_m2`/`mu_m6` を併記する。`macro_ensemble_scores` へ全置換永続化する（退役したので、買い候補・売り候補・おすすめ銘柄のどれにも使わない・ADR-0044）。
 
 ### 13.3 パラメータ
 
@@ -1718,7 +1718,7 @@ M-2 を無改変のベースラインとして残すため **新兄弟モデル�
 2. **ラベル**: `rank:pairwise` は順序のみ使うため生の 52 週先対数リターンをそのまま渡す（負値可）。`rank:ndcg` は非負の段階的関連度を要求し 2^rel ゲインが発散するため、各クエリグループ内で `_NDCG_GRADES`（=16）段の分位グレード（0..K-1）へ変換する（順序は保存）。
 3. **学習**: early_stopping は使わず固定 `n_estimators` で学習する（ランカーの eval_set は group 付き検証が必要で walk-forward の1テスト月では成立しにくいため・初版は単純化）。
 4. **評価**: 予測は**順位スコア**（リターン単位でない）。共有 `oof_backtest`（§9.11／§11.7 と同一指標・同一 honest 前提）に投入し、Spearman rank-IC・分位リターン・ロングショート spread・hit-rate を算出。`model_comparison` に M-5 として並び、M-2(MSE) と同一 fold・同一特徴量で純比較する。
-5. **producer なし**: 順位スコアはリターン単位でないため producer を持たない（`produced_output=False` / `read_producer_scores={}` / `_persist_producer` は no-op）。初版は **OOF 比較専用**とし、下流 `sell_ranking`（`mu_source`）統合は「順位→分位期待リターン写像」を別途定義するまで見送る。
+5. **producer なし**: 順位スコアはリターン単位でないため producer を持たない（`produced_output=False` / `read_producer_scores={}` / `_persist_producer` は no-op）。**OOF 比較専用**とし、「順位→分位期待リターン写像」を別途定義するまで買い候補にも売り候補にも使わない。
 
 ### 14.3 パラメータ
 
@@ -1965,10 +1965,10 @@ M-1 はマクロ込みだと BIC が財務列をほとんど選ばない点が M
 ### 16.4 仮定・限界
 
 - **producer あり**（#396 で追加）。予測は M-1/M-2 と同じ 52 週先対数リターン単位のため、
-  `macro_enet_scores`（`macro_gbdt_scores` と同型・`r1_prime` 付き）へ全置換永続化し、
-  `sell_ranking` の `mu_source="macro_enet"` へ供給する。**#402（ADR-0022）で既定 `mu_source`
-  は M-2 → M-6 へ切替済み**（売り側 OOF 指標 `short_side_spread` で +0.0145・p=0.001 の有意優位・
-  §10.3 の根拠を参照）。順位スコアで水準を持たない M-5 と異なり、M-6 は水準を持つため統合できる。
+  `macro_enet_scores`（`macro_gbdt_scores` と同型・`r1_prime` 付き）へ全置換永続化する
+  （順位スコアで水準を持たない M-5 と異なり、M-6 は水準を持つため producer にできる）。μ̂ の上位は
+  朝の買い候補に使う（ADR-0070）。売りには #402（ADR-0022）で M-2 に替わって使い始めた（売り側 OOF
+  指標 `short_side_spread` で +0.0145・p=0.001 の有意優位・§10.3 の根拠を参照）。
   **売りの並びのキーは 2026-11-15 から S2**（M-6 の実行が同じパネルで解く下側 20% 点・§10・ADR-0076）で、
   M-6 の μ̂ は売りの画面の参考表示と、S2 が使えない回の並びに使う。
 - **μ̂ は夜間バッチが日次更新する**（#443）。M-6 は月次のハイパーパラメータ探索

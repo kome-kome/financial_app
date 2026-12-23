@@ -306,7 +306,7 @@ class MacroEnsemblePlugin(AnalysisPlugin):
             },
         }
 
-    # ── producer/consumer（sell_ranking 共用契約・M-2 と同型）───────────────
+    # ── producer（M-2 と同一契約・ADR-0004）───────────────────────────────
     def produced_output(self, db: Any) -> bool:
         """M-4 統合 μ̂（macro_ensemble_scores）を DB に永続化済みか（graceful 判定用）。"""
         try:
@@ -316,7 +316,7 @@ class MacroEnsemblePlugin(AnalysisPlugin):
             return False
 
     def read_producer_scores(self, db: Any, macro_snapshot: dict | None = None) -> dict:
-        """{edinet_code: {mu, r_macro, r1_prime}} を返す（M-1/M-2 と同一形・sell_ranking 共用）。
+        """{edinet_code: {mu, r_macro, r1_prime}} を返す（M-1/M-2 と同一形）。
 
         mu=永続化済み統合μ̂、r_macro=共有 macro_beta producer からマージ、r1_prime=None。"""
         from database import get_macro_ensemble_scores
@@ -644,7 +644,7 @@ class MacroEnsemblePlugin(AnalysisPlugin):
                              if (prod and prod.get("r_macro") is not None) else None)
         r_macro_available = any(it["r_macro"] is not None for it in results)
 
-        # ── 6) producer 永続化（sell_ranking が mu_source=macro_ensemble で読む）─
+        # ── 6) producer 永続化 ───────────────────────────────────────
         # as-of は max ではなく中央値を代表値にする。母集団も「基底レグの全社」ではなく
         # 実際に μ̂ を出した交差銘柄（results）に合わせる（Issue #417）。そのうち今買える社だけで
         # 代表させる（廃止・価格停止の社の μ̂ は保存するが as-of には数えない・#780）。

@@ -1009,7 +1009,7 @@ def wants_display_scoring() -> bool:
 
 
 # ── 5c. M-2 per-stock 勾配ブースティング予測 μ̂（ADR-0004 / Issue #234）───────────
-# M-2（macro_gbdt）プラグインが execute() 末尾で書き込み、sell_ranking（consumer）が読む。
+# M-2（macro_gbdt）プラグインが execute() 末尾で書き込む。誰が読むかは 5f-2 の一覧。
 # XGBoost は線形 β 表現を持たないため、M-1 の macro_beta（β 縦持ち・read 時 μ 復元）と異なり
 # per-stock μ̂ を直接保存する。最新スナップショットのみ保持（履歴不要）＝ replace 方式。
 # 「producer.execute() が直書き」は sector_ols→regression_results と同じパターン（ADR-0004）。
@@ -1017,8 +1017,7 @@ def wants_display_scoring() -> bool:
 class MacroGbdtScore(Base):
     """M-2 の per-stock 期待リターン μ̂（最新実行スナップショット）。
 
-    sell_ranking が mu_source="macro_gbdt" 選択時に read_producer_scores 経由で読む。
-    R_macro は共有 macro_beta から別途マージするため本テーブルには持たない。"""
+    R_macro は共有 macro_beta から `read_producer_scores` がマージするため、本テーブルには持たない。"""
     __tablename__ = "macro_gbdt_scores"
 
     edinet_code   = Column(String(10), primary_key=True)
@@ -1037,7 +1036,7 @@ def replace_macro_gbdt_scores(db, rows: list, snapshot_date: str | None = None,
 
     rows = [{"edinet_code": str, "mu": float, "r1_prime": float|None}, ...]。1 txn で
     全削除→一括 insert。mu が None の行はスキップ（予測不能銘柄を保存しない）。r1_prime は
-    任意（無ければ None＝R3 ゲート素通り・Issue #365）。戻り値は保存件数。
+    任意（無ければ None・Issue #365）。戻り値は保存件数。
     `tuning_dry_run()` 内では no-op（0 を返す・Issue #264）。
 
     snapshot_date は銘柄別スナップ日の**代表値（中央値）**、snapshot_date_min は最古、
@@ -1065,8 +1064,8 @@ def replace_macro_gbdt_scores(db, rows: list, snapshot_date: str | None = None,
 def _producer_score_map(db, model, *, with_r1: bool = False) -> dict:
     """producer スコアテーブルから**消費列だけ**を引く（Issue #489・親 #478）。
 
-    M-2/M-3/M-4/M-6 の `*_scores` は列構成が同型で、読むのは `mu`（＋ R3 足切りゲートの
-    `r1_prime`）だけ。残りの `snapshot_date` / `snapshot_date_min` / `n_stale` /
+    M-2/M-3/M-4/M-6 の `*_scores` は列構成が同型で、読むのは `mu`（`with_r1` のときは
+    `r1_prime` も）だけ。残りの `snapshot_date` / `snapshot_date_min` / `n_stale` /
     `created_at` は as-of 表示のためにあり、`get_producer_asof` が別途1行だけ引く。
     全列 ORM ロードのままだと、**`sell_ranking` / `recommend` / `/api/morning` の
     リクエストのたび**に読まない4〜5列を銘柄数ぶん運ぶことになる。
@@ -1097,7 +1096,7 @@ def get_macro_gbdt_scores(db) -> dict:
 def get_macro_gbdt_producer(db) -> dict:
     """M-2 producer を {edinet_code: {"mu": float, "r1_prime": float|None}} で返す（Issue #365）。
 
-    sell_ranking の R3 足切りゲートが r1_prime（コンフォーマル区間半幅）を読むための拡張版。
+    `read_producer_scores` の契約（ADR-0004）に要る r1_prime（コンフォーマル区間半幅）も返す拡張版。
     未蓄積・列未migration なら {}（graceful degrade）。"""
     try:
         return _producer_score_map(db, MacroGbdtScore, with_r1=True)
@@ -1106,14 +1105,13 @@ def get_macro_gbdt_producer(db) -> dict:
 
 
 # ── 5d. M-3 per-stock ベイズ DLM 年率化アルファ μ̂（Issue #238）────────────────
-# M-3（macro_dlm）プラグインが execute() 末尾で書き込み、sell_ranking（consumer）が読む。
+# M-3（macro_dlm）プラグインが execute() 末尾で書き込む。誰が読むかは 5f-2 の一覧。
 # macro_gbdt_scores と同型。最新スナップショットのみ保持（replace 方式）。
 
 class MacroDlmScore(Base):
     """M-3 の per-stock 期待リターン μ̂（最新実行スナップショット）。
 
-    sell_ranking が mu_source="macro_dlm" 選択時に read_producer_scores 経由で読む。
-    R_macro は共有 macro_beta から別途マージするため本テーブルには持たない。"""
+    R_macro は共有 macro_beta から `read_producer_scores` がマージするため、本テーブルには持たない。"""
     __tablename__ = "macro_dlm_scores"
 
     edinet_code   = Column(String(10), primary_key=True)
@@ -1160,14 +1158,13 @@ def get_macro_dlm_scores(db) -> dict:
 
 
 # ── 5e. M-4 兄弟μ̂スタッキング・アンサンブル μ̂（Issue #367）──────────────────
-# M-4（macro_ensemble）プラグインが execute() 末尾で書き込み、sell_ranking（consumer）が読む。
+# M-4（macro_ensemble・退役）プラグインが execute() 末尾で書き込む。誰が読むかは 5f-2 の一覧。
 # macro_gbdt_scores と同型。最新スナップショットのみ保持（replace 方式）。
 
 class MacroEnsembleScore(Base):
     """M-4 の per-stock 統合期待リターン μ̂（M-1+M-2 のスタッキング・最新実行スナップショット）。
 
-    sell_ranking が mu_source="macro_ensemble" 選択時に read_producer_scores 経由で読む。
-    R_macro は共有 macro_beta から別途マージするため本テーブルには持たない。"""
+    R_macro は共有 macro_beta から `read_producer_scores` がマージするため、本テーブルには持たない。"""
     __tablename__ = "macro_ensemble_scores"
 
     edinet_code   = Column(String(10), primary_key=True)
@@ -1213,16 +1210,15 @@ def get_macro_ensemble_scores(db) -> dict:
 
 
 # ── 5f. M-6 per-stock ElasticNet 予測 μ̂（Issue #396 / ADR-0021）──────────────
-# M-6（macro_enet）プラグインが execute() 末尾で書き込み、sell_ranking（consumer）が読む。
-# macro_gbdt_scores と同型（r1_prime 付き＝R3 足切りゲート対応）。最新スナップショットのみ
-# 保持（replace 方式）。M-6 の予測は M-1/M-2 と同じ 52週先対数リターン単位のため、
-# mu_source として M-2 と交換可能（ADR-0021・#372 では DDL を避けて #396 へ切り出した）。
+# M-6（macro_enet）プラグインが execute() 末尾で書き込む。誰が読むかは 5f-2 の一覧。
+# macro_gbdt_scores と同型（r1_prime 付き）。最新スナップショットのみ保持（replace 方式）。
+# M-6 の予測は M-1/M-2 と同じ 52週先対数リターン単位（ADR-0021・#372 では DDL を避けて
+# #396 へ切り出した）。
 
 class MacroEnetScore(Base):
     """M-6 の per-stock 期待リターン μ̂（最新実行スナップショット）。
 
-    sell_ranking が mu_source="macro_enet" 選択時に read_producer_scores 経由で読む。
-    R_macro は共有 macro_beta から別途マージするため本テーブルには持たない。"""
+    R_macro は共有 macro_beta から `read_producer_scores` がマージするため、本テーブルには持たない。"""
     __tablename__ = "macro_enet_scores"
 
     edinet_code   = Column(String(10), primary_key=True)
@@ -1241,7 +1237,7 @@ def replace_macro_enet_scores(db, rows: list, snapshot_date: str | None = None,
 
     rows = [{"edinet_code": str, "mu": float, "r1_prime": float|None}, ...]。1 txn で
     全削除→一括 insert。mu が None の行はスキップ（予測不能銘柄を保存しない）。r1_prime は
-    任意（無ければ None＝R3 ゲート素通り）。戻り値は保存件数。
+    任意（無ければ None）。戻り値は保存件数。
     `tuning_dry_run()` 内では no-op（0 を返す・Issue #264）。
     snapshot_date は代表値（中央値）・snapshot_date_min は最古・n_stale は代表値より
     古い銘柄数（Issue #417）。
@@ -1279,7 +1275,7 @@ def get_macro_enet_scores(db) -> dict:
 def get_macro_enet_producer(db) -> dict:
     """M-6 producer を {edinet_code: {"mu": float, "r1_prime": float|None}} で返す。
 
-    sell_ranking の R3 足切りゲートが r1_prime（コンフォーマル区間半幅）を読むための拡張版。
+    `read_producer_scores` の契約（ADR-0004）に要る r1_prime（コンフォーマル区間半幅）も返す拡張版。
     未蓄積・列未migration なら {}（graceful degrade）。"""
     try:
         return _producer_score_map(db, MacroEnetScore, with_r1=True)
@@ -1412,6 +1408,17 @@ def get_sell_quantile_scores(db) -> dict:
 # 最新の 1〜2 銘柄が全体の as-of を名乗るため、*_scores は代表値（中央値）・最古・
 # 代表値より古い銘柄数の 3 点を持つ（plugins/macro_snapshots.py の
 # representative_snapshot_date が算出）。sell_ranking / UI はここから読む。
+#
+# **μ̂ を誰が読むか**（#1550）。説明はここ 1 か所に置き、各表とプラグインの注釈はここを指す。モデルの顔ぶれは
+# 書き写さず、決めている定数の名前で書く（書き写すと、顔ぶれを変えた日から嘘になる）。
+#   - 朝の買い候補: `static/js/morning.js` の `CAND_MODELS`
+#   - 売り候補ランキング（`plugins/sell_ranking.py`）: `BUY_SOURCES` の上位の社を「売却」から外す。`MU_SOURCE` は
+#     参考の表示と、売り専用の予測（`sell_quantile_scores`）が使えない回の並びに使う
+#   - おすすめ銘柄（`plugins/recommend.py`）: `MU_SOURCE_OPTIONS`。利用者が選んだときだけで、既定は使わない
+#   - 月ごとの写し: `prediction_snapshots.py` の `MU_SOURCES`
+#   - 分析画面の保存済み一覧: 下の表の全部（`get_producer_saved`）
+# `r1_prime`（予測の幅）を読むのは月ごとの写しだけで、どの並びにも絞り込みにも使わない。売り候補にあった R3 の
+# 足切りは ADR-0071 で外した（分析画面の「R3 信頼度ゲート」は別物で、実行結果の `r3` を画面が読む）。
 
 _PRODUCER_SCORE_MODELS = {
     "macro_gbdt":     MacroGbdtScore,
@@ -3436,8 +3443,8 @@ def _ensure_tables(bind=None) -> None:
             "ON xbrl_raw_documents (edinet_code, period_end)"
         ))
         # M-2 確実性軸 r1_prime（コンフォーマル区間半幅）の加算的マイグレーション
-        # （Issue #365・非破壊・冪等）。既存 macro_gbdt_scores 行は NULL のまま＝R3 ゲート
-        # 素通り。次回 M-2 実行の replace_macro_gbdt_scores が値を投入する。
+        # （Issue #365・非破壊・冪等）。既存 macro_gbdt_scores 行は NULL のまま。
+        # 次回 M-2 実行の replace_macro_gbdt_scores が値を投入する。
         conn.execute(text(
             "ALTER TABLE macro_gbdt_scores ADD COLUMN IF NOT EXISTS r1_prime DOUBLE PRECISION"
         ))

@@ -847,11 +847,11 @@ class TestProducer:
 
         scores = plugin.read_producer_scores(db)
         assert scores["E1"]["mu"] == pytest.approx(0.12)
-        assert scores["E1"]["r1_prime"] == pytest.approx(0.30)   # R3 ゲートが読む確実性軸
+        assert scores["E1"]["r1_prime"] == pytest.approx(0.30)   # 確実性軸（区間半幅）
         assert "r_macro" in scores["E1"]                          # macro_beta 未蓄積なら None
 
     def test_r1_prime_optional(self, db):
-        """r1_prime 省略時は None（R3 足切りゲート素通り・graceful）。"""
+        """r1_prime を渡さなくても保存でき、読むと None になる。"""
         from database import replace_macro_enet_scores
         replace_macro_enet_scores(db, [{"edinet_code": "E1", "mu": 0.1}], "2026-07-01")
         assert plugin.read_producer_scores(db)["E1"]["r1_prime"] is None

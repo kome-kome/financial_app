@@ -146,7 +146,7 @@ class TestHeavyAutomationRegistry:
     """`heavy=True` を足したのに自動実行経路が無い、を CI で落とす。
 
     これは3回起きている: `sector_ols`（自動経路ゼロで `gap_ratio` が33〜36日前・#432）、
-    M-6 `macro_enet`（`sell_ranking` の既定 mu_source なのに tune の matrix に無く、
+    M-6 `macro_enet`（当時の `sell_ranking` の既定 mu_source なのに tune の matrix に無く、
     ローカル手動実行が唯一の更新経路・#443）、`recommend_factor_premia`（GHA 実行履歴
     ゼロで 37期の重みのまま固着・#423 子5）。いずれも**失敗ではなく無実行**なので
     notify-failure（#414）では検知できない＝人間が気づくまで古い値が出続ける。

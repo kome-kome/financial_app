@@ -15,7 +15,7 @@ heavy を GitHub Actions 上で実行し、本番 Supabase へ直接永続化す
   - `macro_enet`  → `macro_enet_scores`（M-6 の μ̂・#402/#443）と `sell_quantile_scores`（同じ実行が解く S2＝
     `sell_ranking` の既定の並びのキー・ADR-0076。S2 が使えない回の並びは M-6 の μ̂）
 
-M-2（`macro_gbdt`）は載せていない。既定 mu_source ではなく、日中枠の探索の周回（`scripts/run_daytime.py`
+M-2（`macro_gbdt`）は載せていない。日中枠の探索の周回（`scripts/run_daytime.py`
 の `tune_cycle:macro_gbdt`・#1114・#1118 で月次の `TUNE_MATRIX` から移した）の `--persist-scores` による更新経路が現に生きているため
 （載せるなら同時に周回の反映と分け、探索 cadence と #291 の品質ゲートの関係を詰める必要がある）。M-4（`macro_ensemble`）は基底を
 全部回してコストが合算になるのに M-6 単体を上回らないため当面除外（+0.0006・p=0.810・ADR-0022）。
@@ -79,7 +79,7 @@ NIGHTLY_PARAMS: dict[str, dict] = {
 # `heavy=True` は「Render 軽量モードでブロックする」フラグでしかなく、**誰がいつ回すか**
 # は決まっていなかった。そのため heavy を足しても自動実行経路が無いまま放置される事故が
 # 繰り返し起きている（sector_ols は自動経路ゼロで gap_ratio が33〜36日前＝#432／M-6 は
-# 既定 mu_source なのに tune の matrix に無くローカル手動が唯一の更新経路＝#443／
+# 当時の売り候補の既定 mu_source なのに tune の matrix に無くローカル手動が唯一の更新経路＝#443／
 # factor-premia は GHA 実行履歴ゼロで 37期の重みのまま固着＝#423 子5）。いずれも
 # 「壊れた」のではなく「動かなかった」＝failure が出ないので notify-failure（#414）でも
 # 検知できない。
