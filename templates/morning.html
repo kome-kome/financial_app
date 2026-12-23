@@ -170,8 +170,14 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 .cand-table th.num,.cand-table td.num{text-align:right}
 .cand-table td.num,.cand-table td.cand-code{white-space:nowrap}
 .cand-table td.cand-name{min-width:8em}
-/* 狭い幅では参考の列（損益）を隠す。横に送った先に判定以外の列が隠れても、売る・売らないは読める */
-@media(max-width:480px){.cand-table .cand-opt{display:none}.cand-table td.cand-name{min-width:6em}}
+/* 狭い幅では参考の列（損益）を隠す。横に送った先に判定以外の列が隠れても、売る・売らないは読める。
+   数字の列は値より見出しが長いので、見出しを折って空いた幅を企業名へ回す（折らないと「方針後」が 4 行になる・#1544） */
+@media(max-width:480px){
+  .cand-table .cand-opt{display:none}
+  .cand-table td.cand-name{min-width:6em}
+  .cand-table th,.cand-table td{padding-left:4px;padding-right:4px}
+  .cand-table th.num{white-space:normal;word-break:auto-phrase}
+}
 /* 3 列に並んだ幅では売り候補の表（5 列）が枠より広くなりうる。ページではなくカードの中で送る */
 .cand-scroll{overflow-x:auto}
 .cand-table a{color:var(--accent-text);text-decoration:none}
