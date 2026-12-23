@@ -26,6 +26,10 @@
 「今の株数にそろえる」だけでは足りない。期の途中の分割では、年間の配当に分割前の中間配当と分割後の期末配当が
 混ざり、割っても正しい数字にならない（2 つの期の間に分割がある 183 社で試すと、70 社が誤って「増配」、50 社が
 誤って「減配予想」になった・2026-12-23）。同じ株数の数字だと言えるときだけ比べ、言えなければ「分割」の印で知らせる。
+
+本決算の短信の翌期の予想は、これから行う分割の後の株数で書かれることがある。公式の記録は約 12 週遅れるので、届くまでは
+分割だと分からない。純利益 ÷ 1 株利益 で前提の株数を逆算し、期末の株数と `SHARES_TOL` を超えて違えば比べない
+（2026-05-14 の本決算 487 社では、減配に見えた 44 社のうち 2 社・#1549）。四半期の短信の予想ではほぼ起きないので見ない。
 """
 from __future__ import annotations
 
@@ -46,6 +50,9 @@ SUMMARY_PREFIXES = ("1Q", "2Q", "3Q", "FY")   # 決算短信の doc_type の先�
 # 期末からこの日数より後の分割は、中間配当の基準日（約 6 か月後）をまたぐ＝その期の配当の合計に分割前の分が混ざる
 INTERIM_DAYS = 175
 SPLIT_TOL = 0.05                         # 公式の分割比と補正係数を「同じ分割」とみなす差
+# 翌期の予想の前提の株数と期末の株数の差。新株の発行や自己株買いの差は通し、分割だけを止める（1.2 倍以下の分割は、
+# 公式の記録 381 件のうち 1 件・2026-12-23）
+SHARES_TOL = 0.2
 
 STOP, CHECK, OK = "stop", "check", "ok"
 LEVEL_LABELS = {STOP: "見送りに当たる", CHECK: "開示で確かめる", OK: "当てはまらない"}
@@ -82,6 +89,7 @@ class Forecast(NamedTuple):
     value: float
     fy_end: str
     day: str
+    shares: float = 1.0                  # 予想の前提の株数が、期末の株数の何倍か（分からなければ 1）
 
 
 class Splits(NamedTuple):
@@ -172,6 +180,16 @@ def _check_dividend(annuals: list, sp: Splits) -> tuple:
     return [], text
 
 
+def _shares_behind(r) -> float:
+    """翌期の予想の前提の株数が、期末の株数（自己株を除く）の何倍か。分からなければ 1 ＝そのまま比べる。"""
+    held = (r.sh_out_fy or 0.0) - (r.tr_sh_fy or 0.0)
+    profit, eps = r.nxf_np or 0.0, r.nxf_eps or 0.0
+    # 利益がごく小さい社は、丸めの誤差で株数が当てにならない。符号が違うのは、優先株の配当を引いた 1 株利益
+    if held <= 0 or abs(profit) < 1e7 or abs(eps) < 1.0 or profit * eps < 0:
+        return 1.0
+    return profit / eps / held
+
+
 def latest_forecasts(disclosures: Iterable, period_end: str) -> tuple:
     """(純利益の予想, 配当の予想)。最新の短信の日以降の開示から、`period_end` より後の年度のものだけを取る。"""
     rows = sorted(disclosures, key=lambda r: (r.disc_date, r.disc_time or "", r.disc_no))
@@ -185,8 +203,11 @@ def latest_forecasts(disclosures: Iterable, period_end: str) -> tuple:
                 profit = Forecast(r.f_np, r.cur_fy_en, r.disc_date)
             if r.f_div_ann is not None:
                 dividend = Forecast(r.f_div_ann, r.cur_fy_en, r.disc_date)
-        if r.nxt_fy_en and r.nxt_fy_en > period_end and r.nxf_np is not None:
-            profit = Forecast(r.nxf_np, r.nxt_fy_en, r.disc_date)
+        if r.nxt_fy_en and r.nxt_fy_en > period_end:
+            if r.nxf_np is not None:
+                profit = Forecast(r.nxf_np, r.nxt_fy_en, r.disc_date)
+            if r.nxf_div_ann is not None:
+                dividend = Forecast(r.nxf_div_ann, r.nxt_fy_en, r.disc_date, _shares_behind(r))
     return profit, dividend
 
 
@@ -227,6 +248,12 @@ def _check_forecast(annuals: list, disclosures: Iterable, sp: Splits) -> tuple:
             tags.append("not_compared")
             ask.append("配当の予想")
             parts.append(f"{head}ですが{seen}、12 か月でない期があるため、実績と比べていません。")
+        elif not any(abs(dividend.shares / base - 1) <= SHARES_TOL + 1e-9 for base in (1.0, now.k)):
+            tags.append("not_compared")
+            ask.append("配当の予想")
+            times = _num(dividend.shares, 1 if dividend.shares >= 1 else 2)
+            parts.append(f"{head}ですが{seen}、純利益と 1 株利益の予想から逆算した株数が期末の約 {times} 倍です。分割・併合"
+                         "や新株の発行で株数が変わった後の数字とみられるため、実績と比べていません。")
         else:
             actual = paid / now.k
             basis = "" if _is_one(now.k) else f"・{sp.word}後の株数にそろえた値"
@@ -241,7 +268,7 @@ def _check_forecast(annuals: list, disclosures: Iterable, sp: Splits) -> tuple:
     elif paid > 0:
         tags.append("no_dividend")
         ask.append("配当の予想")
-        parts.append("配当の予想は、集めた開示にありません（本決算の短信に載る翌期の配当予想は集めていません）。")
+        parts.append("配当の予想は、集めた開示にありません（会社が出していないか、まだ集めていません）。")
     if profit is None:
         tags.append("no_profit")
         ask.append("純利益の予想")
@@ -307,7 +334,8 @@ def load(db, codes: Iterable[str]) -> dict:
         annuals.setdefault(ec, []).append(Annual(v[0], v[1], *(x or 1.0 for x in v[2:])))
     disclosures: dict = {}
     for r in (db.query(D.edinet_code, D.disc_no, D.disc_date, D.disc_time, D.doc_type, D.cur_fy_en, D.nxt_fy_en,
-                       D.f_np, D.f_div_ann, D.nxf_np).filter(D.edinet_code.in_(codes))):
+                       D.f_np, D.f_div_ann, D.nxf_np, D.nxf_eps, D.nxf_div_ann, D.sh_out_fy, D.tr_sh_fy)
+                .filter(D.edinet_code.in_(codes))):
         disclosures.setdefault(r.edinet_code, []).append(r)
     official: dict = {}
     for ec, day, f in db.query(J.edinet_code, J.event_date, J.adj_factor).filter(J.edinet_code.in_(codes)):

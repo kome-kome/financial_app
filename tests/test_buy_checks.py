@@ -124,13 +124,36 @@ class TestForecast:
         assert labels(got) == [] and "純利益の予想は 0 円です" in text_of(got, "forecast")
 
     def test_a_loss_forecast_for_next_year_in_the_annual_report(self):
-        """本決算の短信は、翌期の予想だけを持つ（配当の予想は集めていない）。"""
-        assert labels(check(years(100.0, 100.0), [fy_disc(nxf_np=-1e8)])) == ["赤字予想", "配当予想不明"]
+        """本決算の短信は、翌期の予想だけを持つ。"""
+        assert labels(check(years(100.0, 100.0), [fy_disc(nxf_np=-1e8, nxf_div_ann=100.0)])) == ["赤字予想"]
+
+    @pytest.mark.parametrize("forecast, tagged", [(95.0, True), (95.1, False), (0.0, True), (120.0, False)])
+    def test_next_years_dividend_in_the_annual_report_has_the_same_line(self, forecast, tagged):
+        """最新の短信が本決算の社は、翌期の配当予想でしか確かめられない（#1549）。"""
+        got = check(years(100.0, 100.0), [fy_disc(nxf_div_ann=forecast, nxf_np=1e9)])
+        assert labels(got) == (["減配予想"] if tagged else [])
+        assert "2027年3月期の配当予想は" in text_of(got, "forecast") and "2026-05-14" in text_of(got, "forecast")
+
+    def test_an_annual_report_without_a_dividend_forecast_is_named(self):
+        """「未定」とした社と、この項目を集め始める前の開示。どちらも空欄で、見分けは付かない。"""
+        got = check(years(100.0, 100.0), [fy_disc(nxf_np=1e9)])
+        assert labels(got) == ["配当予想不明"]
+        assert "会社が出していないか、まだ集めていません" in text_of(got, "forecast")
+
+    def test_a_revision_after_the_annual_report_wins(self):
+        got = check(years(100.0, 100.0), [fy_disc(nxf_div_ann=100.0, nxf_np=1e9),
+                                          disc("2026-06-20", "DividendForecastRevision", f_div_ann=50.0)])
+        assert labels(got) == ["減配予想"] and "2026-06-20" in text_of(got, "forecast")
 
     def test_a_forecast_for_the_reported_year_is_not_used(self):
         """最新の通期と同じ年度の予想は、もう終わった年の数字。"""
         got = check(years(100.0, 100.0), [disc("2026-02-10", "3QFinancialStatements_Consolidated_JP",
                                                fy="2026-03-31", f_div_ann=10.0, f_np=-1e9)])
+        assert labels(got) == ["予想なし"]
+
+    def test_next_years_forecast_is_not_used_once_that_year_is_reported(self):
+        """翌期の決算が先に届いた社。予想していた年は、もう終わっている。"""
+        got = check(years(100.0, 100.0, last=date(2027, 3, 31)), [fy_disc(nxf_div_ann=50.0, nxf_np=-1e9)])
         assert labels(got) == ["予想なし"]
 
     @pytest.mark.parametrize("numbers, expected", [
@@ -200,6 +223,10 @@ class TestSplit:
         got = check(self.split_years(), [disc("2026-05-20", f_div_ann=60.0, f_np=1e9)], self.EVENT)
         assert labels(got) == ["分割"] and "比べていません" in text_of(got, "forecast")
 
+    def test_next_years_forecast_made_before_the_split_is_not_compared(self):
+        got = check(self.split_years(), [fy_disc(nxf_div_ann=60.0, nxf_np=1e9)], self.EVENT)
+        assert labels(got) == ["分割"] and "比べていません" in text_of(got, "forecast")
+
     def test_a_split_after_the_interim_record_day_is_not_compared(self):
         """予想 60 円 = 分割前の株数の中間 40 円 + 分割後の期末 20 円。そろえれば 40 円で、実績 50 円からの減配が隠れる。"""
         annuals = [B.Annual(FY25, 100.0, factor=2.0), B.Annual(FY26, 100.0, factor=2.0)]
@@ -252,6 +279,50 @@ class TestSplit:
         assert labels(check(years(100.0, 100.0), splits=[("2024-09-27", 0.5)])) == []
 
 
+class TestForecastOnAnotherShareCount:
+    """翌期の予想だけが、これから分割した後の株数で書かれている社。公式の記録は約 12 週遅れるので、まだ届いていない。
+
+    2026-05-14 の本決算 487 社では、減配に見えた 44 社のうち 2 社がこれだった（#1549）。
+    """
+
+    def report(self, times=1.0, **kw):
+        """期末の株数は自己株を除いて 980 万株。`times` は、予想が前提にしている株数が期末の何倍か。"""
+        return fy_disc(**{"nxf_np": 9.8e8, "nxf_eps": 100.0 / times, "sh_out_fy": 1e7, "tr_sh_fy": 2e5,
+                          "nxf_div_ann": 100.0 / times, **kw})
+
+    def test_is_not_called_a_cut(self):
+        """実績 100 円、予想 25 円。1 株を 4 株に分けた後の数字なので、受け取る額は変わらない。"""
+        got = check(years(100.0, 100.0), [self.report(times=4.0)])
+        assert labels(got) == ["配当未比較"]
+        assert "約 4 倍" in text_of(got, "forecast") and "比べていません" in text_of(got, "forecast")
+
+    @pytest.mark.parametrize("times, compared", [(1.0, True), (1.2, True), (1.21, False), (0.8, True), (0.79, False),
+                                                 (0.1, False)])
+    def test_the_line_is_two_tenths(self, times, compared):
+        """新株の発行や自己株買いの差は比べる。1.2 倍以下の分割は、公式の記録 381 件のうち 1 件だけ。"""
+        got = check(years(100.0, 100.0), [self.report(times, nxf_div_ann=50.0)])
+        assert labels(got) == (["減配予想"] if compared else ["配当未比較"])
+
+    def test_treasury_shares_are_left_out(self):
+        """1 株利益は自己株を除いた株数で出る。除かないと、自己株の多い社を取り違える。"""
+        report = self.report(sh_out_fy=1.4e7, tr_sh_fy=4.2e6, nxf_div_ann=50.0)
+        assert labels(check(years(100.0, 100.0), [report])) == ["減配予想"]
+
+    @pytest.mark.parametrize("numbers", [
+        {"nxf_eps": None}, {"nxf_eps": -100.0}, {"sh_out_fy": None}, {"sh_out_fy": 2e5},
+        {"nxf_np": 9e6, "nxf_eps": 0.2},                    # 利益がごく小さいと、丸めの誤差で株数が当てにならない
+    ])
+    def test_compares_as_before_when_the_share_count_is_unknown(self, numbers):
+        assert labels(check(years(100.0, 100.0), [self.report(**{"nxf_div_ann": 50.0, **numbers})])) == ["減配予想"]
+
+    @pytest.mark.parametrize("times", [1.0, 2.0])
+    def test_a_split_already_in_the_official_list_is_compared(self, times):
+        """4 月 1 日付の 1:2 分割。期末の株数は、分割前で書く社も分割後で書く社もある。"""
+        annuals = [B.Annual(FY25, 100.0, factor=2.0), B.Annual(FY26, 100.0, shares_lag=2.0, dps_lag=2.0)]
+        got = check(annuals, [self.report(times, nxf_div_ann=50.0)], [("2026-03-30", 0.5)])
+        assert labels(got) == ["分割"] and "実績（50 円" in text_of(got, "forecast")
+
+
 class TestTags:
     def test_the_ones_to_pass_on_come_first(self):
         order = [t["label"] for t in B.TAGS.values()]
@@ -283,6 +354,14 @@ class TestLoad:
         assert set(got) == {"E00001", "E00002"}
         assert labels(got["E00001"]) == ["減配予想", "増配"]
         assert labels(got["E00002"]) == ["増配", "予想なし"]
+
+    @pytest.mark.parametrize("eps, expected", [(100.0, ["減配予想", "増配"]), (25.0, ["増配", "配当未比較"])])
+    def test_reads_what_next_years_forecast_needs(self, seeded, eps, expected):
+        """本決算の短信だけの社。前提の株数（10 億円 ÷ 1 株利益）は、期末の 1,000 万株と同じか、その 4 倍。"""
+        seeded.add(fy_disc(edinet_code="E00002", nxf_div_ann=40.0, nxf_np=1e9, nxf_eps=eps,
+                           sh_out_fy=1.2e7, tr_sh_fy=2e6))
+        seeded.commit()
+        assert labels(B.load(seeded, ["E00002"])["E00002"]) == expected
 
     def test_two_annual_rows_in_one_year_are_ordered_by_the_closing_day(self, db, make_metric):
         """決算期を変えた年は、同じ year に通期が 2 行ある（#1473）。"""

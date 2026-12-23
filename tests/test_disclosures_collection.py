@@ -50,6 +50,7 @@ def _sample_row(**overrides):
         "NxFOdP": "",
         "NxFNp": "3570000000000",
         "NxFEPS": "264.95",
+        "NxFDivAnn": "80.0",
     }
     row.update(overrides)
     return row
@@ -80,6 +81,13 @@ class TestRowToRecord:
         assert rec["sales"] == 45095325000000.0
         assert rec["odp"] is None   # IFRS採用企業は経常利益概念なし
         assert rec["nxf_np"] == 3570000000000.0   # J-Quants側の実フィールド名 "NxFNp"
+        # 本決算の短信は、配当の予想を翌期の欄だけに持つ（当期の FDivAnn は空・#1549）
+        assert (rec["f_div_ann"], rec["nxf_div_ann"]) == (None, 80.0)
+
+    @pytest.mark.parametrize("raw, expected", [("", None), ("0.0", 0.0)])
+    def test_an_undecided_dividend_is_not_a_zero_dividend(self, raw, expected):
+        """「未定」は空欄、「無配」は 0 で届く。混ぜると、未定の社が「減配予想」になる。"""
+        assert _row_to_record(_sample_row(NxFDivAnn=raw), {"7203": "E00001"})["nxf_div_ann"] == expected
 
     def test_unknown_code_returns_none(self):
         rec = _row_to_record(_sample_row(), sec_to_edinet={})
@@ -120,6 +128,7 @@ class TestCollectStatementDisclosures:
         saved = db.query(StatementDisclosure).filter_by(disc_no="20240424575411").one()
         assert saved.edinet_code == "E00001"
         assert saved.sales == 45095325000000.0
+        assert saved.nxf_div_ann == 80.0
 
     def test_upsert_is_idempotent_on_disc_no(self, db, make_company):
         db.add(make_company(edinet_code="E00001", sec_code="7203", name="トヨタ自動車"))

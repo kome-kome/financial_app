@@ -14,6 +14,7 @@ DB を読む層（`_schema_state`）は薄く保ち、判定（`_schema_is_curre
 """
 import os
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -181,6 +182,46 @@ class TestInitDbGate:
                             lambda fp, bind=None: seen.append(("record", bind)))
         database.init_db(bind=mig)
         assert seen == [("read", mig), ("tables", mig), ("view", mig), ("record", mig)]
+
+
+class _SqlRecorder:
+    """流れてくる SQL を控えるだけの engine 兼 connection（CI に PostgreSQL が無いため）。"""
+    dialect = SimpleNamespace(name="postgresql")
+
+    def __init__(self):
+        self.sql = []
+
+    def connect(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def commit(self):
+        pass
+
+    def execute(self, stmt):
+        self.sql.append(" ".join(str(stmt).split()))
+        return SimpleNamespace(scalar=lambda: False)
+
+
+class TestColumnsForExistingTables:
+    """`create_all` は既にある表へ列を足さない。ALTER を書き忘れると CI は通り（テストの表は毎回 ORM から作る）、
+    本物の DB でだけ「列が無い」で落ちる。"""
+
+    def test_next_years_dividend_forecast_is_added(self, monkeypatch):
+        """収集（`collector.py --disclosures`）は `init_db()` を呼ばないので、先に足しておく必要がある（#1549）。"""
+        rec = _SqlRecorder()
+        monkeypatch.setattr(database, "_drop_stale_derived_tables", lambda bind=None: None)
+        monkeypatch.setattr(database.Base.metadata, "create_all", lambda bind=None: None)
+        database._ensure_tables(rec)
+        added = {s.split(" IF NOT EXISTS ")[1] for s in rec.sql
+                 if s.startswith("ALTER TABLE statement_disclosure ADD COLUMN ")}
+        assert "nxf_div_ann DOUBLE PRECISION" in added
+        assert {a.split()[0] for a in added} <= set(database.StatementDisclosure.__table__.columns.keys())
 
 
 class TestMigrationEngine:

@@ -271,7 +271,7 @@ DBテーブル定義・upsert。主要テーブル（Company / FinancialRecord /
 
 **買う前の確認 3 点の判定と文**（#1540・決まりは [VISION.md](VISION.md)「買う前の確認」）。朝の買い候補の印（`GET /api/buy-checks`）と、企業詳細の一番上の 3 行（`/api/financials/{edinet_code}` の `buy_checks`）が**同じ関数を使う**ので、答えが食い違わない。文はここで作り、画面（JS）は表示だけ。印は 2 段で、減配予想・赤字予想だけが**見送りに当たる**（`stop`）。増配・分割・併合と、予想が無い・比べられない社は**開示で確かめる**（`check`）。**確かめられない項目を「当てはまらない」にしない**——必ず印を付け、理由を文に書く。目安（`DIV_RISE_RATIO`・`DIV_CUT_RATIO`）は検証した線ではなく、画面にもそう書く。**順位・点数・売買の判定へ混ぜない**（`plugins/` から読まない・`tests/test_buy_checks.py::TestOnlyShown`）。
 
-会社予想は、最新の決算短信の日以降の開示から、最新の通期より後の年度のものだけを取る（予想を取り下げた社に古い予想を当てない）。Render の写しもこの範囲の行だけを送る（`scripts/render_sync.py` の `_BUY_CHECK_ROWS`・短信の種類は `SUMMARY_PREFIXES` を共有）。1 株配当は**同じ株数の数字だと言えるときだけ比べる**——理由と再現条件は [GOTCHAS.md](GOTCHAS.md)「1 株配当を年どうしで比べる」。
+会社予想は、最新の決算短信の日以降の開示から、最新の通期より後の年度のものだけを取る（予想を取り下げた社に古い予想を当てない）。予想の欄は開示の種類で違い、四半期の短信と修正は当期（`f_*`）、本決算の短信は翌期（`nxf_*`・配当は #1549 から）に入る。Render の写しもこの範囲の行だけを送る（`scripts/render_sync.py` の `_BUY_CHECK_ROWS`・短信の種類は `SUMMARY_PREFIXES` を共有）。1 株配当は**同じ株数の数字だと言えるときだけ比べる**——理由と再現条件は [GOTCHAS.md](GOTCHAS.md)「1 株配当を年どうしで比べる」。
 
 種別: バックエンド ／ 依存先: database.py, corporate_actions.py
 
@@ -355,7 +355,7 @@ DBテーブル定義・upsert。主要テーブル（Company / FinancialRecord /
 
 ## `collector_disclosures.py`
 
-会社予想（ガイダンス）開示収集（J-Quants `/fins/summary`・Issue #322）。**`recommend_factor_premia.py` はこのテーブルに依存せず、`fin_features` は `financial_metrics` VIEW の `z_*`（`plugins/recommend.py::METRICS`）から取る**（#576 で CLAUDE.md から移設）。決算短信サマリーの生データ（実績 Sales/OP/OdP/NP/EPS・当期予想 FSales/FOP/FOdP/FNP/FEPS・翌期予想 NxFSales〜NxFEPS・DiscDate/DiscTime/DocType・**株式数 ShOutFY/TrShFY**）を `statement_disclosure`（PK=disc_no・disc_no はJ-Quants開示番号でグローバルに一意）へそのまま蓄積。**`companies.issued_shares` の J-Quants 経路もここが唯一の入口**（#462・v2 の `/equities/master` は株式数を持たないため。主経路は XBRL で、`_update_issued_shares` は NULL のみ補完）。無料プラン制約は株価と同一設計（`JQUANTS_BACKFILL_DAYS`＝730日遡及、`JQUANTS_DISCLOSURE_DELAY_DAYS`＝84日＝12週固定の配信遅延・実測）
+会社予想（ガイダンス）開示収集（J-Quants `/fins/summary`・Issue #322）。**`recommend_factor_premia.py` はこのテーブルに依存せず、`fin_features` は `financial_metrics` VIEW の `z_*`（`plugins/recommend.py::METRICS`）から取る**（#576 で CLAUDE.md から移設）。決算短信サマリーの生データ（実績 Sales/OP/OdP/NP/EPS・当期予想 FSales/FOP/FOdP/FNP/FEPS・翌期予想 NxFSales〜NxFEPS と NxFDivAnn（配当は #1549 から。集め直していないので、それより前に集めた行は NULL）・DiscDate/DiscTime/DocType・**株式数 ShOutFY/TrShFY**）を `statement_disclosure`（PK=disc_no・disc_no はJ-Quants開示番号でグローバルに一意）へそのまま蓄積。**`companies.issued_shares` の J-Quants 経路もここが唯一の入口**（#462・v2 の `/equities/master` は株式数を持たないため。主経路は XBRL で、`_update_issued_shares` は NULL のみ補完）。無料プラン制約は株価と同一設計（`JQUANTS_BACKFILL_DAYS`＝730日遡及、`JQUANTS_DISCLOSURE_DELAY_DAYS`＝84日＝12週固定の配信遅延・実測）
 
 種別: バックエンド ／ 依存先: J-Quants, collector_utils, collector_prices, database.py
 

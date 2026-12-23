@@ -2377,6 +2377,7 @@ class StatementDisclosure(Base):
     nxf_odp   = Column(Float)
     nxf_np    = Column(Float)
     nxf_eps   = Column(Float)
+    nxf_div_ann = Column(Float)   # NxFDivAnn（#1549）。集め直していないので、それより前に集めた行は NULL
 
     # 株式数（#462）。v2 の `/equities/master` は株式数を持たないため、J-Quants 経由の
     # issued_shares 補完はこの列が唯一の入口。主経路は XBRL パース（financial_records）で、
@@ -3447,8 +3448,8 @@ def _ensure_tables(bind=None) -> None:
         ))
         # 決算短信サマリーの株式数（#462・非破壊・冪等）。v2 の `/equities/master` が株式数を
         # 持たないため、issued_shares の J-Quants 経路をここへ移した。既存行は NULL のまま
-        # ＝次回の開示収集で埋まる。
-        for _col in ("sh_out_fy", "tr_sh_fy"):
+        # ＝次回の開示収集で埋まる。`nxf_div_ann` は翌期の配当予想（#1549・同じく非破壊・冪等）。
+        for _col in ("sh_out_fy", "tr_sh_fy", "nxf_div_ann"):
             conn.execute(text(
                 f"ALTER TABLE statement_disclosure ADD COLUMN IF NOT EXISTS {_col} DOUBLE PRECISION"
             ))
