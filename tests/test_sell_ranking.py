@@ -362,6 +362,39 @@ class TestDependencyGate:
         assert res["count"] == 1 and res["results"][0]["mu"] == pytest.approx(0.01)
 
 
+# ── 読む量: 使わない表を読まない（#1563）─────────────────────────────────────
+
+class TestReadsOnlyWhatItUses:
+    def test_does_not_read_the_macro_tables(self, db, make_metric):
+        """M-6 から使うのは μ̂ だけ。R_macro と M-1 のための表は読まない（直す前は読み取りの 4 分の 3 を占めた）。
+
+        macro_beta の推定結果を入れておく。空だと、読む形のコードでも途中で引き返し、違いが出ない。
+        """
+        from sqlalchemy import event
+        from database import upsert_macro_beta
+        from db_egress import extract_table
+        db.add_all(_universe(make_metric, 6))
+        upsert_macro_beta(
+            db, {"run_id": "r1", "snapshot_date": "2026-07-29", "selected_factors": ["macro_usdjpy_yoy"],
+                 "factor_cov": [[0.01]], "hyperparams": {}},
+            [{"run_id": "r1", "edinet_code": "E0001", "factor_name": "macro_usdjpy_yoy",
+              "loading_mean": 1.0, "loading_se": 0.1}])
+        db.commit()
+        _seed_m6(db, {f"E{i:04d}": 0.01 * i for i in range(1, 7)})
+        tables = []
+
+        def seen(conn, cursor, statement, *_):
+            tables.append(extract_table(statement))
+        event.listen(db.bind, "before_cursor_execute", seen)
+        try:
+            res = asyncio.run(execute_plugin(plugin, {"holdings": "1001\n1002"}, db))
+        finally:
+            event.remove(db.bind, "before_cursor_execute", seen)
+        assert [r["mu"] for r in res["results"]] == [pytest.approx(0.01), pytest.approx(0.02)]
+        assert "macro_enet_scores" in tables   # SQL を集められている（空振りしていない）
+        assert sorted({"macro_beta_meta", "macro_beta_loadings", "macro_data"} & set(tables)) == []
+
+
 # ── 並びのキーの出どころ: 既定は S2（ADR-0076・#1201）。使えない回は M-6 の μ̂ へ倒す（#1202）──────────
 
 def _seed_s2(db, q20s, snapshot_date="2026-07-29"):

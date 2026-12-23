@@ -1475,9 +1475,11 @@ def get_producer_asof(db, plugin_name: str) -> dict | None:
 def get_producer_saved(db, plugin_name: str) -> dict | None:
     """保存済みの μ̂ を `{"mu": {edinet_code: mu}, "saved_at": datetime|None}` で返す（書かない）。
 
-    分析画面の heavy タブが開いたときに出す「保存済みの結果」（ADR-0072）用。読むのは `mu` と
-    保存時刻だけ——`read_producer_scores` は R_macro のために macro_beta とマクロ値まで読むので、
-    一覧を出すだけには重い（Render の断面では Egress になる）。M-2/M-3/M-4/M-6 以外は None。
+    μ̂ だけが要る読み手の入口: 分析画面の heavy タブが開いたときに出す「保存済みの結果」（ADR-0072）と、
+    売り候補の判定（`sell_ranking`・#1563）。読むのは `mu` と保存時刻だけ——`read_producer_scores` は
+    R_macro のための macro_beta と、M-1 だけが要るマクロ値まで読むので、μ̂ だけ使うには重い（Render の断面では
+    Egress になる）。
+    `_PRODUCER_SCORE_MODELS` に無いモデル（保存表を持たない M-1 など）は None。
     """
     model = _PRODUCER_SCORE_MODELS.get(plugin_name)
     if model is None:

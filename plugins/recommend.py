@@ -351,10 +351,8 @@ def compute_momentum_z(db: Any, edinet_codes: list, as_of_date: str) -> dict:
 def load_producer_mu(db: Any, mu_source: str) -> dict:
     """mu_source の producer から {edinet_code: μ̂} を読む（未実行・失敗なら空 dict）。
 
-    sell_ranking.execute の μ 読み出しと同じ契約（ADR-0004）: producer は
-    `read_producer_scores(db, macro_snapshot) -> {edinet_code: {mu, r_macro, r1_prime}}`
-    を返す。買い側が使うのは mu のみ（r_macro は売り側の −Rᴹ 観点専用、r1_prime は
-    売り側 R3 足切り専用）。
+    producer の契約（ADR-0004）で読む: `read_producer_scores(db, macro_snapshot)` が
+    `{edinet_code: {mu, r_macro, r1_prime}}` を返す。ここで使うのは mu だけ。
 
     macro_snapshot は共有 macro_beta の selected_factors 分だけを当日値で渡す
     （M-1 の μ̂ 再構成に必要・他モデルは無視する）。producer 未実行・DB 未 migration・

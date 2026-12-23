@@ -282,7 +282,7 @@ z_metric_j_i: 企業 i の指標 j の候補集団標準化値（±5 クリッ�
   <p>この4プリセットは<strong>性能最適ではない</strong>——位置づけと実測値は本節末尾の「限界」を参照。<strong>成長重視だけは walk-forward で推定した重みを反映済み</strong>（Issue #546。推定の比 2.504 : 0.449 を画面のスライダーの 0.1 刻みに乗せて 2.8 : 0.5）。</p>
 
   <h3>μ̂（期待リターン）の opt-in 結線</h3>
-  <p><code>mu</code> は M-1〜M-6 が推定する期待リターン μ̂ を買い推奨へ入れる指標で、<code>z_momentum</code> と同じくVIEW外の実行時計算（<code>compute_mu_z()</code>）。読み出しは sell_ranking と同じ producer 契約（<code>read_producer_scores</code>）を流用する。</p>
+  <p><code>mu</code> は M-1〜M-6 が推定する期待リターン μ̂ を買い推奨へ入れる指標で、<code>z_momentum</code> と同じくVIEW外の実行時計算（<code>compute_mu_z()</code>）。読み出しは producer 契約（<code>read_producer_scores</code>）を使う。</p>
   <ul>
     <li><strong>既定は OFF</strong>: <code>mu_source</code> の既定は未指定で、4プリセットは <code>mu</code> 重みを持たない＝既定経路の結果は従来と同一（producer への問い合わせも発生しない）。</li>
     <li><code>mu</code> に重みを付けるときは <code>mu_source</code>（M-1/M-3/M-6）を必ず選ぶ。未指定なら 400 で reject する（黙って欠測にすると「重みを付けたのに効いていない」ことが画面から分からないため）。producer 未実行時は μ̂ を外して継続し <code>mu_available=false</code> で明示する。</li>

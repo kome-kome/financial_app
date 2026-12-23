@@ -379,9 +379,8 @@ class SellRankingPlugin(AnalysisPlugin):
         import datetime as _dt
 
         from database import (FOREIGN_CURRENCY_REPORTERS, FinancialMetric, StockPriceWeekly,
-                              get_producer_asof, iso_week_start, latest_year_subq, tradable_filters)
-        from plugins import get_plugin
-        from plugins.utils import current_macro_snapshot
+                              get_producer_asof, get_producer_saved, iso_week_start,
+                              latest_year_subq, tradable_filters)
 
         inp = read_holdings_input(params["holdings"])
         holdings, invalid = inp["holdings"], inp["invalid"]
@@ -395,15 +394,14 @@ class SellRankingPlugin(AnalysisPlugin):
                     "yutai_source": None, **input_meta}
         yutai_by_code, yutai_source = load_yutai()
 
-        # ── μ̂（M-6 の producer）──────────────────────────────────────────────
-        producer = get_plugin(MU_SOURCE)
-        mu_scores: dict = {}
-        if producer and producer.produced_output(db):
-            mu_scores = producer.read_producer_scores(db, current_macro_snapshot(db))
+        # ── M-6 の保存済みの μ̂ ──────────────────────────────────────────────
+        # `read_producer_scores` は使わない: R_macro のための macro_beta と、M-1 だけが要るマクロ値まで読み、
+        # 1 回の判定の読み取りの 4 分の 3 を占めていた（#1563）
+        mu_scores = (get_producer_saved(db, MU_SOURCE) or {}).get("mu") or {}
         mu_available = bool(mu_scores)
         # 財務が外貨建ての社の予測は、ドルの数字を円として作った値なので使わない（#1507）。保有は一覧に残し、
         # 予測が無い社と同じ「データ不足」にする。S2 の予測も下で同じく除く
-        mu_scores = {ec: s for ec, s in mu_scores.items() if ec not in FOREIGN_CURRENCY_REPORTERS}
+        mu_scores = {ec: v for ec, v in mu_scores.items() if ec not in FOREIGN_CURRENCY_REPORTERS}
         # μ̂ の as-of（代表値=中央値・最古・古い銘柄数）。μ̂ は銘柄ごとに「その銘柄の最終週次バー」
         # 時点なので 1 個の日付には潰れない（Issue #417）。
         mu_asof = get_producer_asof(db, MU_SOURCE) if mu_available else None
@@ -445,8 +443,7 @@ class SellRankingPlugin(AnalysisPlugin):
             if r is None:
                 not_found.append(h["sec_code"])
                 continue
-            ps = mu_scores.get(r.edinet_code) if r.edinet_code else None
-            mu = ps.get("mu") if ps else None
+            mu = mu_scores.get(r.edinet_code)
             mom = _compute_trend(weekly_by_ec.get(r.edinet_code, []))
             last_close = mom["last_close"] if mom["last_close"] is not None else r.stock_price
             pnl_pct = None

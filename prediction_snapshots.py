@@ -7,9 +7,10 @@
 
 ## 守ること
 
-- **写すだけ**。新しい推定はしない（ADR-0061 決定1）。読む入口は画面・売りランキングと同じ
-  （μ̂ は `read_producer_scores`、gap は各社の最新年度の `financial_metrics.gap_ratio`、売り専用の候補 S2 は
-  `get_sell_quantile_scores`・#1208）——別の読み方を書くと、写した値が画面の値とずれる。S2 は M-6 と断面の
+- **写すだけ**。新しい推定はしない（ADR-0061 決定1）。読む入口は画面の側と共有する
+  （μ̂ はおすすめ銘柄と同じ `read_producer_scores`、gap は各社の最新年度の `financial_metrics.gap_ratio`、
+  売り専用の候補 S2 は売りランキングと同じ `get_sell_quantile_scores`・#1208）——別の読み方を書くと、
+  写した値が画面の値とずれる。S2 は M-6 と断面の
   日付がそろう夜だけ写す（売りの並びが M-6 へ倒す断面は写さない）。**単純な基準線だけは保存表が無いので、写す夜に
   M-6 と同じ入力から点を作る**（`_read_baseline`・#1430。学習はしない）。M-1 は保存表を持たず読むたびに `macro_beta` から計算するので、
   同じ入口で写すしかない。
@@ -110,7 +111,7 @@ def _read_mu(db, source: str) -> list:
     plugin = get_plugin(source)
     if plugin is None:
         raise ValueError(f"プラグイン '{source}' が見つからない")
-    # 当日のマクロ値を渡す（売りランキング・買い推奨と同じ）。渡さないと M-1 は r_macro しか返さず
+    # 当日のマクロ値を渡す（おすすめ銘柄と同じ）。渡さないと M-1 は r_macro しか返さず
     # μ̂ が全行で空になる（#1005 の初回で実際に起きた）。
     scores = plugin.read_producer_scores(db, current_macro_snapshot(db)) or {}
     asof = (get_producer_asof(db, source) or {}).get("snapshot_date")
