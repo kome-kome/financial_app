@@ -30,6 +30,16 @@ function liquidityNote(liq){
   return `<div class="chart-note warn">${head}${last}</div>`;
 }
 
+// 買う前の確認 3 点（buy_checks.py・#1540）。判定も文もサーバーが作る（朝の買い候補の印と同じ関数）。ここは表示だけ
+const CHECK_CLASS = {stop: ' tag-amber', check: '', ok: ' tag-none'};
+function buyChecks(c){
+  if (!c) return '';
+  const rows = c.items.map(i => `<li><span class="tag${CHECK_CLASS[i.level] || ''}">${esc(i.label)}</span>`
+    + `<b>${esc(i.title)}</b><span>${esc(i.text)}</span></li>`).join('');
+  return '<section class="chart-card buy-checks" aria-labelledby="buy-checks-title">'
+    + `<h2 class="chart-title" id="buy-checks-title">買う前の確認</h2><ul>${rows}</ul><p class="chart-note">${esc(c.note)}</p></section>`;
+}
+
 // 財務を外貨で報告する社の注記（#1507）。該当する社だけ API が通貨コードを返す（他は null）
 const CURRENCY_NAMES = {USD: '米ドル'};
 function foreignCurrencyNote(code){
@@ -290,6 +300,8 @@ async function loadCompany(code){
        : '')
     + foreignCurrencyNote(d.reporting_currency)
     + shortPeriodNote(latest);
+
+  document.getElementById('co-buy-checks').innerHTML = buyChecks(d.buy_checks);
 
   // サマリーカード（最新年度）
   const _emp = latest.nonfin?.employees;

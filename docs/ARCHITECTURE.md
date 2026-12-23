@@ -1140,7 +1140,8 @@ graph LR
         S2["GET /api/companies\n企業一覧（検索・業種・市場フィルタ・active_only）。limit は 1〜500（#254）"]
         S7["GET /api/industries\n業種一覧（companies.industry の重複なし・空欄除外・廃止社も含む）。\n業種プルダウン用（#803。全社を取って集めると limit 上限で 400 になっていた）"]
         S6["GET /api/peers?industry&code&top\n同業比較（#801）。業種内の上場中で通期の財務を持つ社を\n時価総額順に全件で並べ、上位 top 社＋code の社と total・rank を返す\n（廃止社の code は rank=null）"]
-        S3["GET /api/financials/{edinet_code}\n指定企業の全年度財務データ\n+ TOPIX 移行措置・新規採用の事実と日程（index_event / index_events）#1013\n+ 値付きなし・売買が少ない社の警告（liquidity）#1471\n+ 市場区分（market）#1472\n+ 通期行ごとの決算の月数（period_months）#1473\n+ 年換算した売上成長率と印（pl.rev_growth_display / rev_growth_note）#1520"]
+        S3["GET /api/financials/{edinet_code}\n指定企業の全年度財務データ\n+ TOPIX 移行措置・新規採用の事実と日程（index_event / index_events）#1013\n+ 値付きなし・売買が少ない社の警告（liquidity）#1471\n+ 市場区分（market）#1472\n+ 通期行ごとの決算の月数（period_months）#1473\n+ 年換算した売上成長率と印（pl.rev_growth_display / rev_growth_note）#1520\n+ 買う前の確認 3 点（buy_checks・/api/buy-checks と同じ関数）#1540"]
+        S8["GET /api/buy-checks?codes=E…,E…\n買う前の確認 3 点の印（配当の急増・減配や赤字の予想・分割）。順位と点数には使わない #1540\nchecks（社ごとの tags / items）+ disclosed_until / note\n朝の画面が、表に出した社のコードを渡す（50 社まで）"]
         S4["GET /api/stock/history/{edinet_code}?resolution=daily|weekly\n終値時系列（close-only・daily=直近6か月/weekly=全履歴）"]
         S5["GET /api/export/csv\n財務データをCSVでダウンロード"]
     end
@@ -1313,6 +1314,7 @@ graph TB
 | `succession_ledger.py` | バックエンド | 株式移転の台帳（#1465）。新会社と前身の組・準備会社の通期・入れない社の理由を持ち、M-2 / M-6 の入力で新会社の最初の通期の前年比を前身から埋めるのに使う（本番は未採用）。[詳細](MODULE_REFERENCE.md#succession_ledgerpy) | なし |
 | `index_event_study.py` | バックエンド | 指数イベントのイベントスタディの部品。事前登録 `docs/prereg/index-event-2026.md` の測り方を純関数にしたもの。[詳細](MODULE_REFERENCE.md#index_event_studypy) | numpy, pandas（database・scripts は import しない・テストで固定） |
 | `index_event_notes.py` | バックエンド | 推奨・売り・企業詳細の応答へ、TOPIX の移行措置・新規採用の印と注記を付ける。[詳細](MODULE_REFERENCE.md#index_event_notespy) | index_events.py |
+| `buy_checks.py` | バックエンド | 買う前の確認 3 点（配当の急増・減配や赤字の予想・分割）の判定と文。朝の買い候補の印と企業詳細の 3 行が同じ関数を使い、順位と点数へは混ぜない（#1540）。[詳細](MODULE_REFERENCE.md#buy_checkspy) | database.py, corporate_actions.py |
 | `sbi_holdings.py` | バックエンド | SBI 証券の保有証券一覧 CSV と優待一覧を読む純関数（合計照合つき）。`scripts/holdings_report.py` と売り候補ランキングの入力欄が共有する。[詳細](MODULE_REFERENCE.md#sbi_holdingspy) | portfolio_ledger.py |
 | `portfolio_ledger.py` | バックエンド | 売買の記録（`trade_ledger`）から保有・損益・対 TOPIX の期間リターンを導出する（#1222）。記録は追記のみ。[詳細](MODULE_REFERENCE.md#portfolio_ledgerpy) | database.py（遅延 import） |
 | `virtual_portfolio.py` | バックエンド | 仮想運用: 写した予測（`prediction_snapshots`）どおりに今の買い方で売買したと仮定した成績を TOPIX と比べる（#1424・ADR-0085）。運用の成功指標を測る層。DB へは書かない。[詳細](MODULE_REFERENCE.md#virtual_portfoliopy) | portfolio_ledger.py、prediction_snapshots.py・database.py（遅延 import） |
@@ -1327,7 +1329,7 @@ graph TB
 | `collector_prices.py` | バックエンド | 株価（Yahoo / J-Quants）・市場データ・マクロ系列の収集と、週次株価の段差の検出・修復。[詳細](MODULE_REFERENCE.md#collector_pricespy) | J-Quants, Yahoo, FRED, 日銀API, OECD API, ESRI, IMF API, e-Stat, collector_utils, corporate_actions |
 | `tuning_cycle.py` | ユーティリティ | 日中枠で M-2 の探索を数日に分けて回し切る周回の状態と、段の移り変わり（ADR-0070）。[詳細](MODULE_REFERENCE.md#tuning_cyclepy) | hyperparameter_search.py, scripts/run_daytime.py, batch_freshness.py |
 | `sector_gap_asof.py` | バックエンド | 学習パネルとバックテストの開始日が使う、時点再現の gap_ratio（ADR-0057）。`regression_results` へは書かない。[詳細](MODULE_REFERENCE.md#sector_gap_asofpy) | plugins/sector_ols.py, plugins/macro_snapshots.py, nightly_scores.py, database.py |
-| `collector_disclosures.py` | バックエンド | 会社予想の開示（J-Quants `/fins/summary`）の収集。予想の中身は分析に使っていないが、株数と TTM の会計基準判定が読む。[詳細](MODULE_REFERENCE.md#collector_disclosurespy) | J-Quants, collector_utils, collector_prices, database.py |
+| `collector_disclosures.py` | バックエンド | 会社予想の開示（J-Quants `/fins/summary`）の収集。予想の中身は順位や点数に使わないが、買う前の確認の表示・株数・TTM の会計基準判定が読む。[詳細](MODULE_REFERENCE.md#collector_disclosurespy) | J-Quants, collector_utils, collector_prices, database.py |
 | `collector_interim.py` | バックエンド | 半期（H1）財務の収集（`period_type='H1'`）。通期の収集とは独立している。[詳細](MODULE_REFERENCE.md#collector_interimpy) | EDINET API, collector_utils, collector_financials, database.py |
 | `data_quality.py` | バックエンド | データ品質チェック（NULL率・外れ値・収録状況） | database.py, api.py（import元） |
 | `plugins/base.py` | バックエンド | 分析プラグインの抽象基底クラス（`heavy`／`hidden`（退役＝`/api/plugins` から除外・ADR-0044）／`ui_order`／`produced_output`／`writes`（画面から実行したときに置き換わる保存済みの表。heavy は宣言必須で、書かないなら `()`。実行前の確認ダイアログに出す・`tests/test_batch_activity.py::TestHeavyDeclaresWrites`）の共通契約）。詳細は [PLUGIN_REFERENCE.md](PLUGIN_REFERENCE.md#pluginsbasepy) | — |

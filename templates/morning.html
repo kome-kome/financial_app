@@ -181,6 +181,10 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 .cand-tag-held{background:var(--bg-sunken);color:var(--text-secondary)}
 .cand-tag-sell{margin-left:0;background:var(--status-bad-bg);color:var(--status-bad-text);font-weight:700}
 .cand-tag-hold{margin-left:0;background:var(--bg-sunken);color:var(--text-secondary)}
+/* 買う前の確認（#1540）。見送る決まりに当たる印だけを注意の色にし、開示で確かめる印は中立にする */
+.cand-tag-stop{background:var(--status-warn-bg);color:var(--status-warn-text)}
+.cand-tag-check{background:var(--bg-sunken);color:var(--text-secondary)}
+.cand-check-note{grid-column:1/-1;margin:0}
 .cand-more{margin-top:auto;padding-top:12px;font-size:12px;color:var(--accent-text);text-decoration:none}
 .cand-more:hover{text-decoration:underline}
 /* 参考：単純な基準線（#1436）。買い候補と紛れないよう、3 枚の下にたたんで置く */
@@ -252,6 +256,11 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
     ただし、その中に今の買い候補の社があれば、売却にはせず「買い候補」の印を付けます。
     下にたたんである「参考」の 2 つの並びは、買い候補ではありません。
   </p>
+  <p class="cand-lead">
+    買い候補の企業名の横に、<strong>買う前の確認 3 点</strong>（特別配当・減配や赤字の見込み・分割）の印が付きます。
+    <span class="cand-tag cand-tag-stop">減配予想</span><span class="cand-tag cand-tag-stop">赤字予想</span> が付いた会社は、その回は見送る決まりです。
+    「増配」「分割」「予想なし」などの灰色の印は、企業名を押して根拠を見てから、開示で確かめます。
+  </p>
   <div class="cand-grid" id="cand-grid">
     <section class="cand-card" aria-labelledby="cand-enet-title">
       <h2 class="cand-title" id="cand-enet-title">買い候補：M-6 の上位 10 社</h2>
@@ -269,6 +278,7 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
         <tbody id="cand-gbdt-body"></tbody>
       </table></div>
     </section>
+    <p class="cand-asof cand-check-note" id="cand-check-note" role="status"></p>
     <section class="cand-card cand-card-wide" aria-labelledby="cand-sell-title">
       <h2 class="cand-title" id="cand-sell-title">売り候補：保有の見直し</h2>
       <div class="cand-asof" id="cand-sell-note">読み込み中…</div>

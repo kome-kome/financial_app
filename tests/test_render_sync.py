@@ -88,6 +88,45 @@ class TestRegistry:
             assert names <= {"beta_run_id"}, f"{t}: 未知の実行時パラメータ {names}"
             assert "%" not in re.sub(r"%\(\w+\)s", "", r.where), f"{t}: 素の % は書けない（mogrify）"
 
+    def test_sent_disclosures_give_the_same_buy_checks(self, db, make_company, make_metric):
+        """送る行だけで計算しても、買う前の確認（#1540）の答えが変わらない。
+
+        足りないと Render でだけ「予想なし」になり、減配予想の印が欠ける（失敗として現れない）。
+        SQLite は `interval` と `public.` を知らないので、買う前の確認が読む条件だけを、別名の DB に写して確かめる。
+        """
+        from sqlalchemy import text
+
+        import buy_checks
+        from database import StatementDisclosure as D
+        fy = "2027-03-31"
+        given = {
+            # 短信の後に、配当だけ・利益だけの修正がある
+            "E00001": [("2026-05-14", "FYFinancialStatements_JP", None, None), ("2026-08-07", "1QFinancialStatements_JP", 100.0, 1e9),
+                       ("2026-08-20", "DividendForecastRevision", 40.0, None), ("2026-08-25", "EarnForecastRevision", None, -1e9)],
+            "E00002": [("2026-08-07", "1QFinancialStatements_JP", 40.0, -1e9), ("2026-08-14", "2QFinancialStatements_JP", None, None)],
+            "E00003": [("2026-08-07", "DividendForecastRevision", 40.0, None)],      # 短信がまだ 1 件も無い
+        }
+        n = 0
+        for i, (ec, rows) in enumerate(given.items()):
+            db.add(make_company(edinet_code=ec, sec_code=str(1001 + i)))
+            db.add_all([make_metric(edinet_code=ec, year=y, period_end=f"{y}-03-31", dps=100.0) for y in (2025, 2026)])
+            for day, kind, div, profit in rows:
+                n += 1
+                db.add(D(disc_no=str(n), edinet_code=ec, disc_date=day, doc_type=kind, cur_fy_en=fy, f_div_ann=div, f_np=profit))
+        db.commit()
+        full = buy_checks.load(db, given)
+        assert [[t["label"] for t in full[ec]["tags"]] for ec in given] == [
+            ["減配予想", "赤字予想"], ["予想なし"], ["減配予想", "利益予想不明"]]
+
+        assert rs._BUY_CHECK_ROWS in rs.REPLICA_PLAN["statement_disclosure"].where
+        db.execute(text("ATTACH DATABASE ':memory:' AS public"))
+        db.execute(text("CREATE TABLE public.statement_disclosure AS SELECT * FROM main.statement_disclosure"))
+        sent = {r[0] for r in db.execute(text(f"SELECT disc_no FROM public.statement_disclosure WHERE {rs._BUY_CHECK_ROWS}"))}
+        assert len(sent) == 5 and "1" not in sent, "最新の短信より前の行は送らない"
+        db.query(D).filter(D.disc_no.notin_(sent)).delete()
+        db.execute(text("DROP TABLE public.statement_disclosure"))
+        assert buy_checks.load(db, given) == full
+
     def test_macro_beta_rows_follow_the_same_run(self):
         """meta と loadings で違う run を送ると、Render が選ぶ run の loadings が空になる。"""
         assert rs.REPLICA_PLAN["macro_beta_meta"].where == rs.REPLICA_PLAN["macro_beta_loadings"].where

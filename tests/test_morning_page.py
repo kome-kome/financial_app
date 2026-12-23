@@ -159,6 +159,31 @@ class TestTradeCandidates:
         body = re.search(r"function renderBuyCandidates\(.*?\n\}", JS, flags=re.S).group(0)
         assert "cycle" in body
 
+    def test_check_marks_never_hold_back_the_lists(self):
+        """買う前の確認の印（#1540）は、表を描いた後に別に読む。待つと、印の失敗で一覧まで出なくなる。"""
+        load = self.BLOCK[self.BLOCK.index("async function loadCandidates()"):]
+        assert load.index("renderBuyCandidates(CAND_MODELS[1]") < load.index("markBuyChecks(")
+        assert "await markBuyChecks" not in self.BLOCK
+        assert "/api/buy-checks?codes=${codes.join(',')}" in self.BLOCK
+
+    def test_marks_are_placed_only_in_the_buy_lists(self):
+        body = re.search(r"function renderBuyCandidates\(.*?\n\}", JS, flags=re.S).group(0)
+        assert 'data-check="${esc(r.edinet_code)}"' in body and JS.count("data-check=") == 1
+
+    def test_missing_marks_are_not_shown_as_cleared(self):
+        """印が無い会社は「当てはまらない」と読める。読めなかったことを、表のすぐ下に書く。"""
+        mark = re.search(r"async function markBuyChecks\(.*?\n\}", JS, flags=re.S).group(0)
+        failed = mark[mark.index("catch"):]
+        assert "確認済みという意味ではありません" in failed and "stale-asof" in failed
+        assert "|| NO_CHECK" in mark, "判定が返らなかった会社にも印を付ける"
+        assert re.search(r'id="cand-check-note" role="status"', HTML)
+        order = [HTML.index(f'id="{i}"') for i in ("cand-gbdt-body", "cand-check-note", "cand-sell-title")]
+        assert order == sorted(order), order
+
+    def test_only_the_marks_to_pass_on_use_the_warning_colour(self):
+        assert re.search(r"\.cand-tag-stop\s*\{[^}]*--status-warn-bg[^}]*--status-warn-text", CSS)
+        assert not re.search(r"\.cand-tag-check\s*\{[^}]*--status-", CSS)
+
     def test_sell_card_links_to_where_trades_are_recorded(self):
         assert 'class="cand-more" href="/analysis?tab=sell_ranking"' in HTML
 

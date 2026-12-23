@@ -54,7 +54,7 @@ ADR-0038 以後、Render（閲覧用の Web 画面）は 2026-08-07 で凍結し
   - `settings`: `app_settings` はバッチの足跡のキーだけ upsert し、行は消さない（`APP_PASSWORD`・`egress_cycle_*`・`schema_fingerprint` は Render 側の行）
 - 送らない表: `trade_ledger`（実際の売買の記録・利用者の決定）、`ttm_financial_records`・`jquants_adj_factor_coverage`・`xbrl_raw_documents`（Render が読まない）
 - 最新しか読まない表は条件を付けて送る: `macro_beta_*` は Render が選ぶ run（`database.get_macro_beta` と同じ選び方）、
-  `statement_disclosure` は最新から 35 日、`prediction_snapshots` は源ごとの最新の回、`jpx_listing_snapshots` は最新の時点
+  `statement_disclosure` は最新から 35 日と、会社ごとの最新の決算短信以降の行（後者は 2026-12-23 に追加・買う前の確認が読む・#1540）、`prediction_snapshots` は源ごとの最新の回、`jpx_listing_snapshots` は最新の時点
 
 ### 2. 書き込みのロールは `finapp_sync`
 
