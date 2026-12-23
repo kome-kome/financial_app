@@ -267,7 +267,7 @@ async def data_quality(db: Session = Depends(api.get_db)):
 @api.limiter.limit(api.RATELIMIT_REFRESH)
 async def refresh_single(request: Request, edinet_code: str, background_tasks: BackgroundTasks):
     if not api._EDINET_CODE_RE.match(edinet_code):
-        raise HTTPException(400, "edinet_code の形式が不正です（例: E02167）")
+        raise HTTPException(400, "EDINET コードの形が違います（例: E02167）")
     background_tasks.add_task(refresh_company, edinet_code)
     return {"message": f"{edinet_code} の再取得を開始しました"}
 

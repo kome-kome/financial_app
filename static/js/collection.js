@@ -150,7 +150,7 @@ async function loadQualityReport(){
 
     // NULL率
     html += `<div class="card" style="margin-bottom:12px">
-      <div class="section-title">必須フィールドのNULL率</div>
+      <h2 class="section-title">必須フィールドのNULL率</h2>
       <div style="overflow-x:auto"><table><thead><tr><th>フィールド</th><th>NULLレコード数</th><th>NULL率</th></tr></thead><tbody>`;
     d.null_fields.forEach(r=>{
       const color = r.null_pct < 10 ? 'var(--status-good)' : r.null_pct < 30 ? 'var(--status-warn)' : 'var(--status-bad)';
@@ -161,7 +161,7 @@ async function loadQualityReport(){
 
     // 外れ値
     html += `<div class="card" style="margin-bottom:12px">
-      <div class="section-title">外れ値チェック</div>`;
+      <h2 class="section-title">外れ値チェック</h2>`;
     if(d.outliers.length === 0){
       html += `<p class="text-sm" style="color:var(--status-good)">外れ値は検出されませんでした ✓</p>`;
     } else {
@@ -176,7 +176,7 @@ async function loadQualityReport(){
     // 年度サマリー
     const ys = d.year_summary;
     html += `<div class="card">
-      <div class="section-title">収録状況サマリー</div>
+      <h2 class="section-title">収録状況サマリー</h2>
       <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:8px">
         <div style="background:var(--bg-sunken);border-radius:6px;padding:10px">
           <div class="text-sm">収録企業数</div>
@@ -200,7 +200,7 @@ async function loadQualityReport(){
     // 会計基準別の NULL率・外れ値率（JGAAP / IFRS / US-GAAP の差を可視化）
     if(d.accounting_standard && d.accounting_standard.length){
       html += `<div class="card" style="margin-top:12px">
-        <div class="section-title">会計基準別の品質サマリー</div>
+        <h2 class="section-title">会計基準別の品質サマリー</h2>
         <p class="text-sm" style="color:var(--text-muted);margin-bottom:8px">IFRS と JGAAP では純資産・営業利益・1株指標の定義に差があるため、両者を混在して回帰すると係数が歪む可能性があります。</p>`;
       d.accounting_standard.forEach(grp=>{
         html += `<div style="background:var(--bg-sunken);border-radius:6px;padding:10px;margin-bottom:8px">

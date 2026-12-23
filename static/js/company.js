@@ -249,6 +249,34 @@ wireGran('#cf-gran', g => { cfGran = g; drawCF(); });
   });
 })();
 
+// ── URL の会社を開く ─────────────────────────────────────────
+// 証券コードは 4 桁で、英字が入る会社もある（130A の形）
+const SEC_CODE_RE = /^[0-9][0-9A-Z]{3}$/;
+function showEmpty(title, text){
+  const empty = document.getElementById('empty-state');
+  empty.style.display = 'block';
+  empty.querySelector('.big').textContent = title;
+  empty.querySelector('div:last-child').textContent = text;
+}
+function showNoCompany(code){
+  showEmpty('会社が見つかりません',
+    `「${code}」に当たる会社がありません。上の検索欄に、社名か証券コード（4 桁）を入れて探してください。`);
+}
+// /company/<証券コード>（手で打った URL など）なら、その会社の画面へ移る（#1544）。履歴は置き換える——
+// 積むと、戻るを押すたびに証券コードの URL へ戻り、またここへ移ってくる
+async function openFromUrl(code){
+  const sec = code.trim().toUpperCase();
+  if (!SEC_CODE_RE.test(sec)) return loadCompany(sec);
+  showEmpty('会社を探しています…', sec);
+  try{
+    const d = await apiFetch('/api/companies?limit=20&q=' + encodeURIComponent(sec));
+    if (!d) return;             // 401 はログインへ移る
+    const hit = d.items.find(c => c.sec_code === sec);
+    if (hit) location.replace('/company/' + encodeURIComponent(hit.edinet_code) + location.search);
+    else showNoCompany(sec);
+  }catch(e){ showEmpty('読み込みに失敗しました', e.message); }
+}
+
 // ── 企業データ読み込み・描画 ─────────────────────────────────
 async function loadCompany(code){
   const empty = document.getElementById('empty-state');
@@ -262,13 +290,9 @@ async function loadCompany(code){
   try{
     d = await apiFetch('/api/financials/' + encodeURIComponent(code));
   }catch(e){
-    if (e.status === 404){
-      empty.querySelector('.big').textContent = '財務データが見つかりません';
-      empty.querySelector('div:last-child').textContent = `企業コード ${code} の財務レコードがありません。`;
-    } else {
-      empty.querySelector('.big').textContent = '読み込みに失敗しました';
-      empty.querySelector('div:last-child').textContent = e.message;
-    }
+    if (e.status === 404) showEmpty('財務データが見つかりません', `企業コード ${code} の財務レコードがありません。`);
+    else if (e.status === 400) showNoCompany(code);   // コードの形ではない（証券コードは openFromUrl が先に受け持つ）
+    else showEmpty('読み込みに失敗しました', e.message);
     return;
   }
   if (!d || !d.records || d.records.length === 0){
@@ -1007,7 +1031,7 @@ async function init(){
   }catch(e){ /* API 未起動時はスキップ */ }
 
   const code = currentCode();
-  if (code){ loadCompany(code); }
+  if (code) openFromUrl(code);
 }
 init();
 

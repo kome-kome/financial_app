@@ -981,7 +981,7 @@ function exportNetCashCSV() {
 
 // ── バックテスト ─────────────────────────────────────────────────────
 let btResults = [];
-let btSortAsc = false;
+let btSortAsc = null;   // リターンの並べ替え: false=高い順・true=低い順・null=順位のまま
 
 async function runBacktest() {
   const preset   = document.getElementById('bt-preset').value;
@@ -998,6 +998,7 @@ async function runBacktest() {
     if (industry) url += `&industry=${encodeURIComponent(industry)}`;
     const d = await apiFetch(url);
     btResults = d.results;
+    btSortAsc = null;     // 前の結果で選んだ並びを、新しい結果に引き継がない
     // 順位付けに使った財務の境目（#1226）。基準日の時点で未公表の決算を読まないよう、サーバーが決算日で絞っている
     const finNote = d.financial_cutoff
       ? `　財務: 決算日が ${d.financial_cutoff} 以前の数字（基準日の ${Number(d.financial_lag_days)} 日前まで＝公表済みとみなせるもの）`
@@ -1010,7 +1011,7 @@ async function runBacktest() {
     _renderBtSummary(d.summary);
     _renderBtBenchmark(d.summary);
     _renderBtHistogram(btResults);
-    _renderBtTable(btResults);
+    _renderBtTable();
     document.getElementById('bt-results-card').classList.remove('hidden');
     showNotif(`バックテスト完了（${d.results.length}社）`, 'success');
   } catch(e) {
@@ -1116,8 +1117,13 @@ function _btIndexLine(s) {
     + '<span style="color:var(--text-muted);font-size:11px;margin-left:8px">（TOPIX は連動 ETF の値動きで配当を含みません。保有側の株価も配当を含みません）</span>';
 }
 
-function _renderBtTable(rows) {
-  document.getElementById('bt-tbody').innerHTML = rows.map(r => {
+// 表と見出しの矢印を一緒に変える（別々に変えると、矢印と並びが食い違う）
+function _renderBtTable() {
+  const btn = document.getElementById('bt-sort');
+  btn.querySelector('span').textContent = btSortAsc === null ? '↕' : btSortAsc ? '▲' : '▼';
+  if (btSortAsc === null) btn.parentElement.removeAttribute('aria-sort');
+  else btn.parentElement.setAttribute('aria-sort', btSortAsc ? 'ascending' : 'descending');
+  document.getElementById('bt-tbody').innerHTML = sortBtRows(btResults, btSortAsc).map(r => {
     const ret = r.return_pct;
     const cls = ret == null ? '' : ret >= 0 ? 'gap-positive' : 'gap-negative';
     const txt = ret == null ? '-' : `${ret >= 0 ? '+' : ''}${ret}%`;
@@ -1135,14 +1141,21 @@ function _renderBtTable(rows) {
   }).join('');
 }
 
-function btSort() {
-  btSortAsc = !btSortAsc;
-  const sorted = [...btResults].sort((a, b) => {
-    const va = a.return_pct ?? -9999;
-    const vb = b.return_pct ?? -9999;
-    return btSortAsc ? va - vb : vb - va;
+// 並べ替えた写しを返す（順位の並びは壊さない）。値の無い社はどちらの向きでも末尾——低い順の先頭に来ると、
+// 最も下がった社に見える
+function sortBtRows(rows, asc) {
+  if (asc === null) return rows;
+  const sign = asc ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const va = a.return_pct, vb = b.return_pct;
+    return va == null || vb == null ? (va == null) - (vb == null) : sign * (va - vb);
   });
-  _renderBtTable(sorted);
+}
+
+// 押すたびに 高い順 → 低い順 → 元の順位（収集画面のスクリーニングと同じ動き）
+function btSort() {
+  btSortAsc = btSortAsc === null ? false : btSortAsc ? null : true;
+  _renderBtTable();
 }
 
 function exportBtCSV() {
@@ -2415,7 +2428,7 @@ function renderSectorOls(data) {
   let html = '';
   // 欠損が多く自動ドロップした説明変数の警告
   if (Array.isArray(data.dropped_features) && data.dropped_features.length) {
-    html += `<div style="margin-bottom:12px;padding:8px 12px;border-left:3px solid var(--status-warn);background:color-mix(in srgb, var(--status-warn) 8%, transparent);font-size:12px;color:var(--status-warn-text)">
+    html += `<div style="margin-bottom:12px;padding:8px 12px;border-radius:8px;background:color-mix(in srgb, var(--status-warn) 8%, transparent);font-size:12px;color:var(--status-warn-text)">
       欠損が多いため自動除外した説明変数（${data.dropped_features.length}件）:
       ${data.dropped_features.map(f => `${esc(f.label)}（NULL ${Number(f.missing_rate)}% / ${Number(f.missing)}社）`).join('、')}
     </div>`;
@@ -2425,14 +2438,14 @@ function renderSectorOls(data) {
   if (Number(data.n_excluded_missing) > 0) {
     const byCol = (data.excluded_by_feature || [])
       .map(f => `${esc(f.label)} ${Number(f.missing)}社`).join('・');
-    html += `<div style="margin-bottom:12px;padding:8px 12px;border-left:3px solid var(--status-warn);background:color-mix(in srgb, var(--status-warn) 8%, transparent);font-size:12px;color:var(--status-warn-text)">
+    html += `<div style="margin-bottom:12px;padding:8px 12px;border-radius:8px;background:color-mix(in srgb, var(--status-warn) 8%, transparent);font-size:12px;color:var(--status-warn-text)">
       説明変数が空欄のため回帰から外した会社: ${Number(data.n_excluded_missing)}社（${byCol}）。
       推測で埋めずに外しています。前回までの乖離率 ${Number(data.n_removed_stale || 0)}件を消しました。
     </div>`;
   }
   // 業種内欠損で外した説明変数の要約（業種ごとに採用列が違うことを明示・#434）
   if (Number(data.n_sectors_with_dropped_features) > 0) {
-    html += `<div style="margin-bottom:12px;padding:8px 12px;border-left:3px solid var(--accent);background:color-mix(in srgb, var(--accent) 8%, transparent);font-size:12px;color:var(--text-muted)">
+    html += `<div class="info-box" style="margin-bottom:12px">
       業種内の欠損が多く、その業種の回帰からのみ外した説明変数（${Number(data.n_sectors_with_dropped_features)}業種）。
       業種ごとに別の β を推定するモデルのため、採用列も業種別になります（例: 銀行業に売上総利益は存在しない）。
     </div>`;

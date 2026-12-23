@@ -97,11 +97,11 @@ function batchCard(b) {
       '足跡（app_settings）を読めませんでした', b.url);
   }
   const age = (night.age_h === null || night.age_h === undefined)
-    ? '—' : `${Math.round(night.age_h)}時間前`;
+    ? '—' : `${fmtHours(night.age_h)}前`;
   // 日時は途中（「2026-」「11-02」）で折らない。狭いカードでは日時ごと次の行へ送る
   const when = s => `<span class="nowrap">${esc(s)}</span>`;
   const sub = [
-    `${LEVEL_LABEL[night.level] || '—'}・${age}（閾値 ${Math.round(night.stale_h || 0)}時間）`,
+    `${LEVEL_LABEL[night.level] || '—'}・${age}（閾値 ${fmtHours(night.stale_h || 0)}）`,
     `最終成功 ${when(night.last_success || '—')}`,
     ...others.map(r => `${esc(r.label)}: ${when(r.last_run || '未実行')}`
       + (r.level === 'fresh' ? '' : `（${LEVEL_LABEL[r.level] || '要確認'}）`)),
@@ -126,7 +126,7 @@ function renderFreshness(f) {
   const m2 = f.mu_gbdt || {};
   const sk = f.sell_key || {};
   const mac = f.macro || {};
-  document.getElementById('fresh-summary').innerHTML = 'データ鮮度<span class="fresh-chips">' + [
+  document.getElementById('fresh-chips').innerHTML = [
     freshChip('夜間バッチ', (f.batch || {}).level),
     freshChip('株価', p.level),
     freshChip('M-6', m.level),
@@ -134,7 +134,7 @@ function renderFreshness(f) {
     freshChip('売り専用', sk.level),
     freshChip('マクロ', mac.level),
     freshChip('乖離率', g.level),
-  ].join('') + '</span>';
+  ].join('');
   document.getElementById('fresh-grid').innerHTML = [
     // **バッチを先頭に置く。** 下流（株価・スコア）の古さはバッチが走らなかった結果でしかない
     batchCard(f.batch || {}),

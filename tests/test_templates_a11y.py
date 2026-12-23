@@ -274,7 +274,8 @@ _JS_INLINE_HEX_RE = re.compile(
 # 色トークンの表などに置いた引用符付きの色の値
 _QUOTED_HEX_RE = re.compile(r"""['"]#[0-9a-fA-F]{3,8}['"]""")
 _LABEL_RE = re.compile(r"<label\b([^>]*)>(.*?)</label>", re.S)
-_HEADING_DIV_RE = re.compile(r'<div class="section-title"')
+# カードの題。`toc-section-title`（目次の区切り）は別の部品なので拾わない
+_TITLE_TAG_RE = re.compile(r'<(\w+)\b[^>]*\bclass="(?:[^"]* )?section-title[ "]')
 
 
 def test_js_inline_styles_use_color_tokens():
@@ -540,12 +541,45 @@ def test_label_for_targets_exist(screen):
     assert not missing, missing
 
 
-def test_analysis_section_titles_are_headings():
-    """カードの見出しは h2（小見出しは h3）。div のままだと見出しで移動できない（h1 しか無かった）。"""
-    for path in (_ANALYSIS_HTML, _ANALYSIS_JS):
+def test_card_titles_are_headings():
+    """カードの見出しは h2（小見出しは h3）。div のままだと見出しで移動できない。全画面を見る（#1544）。"""
+    tags = {_name(p): set(_TITLE_TAG_RE.findall(_read(p))) for p in TEMPLATES + STATIC_JS}
+    assert not {name: t - {"h2", "h3"} for name, t in tags.items() if t - {"h2", "h3"}}, "カードの題は h2・h3 で書く"
+    # 題を持つ画面を拾えている（正規表現が外れると、上の照合が空で通る）
+    assert {n for n, t in tags.items() if "h2" in t} >= {
+        "analysis.html", "analysis.js", "batches.html", "collection.html", "collection.js",
+        "dashboard.html", "db.html", "morning.html"}
+
+
+def test_title_detector_catches_the_old_forms():
+    # 測定器の較正: #1176・#1544 で直した形を拾い、目次の区切りは拾わない
+    assert _TITLE_TAG_RE.findall('<div class="section-title" style="margin-bottom:0">') == ["div"]
+    assert _TITLE_TAG_RE.findall('<summary class="section-title" id="fresh-summary">') == ["summary"]
+    assert not _TITLE_TAG_RE.findall('<div class="toc-section-title">第1部</div>')
+
+
+def test_sort_headers_are_buttons():
+    """並べ替えの見出しは、押せる所をボタンにする（`th` に直接付けるとキーボードで押せない・#1542・#1544）。"""
+    pages = {}
+    for path in TEMPLATES:
         text = _read(path)
-        assert not _HEADING_DIV_RE.search(text), f"{_name(path)}: section-title が div のまま"
-        assert re.search(r'<h2 class="section-title"', text), f"{_name(path)}: h2 の見出しを拾えない"
+        assert not re.search(r"<th\b[^>]*\bdata-click=", text), f"{_name(path)}: th に直接クリックを付けている"
+        heads = re.findall(r'<th class="sortable"[^>]*>(.*?)</th>', text, flags=re.S)
+        for head in heads:
+            assert re.match(r'<button type="button" class="th-sort"[^>]*>[^<]+<span aria-hidden="true">↕</span></button>$', head), head
+        if heads:
+            pages[_name(path)] = len(heads)
+            assert ".th-sort{" in text and ".th-sort:focus-visible{" in text, f"{_name(path)}: 部品の CSS が無い"
+    assert set(pages) == {"analysis.html", "collection.html"}, pages
+
+
+def test_late_text_is_announced():
+    """読み込みの後で出る判定と鮮度は、読み上げにも伝える（#1544）。"""
+    morning, home = (_read(os.path.join(BASE_DIR, "templates", f"{n}.html")) for n in ("morning", "dashboard"))
+    assert re.search(r'<div class="verdict verdict-loading" id="verdict" role="status">', morning)
+    assert re.search(r'<div class="stat-card" id="card-freshness" role="status">', home)
+    # バナーは display:none から現れる。現れる要素そのものに付けると伝わらないので、常にある外側に付ける
+    assert re.search(r'<div role="status">\s*<div class="update-banner" id="update-banner">', home)
 
 
 def test_analysis_skip_link_reaches_the_main_content():

@@ -113,7 +113,7 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 .er-relations-list{margin-top:12px;display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--text-secondary)}
 .er-details summary{cursor:pointer;padding:4px 10px;color:var(--text-secondary)}
 .er-details[open] summary{margin-bottom:6px}
-.er-relation-row{font-family:'Consolas',monospace;padding:6px 10px;margin-bottom:4px;background:var(--bg-sunken);border-radius:6px;border-left:3px solid var(--accent);overflow-wrap:anywhere}
+.er-relation-row{font-family:'Consolas',monospace;padding:6px 10px;margin-bottom:4px;background:var(--bg-sunken);border-radius:6px;overflow-wrap:anywhere}
 .er-relation-meta{color:var(--text-muted);margin-left:8px}
 .er-note{font-size:12px;color:var(--text-secondary);line-height:1.7;padding:2px 10px}
 .er-note.is-error{color:var(--status-bad-text)}
@@ -171,7 +171,7 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 /* ページネーション・コントロール */
 .controls{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:12px}
 .controls-group{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.input,.select{background:var(--bg-sunken);border:1px solid var(--border-muted);color:var(--text);padding:6px 10px;border-radius:5px;font-size:12px;font-family:'Consolas',monospace}
+.input,.select{background:var(--bg-sunken);border:1px solid var(--border-muted);color:var(--text);padding:6px 10px;border-radius:6px;font-size:12px;font-family:'Consolas',monospace}
 .input:focus,.select:focus{border-color:var(--accent)}
 .page-info{font-size:12px;color:var(--text-muted)}
 .csv-note.is-error{color:var(--status-bad-text)}
@@ -242,7 +242,7 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 
   <!-- テーブル一覧 -->
   <div class="section">
-    <div class="section-title">テーブル一覧</div>
+    <h2 class="section-title">テーブル一覧</h2>
     <div id="tables-grid">
       <div class="loading">読み込み中...</div>
     </div>
@@ -250,7 +250,7 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 
   <!-- リレーション図 -->
   <div class="section">
-    <div class="section-title">テーブル間リレーション</div>
+    <h2 class="section-title">テーブル間リレーション</h2>
     <div class="relations-box" id="relations-box">
       <div class="loading">読み込み中...</div>
     </div>
@@ -258,7 +258,7 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 
   <!-- テーブル詳細（スキーマ・プレビュー・統計） -->
   <div class="section" id="detail-section" style="display:none">
-    <div class="section-title" id="detail-section-title">テーブル詳細</div>
+    <h2 class="section-title" id="detail-section-title">テーブル詳細</h2>
     <div class="detail-box">
       <div class="detail-header">
         <div class="detail-title" id="detail-title">—</div>
@@ -308,7 +308,7 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 
   <!-- 企業ドリルダウン -->
   <div class="section">
-    <div class="section-title">企業別ドリルダウン</div>
+    <h2 class="section-title">企業別ドリルダウン</h2>
     <div class="drilldown-box">
       <div class="drilldown-form">
         <input class="input" id="drill-code" placeholder="EDINETコード（例: E02167）" aria-label="EDINETコード" style="flex:1;max-width:300px">

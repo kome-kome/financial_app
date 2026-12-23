@@ -58,7 +58,7 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 .sidebar{width:240px;flex-shrink:0}
 .toc{background:var(--bg-elevated);border:1px solid var(--border);border-radius:10px;padding:16px;position:sticky;top:80px;max-height:calc(100vh - 100px);overflow-y:auto}
 .toc-title{font-size:11px;color:var(--text-muted);letter-spacing:.5px;margin-bottom:12px}
-.toc a{display:block;font-size:12px;color:var(--text-muted);text-decoration:none;padding:5px 8px;border-radius:5px;transition:all .15s;border-left:2px solid transparent}
+.toc a{display:block;font-size:12px;color:var(--text-muted);text-decoration:none;padding:5px 8px;border-radius:6px;transition:all .15s;border-left:2px solid transparent}
 .toc a:hover{background:var(--bg-hover);color:var(--status-good-text);border-left-color:var(--status-good)}
 .toc a.active{background:var(--bg-hover);color:var(--status-good-text);border-left-color:var(--status-good)}
 .toc-section-title{font-size:12px;font-weight:600;color:var(--status-good-text);margin:14px 0 4px 8px}
@@ -298,9 +298,9 @@ td code,p code,li code,dd code{background:var(--bg-sunken);border:1px solid var(
   <table>
     <thead><tr><th>表</th><th>意味</th></tr></thead>
     <tbody>
-      <tr><td>買い候補：M-6 の上位 10 社</td><td><a href="#macro_enet">M-6</a> が見込む今後 52 週のリターン（期待リターン）が高い順の 10 社です。今売買できる会社だけを並べています。</td></tr>
-      <tr><td>買い候補：M-2 の上位 10 社</td><td><a href="#macro_gbdt">M-2</a> の期待リターンが高い順の 10 社です。M-6 とは別の計算方法なので、顔ぶれが違います。両方の表に入っている会社には「両方」、すでに持っている会社には「保有中」の印が付きます。</td></tr>
-      <tr><td>売り候補：保有の見直し</td><td>持っている株を、<a href="#sell_ranking">売り候補ランキング</a>と同じ方法（売り専用の予測「下振れの見込み」の低い順に並べ、下から 1/5 に「売却」）で判定した結果です。下から 1/5 でも、今の買い候補に入っている銘柄は売却にせず、「買い候補」の印を付けます。売り専用の予測が使えない日は M-6 の期待リターンの低い順で判定し、その旨が出ます。使う保有は「売買の記録」にあるもので、無ければ、同じブラウザで売り候補ランキングの画面に貼った保有です。どちらの保有で判定したか、貼った保有ならいつ入れたかが、表の題の下に出ます。どちらも無いとき、この表は空のままです。</td></tr>
+      <tr><td>買い候補：<br>M-6 の上位 10 社</td><td><a href="#macro_enet">M-6</a> が見込む今後 52 週のリターン（期待リターン）が高い順の 10 社です。今売買できる会社だけを並べています。</td></tr>
+      <tr><td>買い候補：<br>M-2 の上位 10 社</td><td><a href="#macro_gbdt">M-2</a> の期待リターンが高い順の 10 社です。M-6 とは別の計算方法なので、顔ぶれが違います。両方の表に入っている会社には「両方」、すでに持っている会社には「保有中」の印が付きます。</td></tr>
+      <tr><td>売り候補：<br>保有の見直し</td><td>持っている株を、<a href="#sell_ranking">売り候補ランキング</a>と同じ方法（売り専用の予測「下振れの見込み」の低い順に並べ、下から 1/5 に「売却」）で判定した結果です。下から 1/5 でも、今の買い候補に入っている銘柄は売却にせず、「買い候補」の印を付けます。売り専用の予測が使えない日は M-6 の期待リターンの低い順で判定し、その旨が出ます。使う保有は「売買の記録」にあるもので、無ければ、同じブラウザで売り候補ランキングの画面に貼った保有です。どちらの保有で判定したか、貼った保有ならいつ入れたかが、表の題の下に出ます。どちらも無いとき、この表は空のままです。</td></tr>
     </tbody>
   </table>
   <div class="info-box">それぞれの表の題の下に<strong>基準日</strong>が出ます。M-6 は毎晩、M-2 は約 1 か月ごとに更新されるので、M-2 の日付が何週間か前でも、ふだんどおりです。更新が遅れると、基準日の色が変わり、一番上の判定にも出ます。</div>
@@ -413,7 +413,7 @@ td code,p code,li code,dd code{background:var(--bg-sunken);border:1px solid var(
   <p>データの収集やモデルの計算は、この PC で決まった時刻に自動で動く「バッチ」が行っています。同時に 2 つは動かず、先に動いているものがあれば、後のバッチは終わるのを待ってから始まります。この画面では、どのバッチが<strong>いま動いているか・前回うまくいったか・次はいつ動くか</strong>が分かります。読むだけの画面で、ここからバッチを動かしたり止めたりはできません。</p>
   <h3>👀 どこを見る？</h3>
   <ul>
-    <li><strong>いま</strong>：バッチごとのカードです。青い「実行中」はいま動いているもの、赤い枠は前回失敗したか、途中で落ちた跡が残っているものです。点線の枠の「待機中」は、先に動いているバッチが終わるのを待っているもので、何の終わりを待っているかと、待ちきれないときに見送る時刻が出ます。</li>
+    <li><strong>いま</strong>：バッチごとのカードです。青い「実行中」はいま動いているもの、赤い枠は前回失敗したか、途中で落ちた跡が残っているものです。点線の枠の「待機中」は、先に動いているバッチが終わるのを待っているもので、何の終わりを待っているかと、待ちきれないときに見送る時刻が出ます。途中で止まったバッチのカードには、見る記録（ログ）のファイル名と「復旧手順を見る」が出るので、そこから直し方をたどれます。</li>
     <li><strong>タイムライン</strong>：横が時刻、1 行が 1 つのバッチです。色の帯が実際に動いた時間（緑＝成功・赤＝失敗・黄＝打ち切りや途中で消えたもの・青＝実行中）、点線の枠がこれからの予定です。青い斜線の帯は、始まる前に順番を待っていた時間です（黄色の斜線は、待ちきれずに見送った回）。帯にマウスを載せると、開始・終了と各ステップの結果が出ます。</li>
     <li><strong>日中キュー</strong>：平日の昼に回す重い計算の順番待ちです。「次に取り出す」の印が付いたものが、次の平日に回ります。</li>
     <li><strong>足跡と鮮度</strong>：各バッチが最後に走った時刻です。長く走っていないと「古い」になり、毎晩の見張り（watchdog）が知らせを立てます。</li>
@@ -520,7 +520,7 @@ td code,p code,li code,dd code{background:var(--bg-sunken);border:1px solid var(
 
   <h3>🟢 ひとことで言うと</h3>
   <div class="analogy">
-    「<strong>理論の値段と、実際の値段のズレ</strong>」を測る分析です。業種別OLSが出した「本来このくらい妥当」という理論株価と、市場でついている実際の株価を比べます。実際が理論より<strong>安ければ割安（緑）</strong>、<strong>高ければ割高（赤）</strong>。さらに、過去のズレが<strong>どのくらいの速さで埋まってきたか</strong>（半減期）と、<strong>値上がり余地＋配当の「期待総リターン」</strong>もまとめて出します。
+    「<strong>理論の値段と、実際の値段のズレ</strong>」を測る分析です。業種別OLSが出した「本来このくらい妥当」という理論株価と、市場でついている実際の株価を比べます。実際が理論より<strong>安ければ割安（青）</strong>、<strong>高ければ割高（赤）</strong>。さらに、過去のズレが<strong>どのくらいの速さで埋まってきたか</strong>（半減期）と、<strong>値上がり余地＋配当の「期待総リターン」</strong>もまとめて出します。
   </div>
 
   <h3>📊 何が分かる？</h3>

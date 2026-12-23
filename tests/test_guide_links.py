@@ -38,8 +38,9 @@ MIN_INTERNAL_LINKS = 60   # guide.html 内の #… （目次だけで 30 本超�
 MIN_PLUGINS = 10          # plugins/*.py のプラグイン（2026-11 時点で 11）
 MIN_TABLE_ROWS = 20       # guide.html の表の行（2026-12 時点で 28）
 
-# 表の 1 列目の幅の上限（半角で数える）。今の一番長いマス（26）で、幅 375px の 2 列目に 115px 残る
-MAX_FIRST_COLUMN = 28
+# 表の 1 列目の幅の上限（半角で数える）。今の一番長いマス（20）で、幅 375px の 2 列目に 175px 残る。
+# 26 まで許していた間は 2 列目が 115px しかなく、説明が 1 行 7 文字ほどに折れていた（#1544）
+MAX_FIRST_COLUMN = 20
 
 _ID_RE = re.compile(r'\bid="([^"]+)"')
 _EXTERNAL_RE = re.compile(r'/guide#([A-Za-z0-9_-]+)')

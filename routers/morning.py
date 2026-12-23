@@ -39,7 +39,8 @@ log = logging.getLogger(__name__)
 # （`.github/workflows/` で生きている cron は `egress-health.yml` の1本だけ）、
 # **押すともう動いていないページに着く**。復旧手順の正本は DEPLOYMENT.md なのでそちらへ送る
 # （#561）。アンカーは付けない——見出しを直した瞬間に静かに壊れるため。
-# `/api/stats` の `batch`（ホームと収集画面の「自動収集」・#1212）もここを読む。**書き写さない**。
+# 着いた先の先頭が「バッチが失敗した・止まったとき」の節（#1544・`tests/test_batch_status.py` が縛る）。
+# `/api/stats` の `batch`（ホームと収集画面の「自動収集」・#1212）とバッチ画面もここを読む。**書き写さない**。
 RUNBOOK_URL = "https://github.com/kome-kome/financial_app/blob/main/docs/DEPLOYMENT.md"
 
 # 閲覧専用の環境（Render＝ローカル正本を毎晩写す Supabase・ADR-0081）で、復旧手順の代わりに出す文。
@@ -394,6 +395,8 @@ def batch_overview(db: Session = Depends(api.get_db)):
     import batch_status
     ov = batch_status.build_overview(db=db)
     ov["writes_blocked"] = api.writes_blocked()
+    # 止まったバッチの直し方への入口（#1544）。閲覧専用の環境から直せるものは無いので返さない
+    ov["runbook_url"] = None if ov["writes_blocked"] else RUNBOOK_URL
     return ov
 
 
