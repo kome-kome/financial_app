@@ -1159,7 +1159,7 @@ JOBS: dict[str, Job] = {
         # 2026-09-08 実測 14.1分（43日・4052件）。上の見積りは最終 disc_date が
         # 4.7ヶ月前だった初回ぶんで、以後は毎回この程度に収まる。
         measured_min=14.1,
-        # 積むのは暦（`SCHEDULE`・毎月1日以降）。買う前の確認（`buy_checks.py`・#1540）が画面に出す。
+        # 積むのは暦（`SCHEDULE`・毎月16日以降）。買う前の確認（`buy_checks.py`・#1540）が画面に出す。
         # 無料プランは2年より古い日を返さないので、止めた期間はあとから埋められない（#681）。
         parallel_sensitive=False,   # interim と同じ理由（J-Quants の応答待ちが所要の大半）
     ),
@@ -1873,12 +1873,12 @@ class Scheduled:
 SCHEDULE: tuple[Scheduled, ...] = (
     Scheduled(
         job="disclosures",
-        day=1,
+        day=16,
         produced=disclosure_created_at,
         source="max(statement_disclosure.created_at)",
-        why="J-Quants 無料プランは84日遅れで届き、提出日の集中が無いので月1回で取りこぼさない。"
-            "1日を選んだのは月次本体と時間が重なる日だから（その日は重い計算を取り出さないので、"
-            "枠を収集で使えば日中枠がまるごと空かない）",
+        why="決算短信は期末+45日までに出て、J-Quants 無料プランは84日遅れで届く＝売買を見直す"
+            "2・5・8・11月の6〜9日にそろう。その後に集めて、月末からの見直しに間に合わせる。"
+            "`interim` と同じ日に置くのは、重い計算が翌日へ回る平日を増やさないため（#1548）",
     ),
     Scheduled(
         job="interim",
