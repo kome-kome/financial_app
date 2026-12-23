@@ -198,6 +198,9 @@ DBテーブル定義・upsert。主要テーブル（Company / FinancialRecord /
   値付きなしの順に札を付け、重ならない）。実測（2026-12-17）で新たに外れたのは3社（いずれも PRO Market）。
   6695 は日次が 2026-07-17 の出来高0の1行だけで、すでに価格停止で外れていたが、`regression_results` に
   2026-10-02 の乖離率 731.81% が残り企業詳細に出ていた（行は上の #780 の方針で消さない＝警告で知らせる）。
+  **`illiquid_price_codes` は同じトランザクションの中だけ答えを使い回す（#1552）**: 全社ぶんを調べるのは1回が重く、
+  売り候補の判定1回で5回走っていた（判定は 7.1秒 → 1.6秒）。commit で終わるので株価を書く側が消す必要は無く、
+  セッションはまたがない（株価が変わったことを見分ける印が無い）。
 - **TOKYO PRO Market も既定で外す（Issue #1472）**: 一般の個人投資家は買い注文を出せない。`database.pro_market_codes`
   （`companies.market == PRO_MARKET`・#1015 が data_j から毎晩埋める）を `tradable_filters` が既定で外す。
   `include_pro_market=True` は**表示だけ**の切り替えで、渡してよいのはランキング3種（recommend・gap_analysis・
