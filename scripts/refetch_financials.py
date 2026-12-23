@@ -11,8 +11,8 @@
     python -m scripts.refetch_financials --apply                        # 全件を続きから書く（日中キューの形）
 
 **既定は試運転**。DB へ1行も書かず（進捗も保存しない）、変わる行数・列ごとの件数・代表例
-（旧値 -> 新値）を出す。`--apply` のときだけ書く。全件の書き込みは #858 で人が試運転の
-差分を読んでから日中キュー（`run_daytime.JOBS["refetch:financials"]`）へ積む。
+（旧値 -> 新値）を出す。`--apply` のときだけ書く。全件の書き込みは、人が試運転の差分を
+読んでから日中キュー（`run_daytime.JOBS["refetch:financials"]`）へ積む（1 回目は 2026-10-10 に終わった・#858）。
 
 書き込み規則:
 - 読み方は通常の収集と同じ `parse_xbrl_csv` -> `calc_derived`（分岐を写さない）。期末は DB の行が
@@ -29,8 +29,9 @@
 - 書類の DEI（書類が名乗る当期末日）が行の `period_end` と違う・読めないときは書かない（期末不一致）。
   上書きは既存の値を消す操作なので、別の期の書類で上書きする事故を止める。
 - PER・PBR・時価総額は、評価額の入力（`VALUATION_INPUTS`）から計算して保存した値なので、入力が
-  変わると過去の行では古くなる（夜間が直すのは各社の最新行だけ）。ここでは再計算せず、入力が
-  変わった社を一覧に出すだけにする（再計算は株価の列まで書き換え、試運転の差分に出ない変化を生む）。
+  変わると古くなる。ここでは再計算せず、入力が変わった社を一覧に出すだけにする（再計算は株価の列まで
+  書き換え、試運転の差分に出ない変化を生む）。通期の行は次の夜間の収集が計算し直す（#1429）。半期（H1）の
+  行は夜間も触らない。
 
 単体の値の掃除（`--clear-nonconsolidated`・#896）:
 - 連結を作る会社の書類では、財務諸表の列に単体（NonConsolidatedMember）の値を採らなくなった
@@ -40,7 +41,7 @@
   ＝この規則で空欄になる列を NULL へ戻す（`cleared_columns`）。派生額（`pl_ebitda`・
   `pl_nonoperating_income`・`cf_free_cf`）も同じ比べ方で消える。読み取りに失敗した列は消さない。
 - 進捗は通常の取り直しと別のキー（`CLEAR_CURSOR_KEY`）に保存する（互いの続きを踏まない）。
-- 正本への適用は #900（人が試運転の差分を読んでから）。
+- 正本への適用は 2026-10-13 に済んだ（#900）。回し直すときも、人が試運転の差分を読んでから。
 
 再開と締切:
 - `--apply` かつ絞り込み無し（`--limit` は可）のときだけ、`app_settings.refetch_financials_cursor` に
@@ -426,8 +427,8 @@ def format_report(r: Report) -> str:
     if r.valuation_changed:
         lines.append("評価額の入力（" + "・".join(VALUATION_INPUTS) + "）が変わった社: "
                      + " ".join(sorted(r.valuation_changed)))
-        lines.append("  これらの社の過去の行の PER・PBR・時価総額は古いまま。再計算は "
-                     "update_market_data_from_history(db, point_in_time=True, only=[...])")
+        lines.append("  これらの社の PER・PBR・時価総額はここでは計算し直さない。通期の行は次の夜間の収集が直す（#1429）。"
+                     "半期の行も直すなら update_market_data_from_history(db, point_in_time=True, only=[...])")
     if r.aborted_consecutive:
         lines.append(f"連続 {EDINET_MAX_CONSECUTIVE_FAILURES} 件の失敗で停止した（API キー・通信を確かめる）。"
                      "進捗は最後に成功した行までしか進めていない")
