@@ -525,6 +525,21 @@ class TestBuyCandidatesAreNotSold:
         assert {ec for ec, by in tops.items() if "M-2" in by} == {f"E{i:04d}" for i in range(30, 40)}
         assert {ec for ec, by in tops.items() if "M-6" in by} == {f"E{i:04d}" for i in range(1, 11)}
 
+    def test_one_judgment_scans_prices_once(self, db, make_metric, make_company, monkeypatch):
+        """判定1回の中で、売買の成立を全社ぶん調べるのは1回だけ（直す前は5回・#1552）。"""
+        import database
+        self._two_models(db, make_metric)
+        db.add(make_company(edinet_code="E0040", sec_code="1040", name="廃止の社", is_active=False))
+        db.commit()
+        real, scans = database.price_liquidity, []
+
+        def counted(session, edinet_codes=None):
+            scans.append(1)
+            return real(session, edinet_codes)
+        monkeypatch.setattr(database, "price_liquidity", counted)
+        assert _run({"holdings": self._codes(range(1, 11))}, db)["count"] == 10
+        assert len(scans) == 1
+
     def test_no_data_stays_no_data(self):
         order, actions, spared = assign_actions({"A": None, **{f"C{i}": 0.01 * i for i in range(5)}}, {"A", "C0"})
         assert order[-1] == "A" and actions["A"] == "データ不足"

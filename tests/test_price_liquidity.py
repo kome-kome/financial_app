@@ -8,6 +8,7 @@
    すべて NULL（出来高を取得できない経路）/ 上場から日が浅い社の扱い
 2. **基準日が今日ではなく DB の最新取引日であること**（#801: 写しが古いと全社が外れる）
 3. `tradable_filters`・除外理由の内訳・スクリーニング・企業詳細の警告が同じ判定を使うこと
+4. 全社ぶんを調べるのは1つのトランザクションにつき1回だけで、株価を確定した後は調べ直すこと（#1552）
 """
 import os
 import sys
@@ -46,7 +47,7 @@ def seed(db, make_price, ec, dates, *, volume=1000.0, close=1000.0):
 
 
 def classify(**kw):
-    base = dict(n_traded=0, n_rows=W, n_volume=W, n_closes=1, first_date="2020-01-01",
+    base = dict(n_traded=0, n_rows=W, n_volume=W, one_close=True, first_date="2020-01-01",
                 window_start="2020-06-01")
     base.update(kw)
     return classify_liquidity(**base)
@@ -59,7 +60,7 @@ class TestClassifyLiquidity:
 
     def test_no_rows_in_window_is_none(self):
         """窓に行が1本も無い（J-Quants は無約定日の行を書かない）も成立0日。"""
-        assert classify(n_traded=0, n_rows=0, n_volume=0, n_closes=0) == LIQUIDITY_NONE
+        assert classify(n_traded=0, n_rows=0, n_volume=0, one_close=False) == LIQUIDITY_NONE
 
     def test_boundary_low_and_normal(self):
         assert classify(n_traded=1) == LIQUIDITY_LOW
@@ -75,14 +76,14 @@ class TestClassifyLiquidity:
 
     def test_all_null_volume_constant_close_is_none(self):
         """出来高を取得できない社は、窓の全営業日で終値が1種類なら値付きなし。"""
-        assert classify(n_traded=0, n_volume=0, n_closes=1) == LIQUIDITY_NONE
+        assert classify(n_traded=0, n_volume=0, one_close=True) == LIQUIDITY_NONE
 
     def test_all_null_volume_moving_close_is_normal(self):
-        assert classify(n_traded=0, n_volume=0, n_closes=7) == LIQUIDITY_NORMAL
+        assert classify(n_traded=0, n_volume=0, one_close=False) == LIQUIDITY_NORMAL
 
     def test_all_null_volume_with_gaps_is_not_none(self):
         """行が窓の全日に揃っていないと「続けて同じ」とは言えない。"""
-        assert classify(n_traded=0, n_rows=W - 1, n_volume=0, n_closes=1) == LIQUIDITY_NORMAL
+        assert classify(n_traded=0, n_rows=W - 1, n_volume=0, one_close=True) == LIQUIDITY_NORMAL
 
 
 class TestPriceLiquidity:
@@ -97,6 +98,8 @@ class TestPriceLiquidity:
         seed(db, make_price, "E_LOW", dates, volume=lambda i: 100.0 if i < 5 else 0.0)
         seed(db, make_price, "E_NOVOL", dates, volume=None, close=150.0)              # 出来高を取れない・終値一定
         seed(db, make_price, "E_NOVOL_MOVE", dates, volume=None, close=lambda i: 100.0 + i)
+        # 途中の1日だけ動いて戻った社（最初と最後の終値だけを比べると見落とす）
+        seed(db, make_price, "E_NOVOL_BACK", dates, volume=None, close=lambda i: 151.0 if i == 30 else 150.0)
         seed(db, make_price, "E_YOUNG", dates[-10:], volume=0.0)                      # 上場から10営業日
         db.add(make_price(edinet_code="E_ONE", trade_date="2020-03-02", close=150.0, volume=0.0))  # 窓より前の1行だけ
         db.commit()
@@ -105,6 +108,7 @@ class TestPriceLiquidity:
         assert got == {
             "E_REF": LIQUIDITY_NORMAL, "E_GHOST": LIQUIDITY_NONE, "E_NULL0": LIQUIDITY_NONE,
             "E_LOW": LIQUIDITY_LOW, "E_NOVOL": LIQUIDITY_NONE, "E_NOVOL_MOVE": LIQUIDITY_NORMAL,
+            "E_NOVOL_BACK": LIQUIDITY_NORMAL,
             "E_YOUNG": LIQUIDITY_YOUNG, "E_ONE": LIQUIDITY_NONE,
         }
         assert illiquid_price_codes(db) == {"E_GHOST", "E_NULL0", "E_NOVOL", "E_ONE"}
@@ -132,6 +136,61 @@ class TestPriceLiquidity:
         seed(db, make_price, "E_GHOST", dates, volume=0.0)
         db.commit()
         assert set(price_liquidity(db, ["E_GHOST"])) == {"E_GHOST"}
+
+
+@pytest.fixture
+def scans(monkeypatch):
+    """全社ぶんの判定（会社を絞らない `price_liquidity`）が走るたびに1つ増えるリスト。"""
+    import database
+    real, seen = database.price_liquidity, []
+
+    def counted(db, edinet_codes=None):
+        if edinet_codes is None:
+            seen.append(1)
+        return real(db, edinet_codes)
+    monkeypatch.setattr(database, "price_liquidity", counted)
+    return seen
+
+
+class TestScansOncePerTransaction:
+    """全社ぶんを調べるのは1回が重い（正本で約1秒だった）ので、同じトランザクションの中では使い回す（#1552）。"""
+
+    def _seed(self, db, make_price, make_company):
+        dates = weekdays_ending(date(2020, 9, 30), W)
+        seed(db, make_price, "E_REF", dates)
+        seed(db, make_price, "E_GHOST", dates, volume=0.0, close=150.0)
+        db.add(make_company(edinet_code="E_GONE", sec_code="1009", is_active=False))
+        db.commit()
+
+    def test_one_judgment_scans_once(self, db, make_price, make_company, scans):
+        self._seed(db, make_price, make_company)
+        why = non_tradable_breakdown(db)          # この中だけで2回呼ぶ
+        tradable_filters(db)
+        assert illiquid_price_codes(db) == {"E_GHOST"}
+        assert why["delisted"] == {"E_GONE"} and len(scans) == 1
+
+    def test_committed_prices_are_seen(self, db, make_price, make_company, scans):
+        """株価を足して確定したら調べ直す。古い答えのままだと、買えない社が候補に残る（逆も同じ）。"""
+        self._seed(db, make_price, make_company)
+        assert illiquid_price_codes(db) == {"E_GHOST"}
+        db.add(make_price(edinet_code="E_GHOST", trade_date="2020-10-01", close=151.0, volume=10.0))
+        db.commit()
+        assert illiquid_price_codes(db) == set() and len(scans) == 2
+
+    def test_rollback_and_another_session_scan_again(self, db, make_price, make_company, scans):
+        from sqlalchemy.orm import sessionmaker
+        self._seed(db, make_price, make_company)
+        illiquid_price_codes(db)
+        db.rollback()
+        assert illiquid_price_codes(db) == {"E_GHOST"} and len(scans) == 2
+        with sessionmaker(bind=db.get_bind())() as other:
+            assert illiquid_price_codes(other) == {"E_GHOST"} and len(scans) == 3
+
+    def test_the_caller_cannot_change_the_kept_answer(self, db, make_price, make_company, scans):
+        self._seed(db, make_price, make_company)
+        illiquid_price_codes(db).add("E_REF")
+        illiquid_price_codes(db).clear()
+        assert illiquid_price_codes(db) == {"E_GHOST"} and len(scans) == 1
 
 
 class TestLastTradedDate:
@@ -216,6 +275,18 @@ class TestEndpoints:
         assert liq["status"] == LIQUIDITY_NONE and liq["window_bdays"] == W
         assert liq["last_traded_date"] is None
         assert client.get("/api/financials/E90001").json()["liquidity"] is None
+
+    def test_saved_candidates_scan_once(self, db, client, make_price, make_company, scans):
+        """朝の買い候補1枚の読み込みで、全社ぶんの判定は1回だけ（直す前は2回・#1552）。"""
+        from database import replace_macro_enet_scores
+        _seed_recent(db, make_price)
+        for ec, sec in (("E90001", "1001"), ("E90002", "1002")):
+            db.add(make_company(edinet_code=ec, sec_code=sec, is_active=True))
+        db.commit()
+        replace_macro_enet_scores(db, [{"edinet_code": ec, "mu": 0.1} for ec in ("E90001", "E90002")], "2026-07-29")
+        got = client.get("/api/plugins/macro_enet/saved").json()
+        assert [r["edinet_code"] for r in got["rows"]] == ["E90001"]
+        assert got["untradable_excluded"]["illiquid"] == 1 and len(scans) == 1
 
     def test_company_page_low_liquidity_warns(self, db, client, make_price, make_metric):
         _seed_recent(db, make_price)

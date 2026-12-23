@@ -1694,19 +1694,19 @@ def _liquidity_window(db) -> list:
     return dates if len(dates) >= LIQUIDITY_WINDOW_BDAYS else []
 
 
-def classify_liquidity(*, n_traded: int, n_rows: int, n_volume: int, n_closes: int,
+def classify_liquidity(*, n_traded: int, n_rows: int, n_volume: int, one_close: bool,
                        first_date: str, window_start: str) -> str:
     """1社の窓内の集計から状態を返す純関数（`price_liquidity` の判定の中身）。
 
     - 行が無い日・出来高 NULL・出来高 0 は、どれも「成立なし」
     - 最初の取引日が窓の始まりより後の社は判定しない（上場から日が浅い社を値付きなしにしない）
     - **窓内の出来高がすべて NULL**（出来高を取得できない経路）の社だけは、出来高では判定できないので
-      「窓の全営業日に行があり終値が1種類」のときに値付きなしとする。終値が動いていれば通常とみなす
+      「窓の全営業日に行があり終値が1種類（`one_close`）」のときに値付きなしとする。終値が動いていれば通常とみなす
     """
     if first_date > window_start:
         return LIQUIDITY_YOUNG
     if n_rows and n_volume == 0:
-        return (LIQUIDITY_NONE if n_rows >= LIQUIDITY_WINDOW_BDAYS and n_closes == 1
+        return (LIQUIDITY_NONE if n_rows >= LIQUIDITY_WINDOW_BDAYS and one_close
                 else LIQUIDITY_NORMAL)
     if n_traded == 0:
         return LIQUIDITY_NONE
@@ -1733,31 +1733,47 @@ def price_liquidity(db, edinet_codes=None) -> dict:
                       func.sum(case((S.volume > 0, 1), else_=0)),
                       func.count(),
                       func.count(S.volume),
-                      func.count(func.distinct(S.close)))
+                      # 終値が1種類か。count(DISTINCT close) は社ごとの並べ替えになり、全社だと約0.7秒余計にかかる（#1552）
+                      func.min(S.close) == func.max(S.close))
              .filter(S.trade_date >= start).group_by(S.edinet_code))
     if edinet_codes is not None:
         codes = list(edinet_codes)
         first_q = first_q.filter(S.edinet_code.in_(codes))
         win_q = win_q.filter(S.edinet_code.in_(codes))
     first = dict(first_q.all())
-    in_win = {ec: (int(t or 0), n, nv, nc) for ec, t, n, nv, nc in win_q.all()}
+    in_win = {ec: (int(t or 0), n, nv, bool(one)) for ec, t, n, nv, one in win_q.all()}
 
     out = {}
     for ec, first_date in first.items():
         if not ec:
             continue
-        n_traded, n_rows, n_volume, n_closes = in_win.get(ec, (0, 0, 0, 0))
+        n_traded, n_rows, n_volume, one_close = in_win.get(ec, (0, 0, 0, False))
         out[ec] = {
             "status": classify_liquidity(n_traded=n_traded, n_rows=n_rows, n_volume=n_volume,
-                                         n_closes=n_closes, first_date=first_date, window_start=start),
+                                         one_close=one_close, first_date=first_date, window_start=start),
             "n_traded": n_traded, "window_start": start, "asof": asof,
         }
     return out
 
 
+_ILLIQUID_KEPT = "illiquid_price_codes"    # `Session.info` のキー: (調べたトランザクション, 社の集合)
+
+
 def illiquid_price_codes(db) -> set:
-    """値付きなし（直近 `LIQUIDITY_WINDOW_BDAYS` 営業日に売買が1日も成立していない）社の集合。"""
-    return {ec for ec, v in price_liquidity(db).items() if v["status"] == LIQUIDITY_NONE}
+    """値付きなし（直近 `LIQUIDITY_WINDOW_BDAYS` 営業日に売買が1日も成立していない）社の集合。
+
+    全社ぶんの日次を読むので1回が重く、売り候補の判定1回の中で5回呼ばれる。そこで**同じトランザクションの
+    中では1回だけ調べて使い回す**（#1552）。commit / rollback / close で終われば調べ直す。日次の株価を書く側は
+    どれも commit で終わり、確定する前に読み直す経路は無いので、消し忘れの余地が無い。
+    **セッションをまたいで覚えない**——株価が変わったことを確実に見分ける印が無く、古い答えは買えない社を
+    候補へ戻す。
+    """
+    tx, kept = db.get_transaction(), db.info.get(_ILLIQUID_KEPT)
+    if tx is not None and kept is not None and kept[0] is tx:
+        return set(kept[1])
+    codes = {ec for ec, v in price_liquidity(db).items() if v["status"] == LIQUIDITY_NONE}
+    db.info[_ILLIQUID_KEPT] = (db.get_transaction(), frozenset(codes))   # 上の問い合わせで必ず始まっている
+    return codes
 
 
 def last_traded_date(db, edinet_code: str):
