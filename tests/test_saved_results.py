@@ -60,7 +60,12 @@ class TestProducerMu:
     def test_nothing_saved_yet(self, local_db):
         d = client.get("/api/plugins/macro_gbdt/saved").json()
         assert d["saved"] is False and d["kind"] == "mu"
-        assert d["updated_by"] == "平日の日中バッチ"
+        assert d["updated_by"] == "約 1 か月ごとの周回（平日の日中バッチ）"
+
+    def test_only_m2_is_updated_by_the_daytime_batch(self):
+        """「約 1 か月ごと」は M-2 の周回の間隔。日中バッチが回すモデルを足すなら、更新元の呼び名を分ける（#1541）。"""
+        from nightly_scores import HEAVY_AUTOMATION
+        assert [n for n, entry in HEAVY_AUTOMATION.items() if entry.endswith("/run_daytime.py")] == ["macro_gbdt"]
 
     def test_limit_out_of_range_is_400(self, local_db):
         assert client.get("/api/plugins/macro_enet/saved?limit=0").status_code == 400
