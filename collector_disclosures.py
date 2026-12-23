@@ -115,6 +115,7 @@ def _row_to_record(row: dict, sec_to_edinet: dict) -> Optional[dict]:
         "nxf_odp": _num(row.get("NxFOdP")),
         "nxf_np": _num(row.get("NxFNp")),   # J-Quants 側の実フィールド名の大文字小文字表記（"NxFNp"）に合わせる
         "nxf_eps": _num(row.get("NxFEPS")),
+        "nxf_div_ann": _num(row.get("NxFDivAnn")),   # 配当の予想は、本決算の短信ではここだけに入る（#1549）
         # 期末発行済株式数（自己株含む）・自己株式数（#462）。v2 では `/equities/master` が
         # 株式数を持たないため、issued_shares の J-Quants 経路はここが唯一の入口になった。
         "sh_out_fy": _num(row.get("ShOutFY")),
