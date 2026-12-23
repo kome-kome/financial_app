@@ -511,8 +511,8 @@ get_momentum_return()`）を候補集団横断で winsorize → Zスコア化す
 ### μ̂（期待リターン）の opt-in 結線（Issue #423 子4・ADR-0030）
 
 `mu` は M-1〜M-6 が推定する期待リターン μ̂ を買い推奨へ入れるための指標で、`z_momentum` と同じく
-VIEW 外の実行時計算（`plugins/recommend.py::compute_mu_z()`）。読み出しは sell_ranking と同じ
-producer 契約（ADR-0004 の `read_producer_scores`）を流用する。
+VIEW 外の実行時計算（`plugins/recommend.py::compute_mu_z()`）。読み出しは producer 契約
+（ADR-0004 の `read_producer_scores`）を使う。
 
 - **既定は OFF**。`mu_source` の既定は `None`、上表の4プリセットは `mu` 重みを持たない
   ＝既定経路の結果は従来と同一で、producer への問い合わせも起きない。

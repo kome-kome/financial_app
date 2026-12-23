@@ -1039,8 +1039,8 @@ def current_macro_snapshot(db, ref_date: str | None = None) -> dict | None:
 
     共有 macro_beta の `selected_factors` の分だけを `ref_date`（既定は今日）の値で返す。M-1 の μ̂ は
     これが無いと再構成されない（`producer_scores` が r_macro しか返さない）。他のモデルは無視する。
-    選ばれた因子が無い・値が全部欠けているときは None。読み手（`sell_ranking` / `recommend` /
-    `prediction_snapshots`）はこれ1つを使う——組み立てを写すと、1か所だけ渡し忘れても例外が出ず
+    選ばれた因子が無い・値が全部欠けているときは None。読み手（`recommend` / `prediction_snapshots`）は
+    これ1つを使う——組み立てを写すと、1か所だけ渡し忘れても例外が出ず
     M-1 の μ̂ だけが黙って空になる（#1005 で実際に起きた）。
     """
     from datetime import date as _date

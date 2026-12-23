@@ -136,7 +136,7 @@ class TestReadSource:
         assert got == {ec: (v["mu"], v["r1_prime"], "2026-10-20") for ec, v in table.items()}
 
     def test_mu_sources_get_the_current_macro_snapshot(self, db, monkeypatch):
-        """M-1 は当日のマクロ値が無いと μ̂ を返さない。売りランキングと同じ値を渡す。"""
+        """M-1 は当日のマクロ値が無いと μ̂ を返さない。おすすめ銘柄と同じ値を渡す。"""
         import plugins
         import plugins.utils as U
 
@@ -256,7 +256,7 @@ def test_sources_cover_every_live_mu_source():
 
 
 class TestCurrentMacroSnapshot:
-    """`plugins.utils.current_macro_snapshot`（売りランキング・買い推奨・写しが共有する）。"""
+    """`plugins.utils.current_macro_snapshot`（おすすめ銘柄と写しが共有する）。"""
 
     def test_selected_factors_only_and_drops_missing(self, monkeypatch):
         import plugins.utils as U
