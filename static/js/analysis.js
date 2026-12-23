@@ -981,7 +981,7 @@ function exportNetCashCSV() {
 
 // ── バックテスト ─────────────────────────────────────────────────────
 let btResults = [];
-let btSortAsc = false;
+let btSortAsc = null;   // リターンの並べ替え: false=高い順・true=低い順・null=順位のまま
 
 async function runBacktest() {
   const preset   = document.getElementById('bt-preset').value;
@@ -998,6 +998,7 @@ async function runBacktest() {
     if (industry) url += `&industry=${encodeURIComponent(industry)}`;
     const d = await apiFetch(url);
     btResults = d.results;
+    btSortAsc = null;     // 前の結果で選んだ並びを、新しい結果に引き継がない
     // 順位付けに使った財務の境目（#1226）。基準日の時点で未公表の決算を読まないよう、サーバーが決算日で絞っている
     const finNote = d.financial_cutoff
       ? `　財務: 決算日が ${d.financial_cutoff} 以前の数字（基準日の ${Number(d.financial_lag_days)} 日前まで＝公表済みとみなせるもの）`
@@ -1010,7 +1011,7 @@ async function runBacktest() {
     _renderBtSummary(d.summary);
     _renderBtBenchmark(d.summary);
     _renderBtHistogram(btResults);
-    _renderBtTable(btResults);
+    _renderBtTable();
     document.getElementById('bt-results-card').classList.remove('hidden');
     showNotif(`バックテスト完了（${d.results.length}社）`, 'success');
   } catch(e) {
@@ -1116,8 +1117,13 @@ function _btIndexLine(s) {
     + '<span style="color:var(--text-muted);font-size:11px;margin-left:8px">（TOPIX は連動 ETF の値動きで配当を含みません。保有側の株価も配当を含みません）</span>';
 }
 
-function _renderBtTable(rows) {
-  document.getElementById('bt-tbody').innerHTML = rows.map(r => {
+// 表と見出しの矢印を一緒に変える（別々に変えると、矢印と並びが食い違う）
+function _renderBtTable() {
+  const btn = document.getElementById('bt-sort');
+  btn.querySelector('span').textContent = btSortAsc === null ? '↕' : btSortAsc ? '▲' : '▼';
+  if (btSortAsc === null) btn.parentElement.removeAttribute('aria-sort');
+  else btn.parentElement.setAttribute('aria-sort', btSortAsc ? 'ascending' : 'descending');
+  document.getElementById('bt-tbody').innerHTML = sortBtRows(btResults, btSortAsc).map(r => {
     const ret = r.return_pct;
     const cls = ret == null ? '' : ret >= 0 ? 'gap-positive' : 'gap-negative';
     const txt = ret == null ? '-' : `${ret >= 0 ? '+' : ''}${ret}%`;
@@ -1135,14 +1141,21 @@ function _renderBtTable(rows) {
   }).join('');
 }
 
-function btSort() {
-  btSortAsc = !btSortAsc;
-  const sorted = [...btResults].sort((a, b) => {
-    const va = a.return_pct ?? -9999;
-    const vb = b.return_pct ?? -9999;
-    return btSortAsc ? va - vb : vb - va;
+// 並べ替えた写しを返す（順位の並びは壊さない）。値の無い社はどちらの向きでも末尾——低い順の先頭に来ると、
+// 最も下がった社に見える
+function sortBtRows(rows, asc) {
+  if (asc === null) return rows;
+  const sign = asc ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const va = a.return_pct, vb = b.return_pct;
+    return va == null || vb == null ? (va == null) - (vb == null) : sign * (va - vb);
   });
-  _renderBtTable(sorted);
+}
+
+// 押すたびに 高い順 → 低い順 → 元の順位（収集画面のスクリーニングと同じ動き）
+function btSort() {
+  btSortAsc = btSortAsc === null ? false : btSortAsc ? null : true;
+  _renderBtTable();
 }
 
 function exportBtCSV() {

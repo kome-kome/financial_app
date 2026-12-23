@@ -114,8 +114,12 @@ label{font-size:12px;color:var(--text-secondary);display:block;margin-bottom:4px
 .form-group{margin-bottom:12px}
 table{width:100%;border-collapse:collapse;font-size:12px}
 th{text-align:left;padding:9px 10px;color:var(--text-muted);font-weight:500;border-bottom:1px solid var(--border);background:var(--bg-sunken);white-space:nowrap}
-th.sortable{cursor:pointer;user-select:none}
-th.sortable:hover{color:var(--accent-text)}
+/* 並べ替えの見出し（DESIGN.md「並べ替えの見出し」・収集画面のスクリーニングと同じ形） */
+th.sortable{padding:0}
+.th-sort{width:100%;padding:9px 10px;background:none;border:none;color:inherit;font:inherit;text-align:inherit;white-space:nowrap;cursor:pointer}
+.th-sort:hover,th[aria-sort] .th-sort{color:var(--accent-text)}
+.th-sort:focus-visible{outline-offset:-2px}
+.th-sort span{display:inline-block;width:1em;text-align:center}
 td{padding:9px 10px;border-bottom:1px solid var(--border-subtle)}
 tr:hover td{background:var(--border-subtle)}
 /* 行の詳細を開くボタン（順位の欄・#1176）。行のクリックと同じ働きを Tab で届く形にする */
@@ -739,7 +743,7 @@ details.fold[open]>summary,details.rerun[open]>summary{margin-bottom:8px}
             <th>スコア</th>
             <th style="text-align:right">始値(円)</th>
             <th style="text-align:right">終値(円)</th>
-            <th class="sortable" style="text-align:right" data-click="btSort">リターン ↕</th>
+            <th class="sortable" style="text-align:right"><button type="button" class="th-sort" id="bt-sort" data-click="btSort">リターン <span aria-hidden="true">↕</span></button></th>
             <th>始値日</th>
           </tr>
         </thead>

@@ -7,6 +7,7 @@
 - 色の名前は、その文字に付いている色と同じ
 - 経過と閾値の時間数は、1 日を超えたら日数で書く（書き方は `common.js` の `fmtHours` 1 つ）
 - `/company/<証券コード>` で開いても、その会社の画面へ着く
+- バックテスト結果を低い順に並べても、値の無い社が「最も下がった社」に見えない
 """
 from __future__ import annotations
 
@@ -145,3 +146,40 @@ openFromUrl({json.dumps(code)}).then(() => console.log(JSON.stringify(out)));
         assert r.status_code == 400 and "EDINET コード" in r.json()["detail"]
         for file in ("market.py", "collect.py"):
             assert "の形式が不正です" not in _read("routers", file), file
+
+
+# ── バックテスト結果の並べ替え ────────────────────────────────────────────────
+
+class TestBacktestSort:
+    """リターンの見出しを押すたびに 高い順 → 低い順 → 元の順位。値の無い社はいつも末尾。"""
+
+    def test_each_press_reorders_the_table_and_the_arrow(self):
+        rows = [{"rank": i, "edinet_code": "", "company_name": "", "industry": "", "score": 0, "return_pct": v}
+                for i, v in enumerate([5.0, None, -3.0, 0.0, None, 12.5], start=1)]
+        got = page_js.run("\n".join([
+            page_js.source("analysis.js", "sortBtRows", "_renderBtTable", "btSort"),
+            f"""
+const btResults = {json.dumps(rows)};
+let btSortAsc = null;
+const esc = v => v;
+const th = {{sort: null, setAttribute(_, v) {{ this.sort = v; }}, removeAttribute() {{ this.sort = null; }}}};
+const arrow = {{textContent: ''}}, tbody = {{innerHTML: ''}};
+const document = {{getElementById: id => id === 'bt-tbody' ? tbody : {{parentElement: th, querySelector: () => arrow}}}};
+const seen = () => ({{ranks: [...tbody.innerHTML.matchAll(/<tr>\\s*<td>(\\d+)/g)].map(m => Number(m[1])),
+                      arrow: arrow.textContent, sort: th.sort}});
+_renderBtTable();
+const out = [seen()];
+for (let i = 0; i < 3; i++) {{ btSort(); out.push(seen()); }}
+console.log(JSON.stringify(out));
+"""]))
+        assert got == [
+            {"ranks": [1, 2, 3, 4, 5, 6], "arrow": "↕", "sort": None},
+            {"ranks": [6, 1, 4, 3, 2, 5], "arrow": "▼", "sort": "descending"},
+            {"ranks": [3, 4, 1, 6, 2, 5], "arrow": "▲", "sort": "ascending"},
+            {"ranks": [1, 2, 3, 4, 5, 6], "arrow": "↕", "sort": None},
+        ]
+
+    def test_a_new_run_starts_from_the_ranking(self):
+        """前の結果で選んだ並びが残ると、新しい結果が順位順でないことに気づけない。"""
+        run = page_js.source("analysis.js", "runBacktest")
+        assert run.index("btResults = d.results;") < run.index("btSortAsc = null;") < run.index("_renderBtTable();")
