@@ -183,11 +183,11 @@ class TestSteps:
 class TestWslJobs:
     """WSL2 で回す仕事（`Job.runner`・#1316・ADR-0080）。
 
-    Windows では jaxlib が Smart App Control に止められ続けた（2026-11-23〜）ので、M-7 の 2 ジョブは WSL2 の
+    Windows では jaxlib が Smart App Control に止められ続けた（2026-11-23〜）ので、M-7 を回すジョブは WSL2 の
     venv で起動する。依存の確認も Linux 側で行う（Windows の `deps_smoke` では Linux の venv を確かめられない）。
     """
 
-    M7 = ("measure:m7-transformer", "model:macro_transformer")
+    M7 = ("measure:m7-transformer", "model:macro_transformer", "measure:model-scoreboard")
     # macro_beta（ユーザー判断 2026-11-30・#1323）。Windows との数値の差は `bench:wsl-parity` で測り、WSL2 を続けると
     # 決めた（ユーザー判断 2026-12-08・ADR-0080 の追記）。
     # 回し直しと混ざりの計測（#1389・#1355）も同じ合成パネルの格子＝同じ依存。

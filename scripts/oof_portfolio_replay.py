@@ -106,6 +106,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import hashlib
+import importlib
 import json
 import math
 import os
@@ -185,6 +186,9 @@ _IndexBar = namedtuple("_IndexBar", "trade_date close_last")
 # 本番の設定の行（#1123）。鍵は比較画面・λ の参考と同じ `<name>:production`（model_comparison.VARIANT_PRODUCTION）
 PRODUCTION_MODEL = "macro_gbdt"
 PRODUCTION_KEY = f"{PRODUCTION_MODEL}:{VARIANT_PRODUCTION}"
+# 単体で回して OOF を取り出せるモデル → `execute` の中身があるモジュール（#1583）。M-5 は M-2 の `execute` を継承する
+_OOF_MODULES = {PRODUCTION_MODEL: "plugins.macro_gbdt", "macro_gbdt_rank": "plugins.macro_gbdt",
+                "macro_transformer": "plugins.macro_transformer"}
 PRODUCTION_NOTE = ("M-2* は本番の設定（探索の 1 位）の M-2 を単体の手続きのまま回した予測。最初の学習期間だけを延ばして"
                    "test 月を共通域にそろえた。設定は採点と同じ期間のデータで選んでいる＝選択の楽観を含む（#1123）")
 
@@ -851,13 +855,29 @@ def predictions_with_params(panel: tuple, db, test_yms: Sequence[str],
                             params: dict) -> tuple[dict | None, dict | None, dict]:
     """M-2 を params で単体の手続きのまま回した OOF 予測 `{(ym, 社): 予測}`、その回の `oof_backtest`（M-2 自身の
     母集団）、付記。そろえられない・回せないときは予測と oof は None で、付記に理由（#1123・#1155）。
+    中身は `oof_rows_with_params`（実現リターンも要るとき・M-2 以外のモデルを回すときはそちら）。
+    """
+    rows, oof, info = oof_rows_with_params(panel, db, test_yms, params)
+    return (None if rows is None else {key: yh for key, (yh, _y) in rows.items()}), oof, info
+
+
+def oof_rows_with_params(panel: tuple, db, test_yms: Sequence[str], params: dict,
+                         model: str = PRODUCTION_MODEL) -> tuple[dict | None, dict | None, dict]:
+    """model（`_OOF_MODULES` のどれか）を params で単体の手続きのまま回した OOF の行 `{(ym, 社): (予測, 実現)}`、
+    その回の `oof_backtest`（モデル自身の母集団）、付記。そろえられない・回せないときは行と oof は None で、付記に理由。
 
     `oof_backtest` へ渡る予測と社の並び（`meta_by_ym`）を横取りする。変えるのは最初の学習期間だけで、test 月を
     `test_yms`（M-4 の共通域）の最初の月から始める（モジュールの docstring）。読み込み済みのパネルを使い回す（DB から
-    引き直さない。空欄埋めは M-2 自身が行う）。`tuning_dry_run`・`tuning_objective_only` の内側で回す＝本番の μ̂ と
-    探索の結果を上書きしない。種は呼び出し側が `plugins.tuning.seed_override` で変えられる（既定は M-2 の既定の種）。
+    引き直さない。空欄埋めはモデル自身が行う）。`tuning_dry_run`・`tuning_objective_only` の内側で回す＝本番の μ̂ と
+    探索の結果を上書きしない。種は呼び出し側が `plugins.tuning.seed_override` で変えられる（既定はモデルの既定の種）。
+
+    M-7 は fold の数を `_MIN_TRAIN_MONTHS` から計算し直して照合する（`macro_transformer._expected_folds`）。最初の
+    学習期間を延ばした値を同じ定数へも入れ（終わったら戻す）、照合を延ばした後の数で働かせる。
     """
-    plugin = get_plugin(PRODUCTION_MODEL)
+    plugin = get_plugin(model)
+    module_name = _OOF_MODULES[model]
+    module = importlib.import_module(module_name)
+    own_min_train = getattr(module, "_MIN_TRAIN_MONTHS", None)
     test_yms = sorted(test_yms)
     if not test_yms:
         return None, None, {"reason": "not_aligned", "error": "共通域に test 月が無い"}
@@ -867,14 +887,16 @@ def predictions_with_params(panel: tuple, db, test_yms: Sequence[str],
                               kwargs.get("embargo_months", 0))
         if m is None:
             raise NotAligned(f"test 月を共通域の最初の月（{test_yms[0]}）にそろえられない")
+        if own_min_train is not None:
+            module._MIN_TRAIN_MONTHS = m
         return walk_forward_cv_monthly(samples_by_ym, feature_names, **{**kwargs, "min_train_months": m})
 
     prices_by_co, fin_by_co, companies, macro_cache = panel
     try:
-        with patch("plugins.macro_gbdt.load_data", return_value=(prices_by_co, fin_by_co, companies)), \
-             patch("plugins.macro_gbdt.preload_macro", return_value=macro_cache), \
-             patch("plugins.macro_gbdt.walk_forward_cv_monthly", side_effect=aligned_wf), \
-             patch("plugins.macro_gbdt.oof_backtest", wraps=oof_backtest) as spy, \
+        with patch(f"{module_name}.load_data", return_value=(prices_by_co, fin_by_co, companies)), \
+             patch(f"{module_name}.preload_macro", return_value=macro_cache), \
+             patch(f"{module_name}.walk_forward_cv_monthly", side_effect=aligned_wf), \
+             patch(f"{module_name}.oof_backtest", wraps=oof_backtest) as spy, \
              tuning_dry_run(), tuning_objective_only():
             result = plugin.execute(coerce_params(plugin.params_schema(), params), db)
     except NotAligned as e:
@@ -882,17 +904,21 @@ def predictions_with_params(panel: tuple, db, test_yms: Sequence[str],
     except Exception as e:  # noqa: BLE001 — 1 つの設定が回せなくても呼び出し側の他の行は出す
         _safe_rollback(db)
         return None, None, {"reason": "error", "error": str(e)}
+    finally:
+        if own_min_train is not None:
+            module._MIN_TRAIN_MONTHS = own_min_train
     if spy.call_args is None:
-        return None, None, {"reason": "error", "error": "M-2 の OOF を捕まえられなかった（oof_backtest が呼ばれていない）"}
+        return None, None, {"reason": "error",
+                            "error": f"{model} の OOF を捕まえられなかった（oof_backtest が呼ばれていない）"}
     resid = spy.call_args.args[0]
     meta = spy.call_args.kwargs.get("meta_by_ym") or {}
-    preds = {(ym, sid): float(yh) for ym, rows in resid.items()
-             for (yh, _y), (sid, _industry) in zip(rows, meta.get(ym, [])) if sid is not None}
+    oof_rows = {(ym, sid): (float(yh), float(y)) for ym, rows in resid.items()
+                for (yh, y), (sid, _industry) in zip(rows, meta.get(ym, [])) if sid is not None}
     matched = sorted(set(resid) & set(test_yms))
     if not matched:
         return None, None, {"reason": "not_aligned", "error": "test 月が共通域と 1 期も重ならない"}
     oof = result.get("oof_backtest") if isinstance(result, dict) else None
-    return preds, oof, {"n_periods_target": len(test_yms), "n_periods_matched": len(matched)}
+    return oof_rows, oof, {"n_periods_target": len(test_yms), "n_periods_matched": len(matched)}
 
 
 def buy_ties(buy: dict, ks: Sequence[int]) -> dict:

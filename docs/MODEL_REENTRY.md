@@ -28,6 +28,11 @@
 [`prereg/incumbent-check.md`](prereg/incumbent-check.md)・[ADR-0086](adr/0086-incumbents-are-checked-yearly-against-the-simple-baseline.md)）。
 2 年続けて下回ったら、比較用へ戻すかを決める Issue を立てる。M-2 の「経過措置」の注記は、最初に上回った年に外す。
 
+**評価の物差しが変わったとき**: 関門に使う指標・越える相手・検定が変わったら、全モデルを 1 回だけ、同じ社・同じ期で並べ直す
+（成績表・[ADR-0092](adr/0092-a-new-yardstick-reopens-every-model-once.md)）。状態は変えず、線を越えたモデルの「再挑戦の条件」に
+「再挑戦してよい」と書く。挑戦の回数には数えない。最初の 1 回は [`prereg/model-scoreboard.md`](prereg/model-scoreboard.md)
+（#1581・2026-12-25 時点で未計測）。
+
 ## 探索枠で落ちた候補
 
 プラグインになっていない候補（`plugins/model_candidates.py`）。状態はすべて退役と同じ扱いで、戻すときは
