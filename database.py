@@ -2981,7 +2981,7 @@ class PredictionSnapshot(Base):
     source             = Column(String(40), nullable=False)   # `prediction_snapshots.SOURCES`（プラグイン名ほか）
     edinet_code        = Column(String(10), nullable=False)
     mu                 = Column(Float)     # 52週先の予測（`*_scores.mu`＝各モデルの mu_raw）。gap の行は NULL、S2（source=sell_quantile）の行は q20（下側 20% 点・#1208）、単純な基準線（source=simple_baseline）の行は順位の平均（0〜1・#1430）
-    r1_prime           = Column(Float)     # コンフォーマル区間半幅（持つモデルだけ）
+    r1_prime           = Column(Float)     # 予測の幅。M-6・M-2 は OOF 残差のコンフォーマル区間半幅、M-1 は macro_beta の事後 SE（別の量なので比べない）。ほかの源は NULL
     gap_ratio          = Column(Float)     # 乖離率 %（sector_ols の行だけ）
     # 予測が使ったデータの時点。μ̂ は源の代表 as-of（`get_producer_asof`）、gap はその行の決算期末。
     # 月次で回るモデルは写した日より古い。答え合わせ（#1157）の 52 週の起点は写した日にそろえ、こちらは参考。

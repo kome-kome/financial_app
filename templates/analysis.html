@@ -880,9 +880,10 @@ details.fold[open]>summary,details.rerun[open]>summary{margin-bottom:8px}
     <div class="card">
       <h2 class="section-title">線形回帰（M-1）の設定<a class="co-link" href="/guide#macro_risk_return" target="_blank" rel="noopener" style="float:right;font-size:12px;font-weight:400">❓ やさしい解説</a></h2>
       <div class="info-box" style="margin-bottom:14px">
-        財務指標 × マクロ要因の交差項 OLS（前進 BIC）で1年先リターンを推定し、<br>
-        R2（実現ボラ）・R1（予測不確実性）・R3（セクター×サイズ別のモデル信頼性）を<br>
-        リスク軸として効率的フロンティアを描画します（横軸リスクで切替）。<br>
+        財務指標の線形回帰（OLS）で1年先リターンを推定し、リスクとの散布図に効率的フロンティアを描画します。<br>
+        横軸リスクは、R2（実現ボラ）と R_macro（マクロ起因リスク）から選びます。<br>
+        R3（セクター×サイズ別のモデル信頼性）は横軸ではなく、予測が外れやすい銘柄を上位表示から除く「R3 信頼度ゲート」に使います。<br>
+        マクロ要因とその交差項は、設定で予測に足せます。<br>
         <span style="color:var(--status-warn);font-size:11px">⚠ 予測値はモデルの推定値です。投資判断の参考値としてご利用ください。</span>
       </div>
       <div id="params-form-macro_risk_return"></div>

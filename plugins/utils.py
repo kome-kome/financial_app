@@ -833,7 +833,7 @@ def walk_forward_cv_monthly(
     Returns: [{test_ym, n_train, n_test, r2, rmse}, ...]
     return_residuals=True のとき (fold_results, residuals_by_ym) を返す。
       residuals_by_ym = {test_ym: [(yhat, y_true), ...]}（テストサンプル順）。
-      M-1 の R3（セクター×サイズ別バケットの CV-RMSE）のように、個別残差を
+      R3（セクター×サイズ別バケットの CV-RMSE・`macro_snapshots.r3_buckets`）のように、個別残差を
       外部メタデータでグループ集計したい用途向け。テストサンプルの並び順は
       samples_by_ym[test_ym] と一致するため、呼び出し側で同順のメタ列と突合できる。
     fit_predict: None=OLS（既定）。callable の場合 fit_predict(train_samples, test_samples)

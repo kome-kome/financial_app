@@ -2505,7 +2505,7 @@ function renderSectorOls(data) {
 const MRR_AXIS_LABELS = {
   r2:      'R2 実現ボラティリティ',
   r_macro: 'R_macro マクロ起因リスク',
-  r1:      'R1 予測不確実性',   // 軸選択肢から除外（縮小駆動に降格）
+  r1:      'R1 予測不確実性',   // 軸選択肢から除外（応答に載るだけで、画面では使わない）
   r3:      'R3 モデル信頼性',   // 軸選択肢から除外（足切りゲートに降格）
 };
 // 係数バー用: 特徴量コード → 表示ラベル（既知のものだけ。未知はコードのまま表示）。
@@ -2893,7 +2893,7 @@ function _mrrPaintCoefBars(coefs, hostId, legendId) {
 // バブルチャート: x=選択リスク軸 / y=μ_raw / 色=効用U / 枠線・線=パレート。
 // 散布図は全社（リスク-リターンの全体像）を描き、効用上位 top_n を少し大きく濃く強調する。
 // 「Uで絞った上位N」だけを描くとリスク方向に潰れるため、母集団を描いてフロンティアを見せる。
-// 径は固定（R1 はほぼ一定で径エンコードが無意味なため。R1 はツールチップで参照）。
+// 径は固定（R1 はほぼ一定で径エンコードが無意味なため）。
 function _mrrPaintChart(v) {
   _keepRepaint('mrr', () => _mrrPaintChart(v));
   const chartCard = document.getElementById('mrr-chart-card');
@@ -2992,8 +2992,8 @@ function _mrrPaintChart(v) {
 }
 
 // ランキング表（クライアント算出の U・パレートで描画）。
-// 画面の並び（U = μ − λR）を測った結果（#815・ADR-0050 の 2026-10-07 追記）。測ったのは既定の
-// λ=1.0 だけ（R は画面と同じ生の値・分母は既定の並び R2・λ=1.0）。R2 の並びは μ だけの並び（λ=0）と
+// 画面の並び（U = μ − λR）を測った結果（#815・ADR-0050 の 2026-10-07 追記）。測ったのは当時の既定の
+// λ=1.0 だけ（R は画面と同じ生の値・分母は当時の既定の並び R2・λ=1.0）。R2 の並びは μ だけの並び（λ=0）と
 // 有意差なし、R_macro の並びは R2 より rank-IC・売り側スプレッドとも有意に劣後した。
 const _MRR_RISK_MEASURED_LAMBDA = 1.0;
 
@@ -3001,7 +3001,7 @@ function _mrrLambdaNoteHTML(v) {
   if (!(v.lambda > 0)) return '';
   const warn = 'margin-bottom:8px;padding:8px 12px;border-radius:6px;font-size:11px;background:var(--status-warn-bg);color:var(--status-warn-text)';
   if (v.axis === 'r_macro') {
-    return `<div style="${warn}">R_macro で並べると、λ=1.0 では順位とその後のリターンの相関（rank-IC）がほぼ 0（+0.015）まで落ち、R2 の並び（既定）より rank-IC・売り側の成績とも有意に劣りました。過去の月にも 2026年に推定した β を当てた、未来情報を含む上限での結果です。</div>`;
+    return `<div style="${warn}">R_macro で並べると、λ=1.0 では順位とその後のリターンの相関（rank-IC）がほぼ 0（+0.015）まで落ち、R2 の並び（当時の既定）より rank-IC・売り側の成績とも有意に劣りました。過去の月にも 2026年に推定した β を当てた、未来情報を含む上限での結果です。</div>`;
   }
   if (v.lambda !== _MRR_RISK_MEASURED_LAMBDA) {
     return `<div style="${warn}">λ=${v.lambda} の並び（U = μ − λR の順）は成績を測っていません（測ったのは λ=${_MRR_RISK_MEASURED_LAMBDA.toFixed(1)} だけ）。既定は λ=0（μ の順）です。</div>`;

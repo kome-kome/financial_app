@@ -8,7 +8,8 @@ M-1 ではなくここに置く（向きは tests/test_conformal.py が照合す
 直す場所で、届くものが違う:
   - 前半（アウトオブサンプル検証の節より前）＝読み込みと学習パネルの構築。直すと μ̂ が変わりうる
   - 後半（その節から）＝採点と信頼度。その回の μ̂ は変わらないが、M-2・M-3 は探索が採点の値で設定を選ぶので、
-    次の探索から変わりうる
+    次の探索から変わりうる。例外は 2 つで、その回から変わる: 退役した M-4 は重みをここの順位相関（`_spearman`）で
+    選び、単純な基準線の点（`prediction_snapshots.baseline_points`）はここの順位（`_avg_ranks`）から作る
 
 正本として保有するもの:
   - FINANCIAL_LAG_DAYS / HORIZON_WEEKS
@@ -935,7 +936,8 @@ def load_weekly_prices_chunked(db, batch: int = _WEEKLY_LOAD_BATCH,
     edinet_code の一覧は companies から取る（週次株価の edinet_code は companies の部分集合＝
     孤立コード無しを実測確認済み。行数が全件 count と一致）。各チャンクは
     `WHERE edinet_code IN (...) ORDER BY edinet_code, trade_date` で PK インデックスを使う。
-    M-1/M-2（load_data）と M-3（macro_dlm.load_prices）が共用する唯一の週次ローダー。
+    `load_data`（M-3 以外の予測モデルほか）・M-3（`macro_dlm.load_prices`）・M-7 の出来高の系列が共用する
+    唯一の週次ローダー。
 
     volume_sum は価格行動系特徴量の `px_volz`（出来高z-score・Issue #317）**だけ**が読む。
     本番実測で 1,282,436 行 × 12.1MB/回の Egress を占めるため、`px_volz` を選んでいない
@@ -1793,25 +1795,28 @@ def build_snapshots(
     return_no_future_rows: bool = False,
     value_sources: dict | None = None,
 ) -> tuple:
-    """月末ごとのスナップショット（学習パネル）と現在の断面を構築する。
+    """月末ごとのスナップショット（学習パネル）と現在スナップショットを構築する。
 
     build_interactions=True（M-1 既定）: fin×macro 交差項を生成。
     build_interactions=False（M-1 以外）: 交差項なし＝同一母集団を保証しつつ特徴量を削減。
 
-    macro_nan_ok=False（既定・M-1）: マクロ特徴量が1つでも欠損したらスナップショットを破棄。
-    macro_nan_ok=True（M-2 専用）: マクロ欠損を float('nan') として保持し企業を残す。
-      XGBoost は NaN をネイティブ処理するため、表示母集団を財務＋株価で決められる
-      （薄いマクロ系列を足しても企業が激減しない）。表示可否は min_coverage が制御する。
+    macro_nan_ok=False（既定・M-1 と macro_beta・factor premia の推定）: マクロ特徴量が1つでも欠損したら
+      スナップショットを破棄。
+    macro_nan_ok=True（M-2・M-4〜M-7。M-4 は M-1 の分だけ False）: マクロ欠損を float('nan') として保持し企業を残す。
+      表示母集団を財務＋株価で決められる（薄いマクロ系列を足しても企業が激減しない）。表示可否は min_coverage が
+      制御する。NaN の扱いはモデル側: XGBoost（M-2・M-5）はそのまま読み、線形の M-6 は学習データの列平均で補い
+      （`utils.fit_feature_columns`）、M-7 は財務の列しか使わない。
+      **本番の M-2 と M-6 の両方に届く**＝ここを直すと、両方の対象会社と μ̂ が変わる。
       **build_interactions=False と併用すること**（交差項に NaN が混入すると OLS が壊れる）。
 
-    return_stock_ids=True（ADR-0002 M-1 per-stock 階層ベイズ専用）: 5番目の戻り値として
+    return_stock_ids=True（M-3 以外のモデルの採点と、macro_beta・factor premia の推定）: 5番目の戻り値として
       `stock_ids_by_ym: dict[str, list[str]]`（各サンプルの edinet_code・samples_by_ym と同じ並び順）
       を追加する。既定 False では戻り値の形（4-tuple）は従来どおり変わらない。
 
     price_features（既定 None＝空・Issue #364）: 価格行動系特徴量（px_rvol/px_volz/
       px_high52dev/px_rev4w）を指定すると、各スナップショット snap_idx 時点の既知値を
       momentum の直後・交差項の手前に追加する（feature 名は all_feat_names 末尾側へ）。
-      M-2（GBDT・NaN ネイティブ処理）専用で `use_momentum` と同様に呼び出し側でゲートする。
+      M-2・M-6・M-7 が渡せ（M-4 は M-2 の設定を借りる）、`use_momentum` と同様に呼び出し側でゲートする。
       M-1（OLS）は既定の None のままにして OLS 特徴を汚さない。px_* は全て無次元→木で
       単調不変・次元整合 OK。px_high52dev の52週 warmup 分は nan となり coverage で制御される。
 
@@ -2025,7 +2030,7 @@ def _build_snapshots_impl(
                 if any(v is None for v in m_feats.values()):
                     if not macro_nan_ok:
                         continue
-                    # M-2: 欠損は NaN として保持（XGBoost が処理）。企業は落とさない。
+                    # 欠損は NaN のまま残し、企業は落とさない（NaN の扱いはモデル側・docstring の macro_nan_ok）
                 for mn in macro_names:
                     val = m_feats[mn]
                     fval = float("nan") if val is None else float(val)
@@ -2193,7 +2198,7 @@ def get_producer_scores(db: Any, macro_snapshot: dict | None = None) -> dict:
 # ── アウトオブサンプル検証（OOF）: 無リーク walk-forward 予測のモデル評価（ADR-0004）──
 # 既存「バックテスト」(/api/backtest・preset/as-of ポートフォリオ模擬) とは別概念。
 # こちらは「μ̂ が将来リターンを順序付けるか」を OOF 予測のみで評価する（再学習・追加価格取得なし）。
-# 全モデルが同じ関数で採点する（ADR-0004 §6）。
+# 全モデルが同じ関数で採点する（関数は ADR-0004 決定 5、全モデルへの配線は ADR-0018 決定 4）。
 
 def _avg_ranks(vals: list) -> list:
     """同順位を平均順位に割り当てた順位列（1始まり）を返す。"""
