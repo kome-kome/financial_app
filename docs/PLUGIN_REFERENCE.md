@@ -66,7 +66,7 @@
 
 `winsorize`/`normalize`/`fit_feature_columns` は numpy ベクトル化済み（Issue #304）。要素ごとの変換（ソート・比較・クリップ・log・減算・除算）は numpy でベクトル化しつつ、平均・標準偏差の集計（`statistics.mean`/`stdev`・`sum()/len()`）は Pure Python のまま維持し、**旧実装とビット単位で同一の数値を返す**（np.mean/np.sum は総和順序が異なり丸め誤差が生じ得るため）。
 
-依存先: —
+依存先: `plugins/macro_snapshots.py`（`_macro_feature_map` の中で `_MACRO_MAP` を読む）
 
 ---
 
@@ -150,13 +150,15 @@ sink は **ContextVar**。`execute` のシグネチャは `(params, db)` に固�
   - `recommend.compute_momentum_z` の `row_number() OVER` と `macro_snapshots.load_weekly_prices_chunked` は流用できない（系列そのものが要る・対象が全社固定）。
 - 外したもの: 財務指標のプリセットと観点ウェイト（`PRESETS`/`SELL_METRICS`）、`mu_source`（M-1/M-3）、絶対閾値と `REDUCE`、タイミング補正、R3 足切り。採点式 `sell_score` は上限版の計測のため `scripts/sell_mu_source_bakeoff.py` へ移した。
 
+依存先: `database.py`, `plugins/macro_snapshots.py`（`saved_mu_ranking`）, `portfolio_ledger.py`, `sbi_holdings.py`, `index_event_notes.py`
+
 ## `plugins/macro_snapshots.py`
 
 予測モデル（M-1〜M-7）の共通部（ADR-0003 決定 3・プラグインではない）。前半が読み込みと学習パネルの構築、後半（アウトオブサンプル検証の節から）が採点と信頼度。
 
 - **`_MACRO_MAP` 正本**（**#373 で ESRI 既収集の GDP 需要4項目＝民間消費/住宅投資/設備投資/公共投資を yoy で登録**＝追加収集ゼロ。四半期→月次 ffill のため週次変化が疎で M-3=DLM には不適・ADR-0012）。
-- **`FIN_BASE_OPTIONS`**（**#373 で accruals / delta_roe / delta_op_margin / z_roe_sec / z_op_margin_sec を追加＝1行追加で M-1/M-2 双方へ自動反映**）。
-- **`build_snapshots`**（`build_interactions`／`macro_nan_ok` フラグ。後者＝M-2 専用でマクロ欠損を NaN 保持＝企業を落とさず XGBoost に委ねる／`return_stock_ids`＝ADR-0002 M-1' per-stock 階層ベイズ専用で観測ごとの edinet_code を追加返却／`price_features`＝Issue #364 で M-2 に価格行動系 px_* を注入。momentum の直後に snap_idx 時点の既知値を追加）。**各月の行は edinet_code の昇順で、`prices_by_co` の挿入順に依らない**（#954・M-2 は行の並びで木が変わる。経緯は [GOTCHAS.md](GOTCHAS.md)）。
+- **`FIN_BASE_OPTIONS`**（**#373 で accruals / delta_roe / delta_op_margin / z_roe_sec / z_op_margin_sec を追加＝1行追加で、財務を使う予測モデル（M-3 以外）の選択肢へ自動反映**）。
+- **`build_snapshots`**（`build_interactions`／`macro_nan_ok`＝マクロ欠損を NaN のまま残し、企業を落とさない。M-2 と M-4〜M-7 が渡し（M-4 は M-1 の分だけ渡さない）、M-1 と macro_beta・factor premia の推定は渡さない＝**直すと本番の M-2 と M-6 の両方に届く**／`return_stock_ids`＝観測ごとの edinet_code を追加返却（M-3 以外のモデルの採点と、macro_beta・factor premia の推定）／`price_features`＝価格行動系 px_*（#364・M-2・M-6・M-7 が渡せる・既定は空）。momentum の直後に snap_idx 時点の既知値を追加）。**各月の行は edinet_code の昇順で、`prices_by_co` の挿入順に依らない**（#954・M-2 は行の並びで木が変わる。経緯は [GOTCHAS.md](GOTCHAS.md)）。
 - **`build_price_features`**（px_rvol/px_volz/px_high52dev/px_rev4w の週インデックス整列事前計算。Issue #317 で M-3 に実装→#364 で M-2/M-3 共有化。M-3＝`macro_dlm.py` が re-export）。
 - **`load_data`**（`with_volume` で週次 `volume_sum` の要否を切替＝`px_volz` 選択時のみ引く・Egress 削減 #446。未ロードは番兵 `_VOLUME_NOT_LOADED` で、読むと即 ValueError／**財務は `FIN_LOAD_FIELDS`（36列）だけを引き軽量 namedtuple `_FinRow` で返す**＝VIEW 全97列 22.5MB/回の削減・#459。範囲外の列を `fin_features` に渡すと `build_snapshots` が ValueError＝欠測に化けて全社が静かに消えるのを防ぐ。消費側との対応は `tests/test_macro_snapshots_loaders.py` のメタテストが CI で照合）・**`preload_macro`**（3列のみ取得）・`_realized_vol`。
 - **`load_weekly_prices_chunked`**（500社チャンク）は **`weekly_price_cache` 経由の差分ロード**（#480・[ADR-0036](adr/0036-weekly-prices-incremental-load.md)）。SQL の所有権はここに残し、差分条件 `week_start >= :since` は既存の500社チャンクの**中**に足す。
@@ -164,7 +166,7 @@ sink は **ContextVar**。`execute` のシグネチャは `(params, db)` に固�
 - **`saved_mu_ranking`**（ADR-0088）: 保存済みの μ̂ を今買える社に絞って高い順に並べる＝画面の買い候補の並び。`/api/plugins/{name}/saved` と `sell_ranking.buy_candidates` が共有する（書き写すと、画面の買い候補と、売却から外す社がずれる）。
 - **`tradable_results`**（#806）: M 系（M-1/M-2/M-3/M-4/M-6）の `execute` が返す `results` を今買える社だけへ絞り、内訳 `untradable_excluded`（`delisted` / `stale` / `illiquid` / `pro_market` / `foreign_currency` / `fallback`）を返す。**永続化の後に掛ける**＝保存する μ̂ は全社のまま。判定は `database.non_tradable_breakdown`（`non_tradable_codes` に理由の札を付けるだけ）。全社が落ちたら全社を返して警告。画面は `analysis.js::_showUntradableNote` が結果本体の外に1行出す（本体は λ 変更で描き直されるため）。`tests/test_tradable_universe.py` の AST テストが5本の呼び出しを縛る。
 - **`save_scores`**: 予測の表（`*_scores`）を全置換する共通の入口。M-2/M-3/M-4/M-6/M-7 と、M-6 が一緒に書く S2 が使う。保存に失敗しても例外は出さず、rollback して理由を返す（計算し終えた結果を捨てないため）。モデルは応答の `persist_error` に載せ、画面は `analysis.js::_showPersistError` が結果本体の外に理由を出し、バッチ（`nightly_scores`・`hyperparameter_search`）は失敗にする。保存するモデルを足したら `tests/test_save_scores.py` の `RUNS` にも足す。
-- **`oof_backtest`**（アウトオブサンプル検証ヘルパ・ADR-0004。`cost_bps` 往復コスト控除オプション＝Issue #316 で `long_short_spread_net` を併記、M-1/M-2/M-3 共通のため1関数で全モデルへ波及）。
+- **`oof_backtest`**（アウトオブサンプル検証ヘルパ・ADR-0004。`cost_bps` 往復コスト控除オプション＝Issue #316 で `long_short_spread_net` を併記、全モデル共通のため1関数で波及）。
 - **`r3_buckets` / `r3_for`**（R3）と **`conformal_bucket_halfwidths` / `conformal_halfwidth_for`**（`r1_prime`・ADR-0020）: どちらも OOF 残差を業種×サイズ三分位で集計し、バケット→業種→全体の順に使える粒度を採る。**サイズ三分位の境目を決める月が違う**（R3 は残差のある月だけ・`r1_prime` は全部の月）。
 
 予測モデルは M-1 を import しない（共有する計算はここに置く・ADR-0003 の「M-2→M-1 結合ゼロ」。`tests/test_conformal.py` が照合する）。
@@ -173,7 +175,7 @@ sink は **ContextVar**。`execute` のシグネチャは `(params, db)` に固�
 
 **`shared_cache_get_or_compute(namespace, key, compute)`**（Issue #304）: 同じキャッシュ機構を他モジュールから使う汎用ヘルパー。M-3（`macro_dlm.py`）の `load_prices`/`load_macro_levels` と M-1（`macro_risk_return.py`）の BIC 選択結果（`selected_names`）に紐づく Walk-Forward CV 結果（`cv_by_selected_features`）がこの名前空間を利用。
 
-依存先: `plugins/utils.py`
+依存先: `plugins/utils.py`, `plugins/net_cash_analysis.py`, `weekly_price_cache.py`, `model_stats.py`, `corporate_actions.py`, `succession_ledger.py`, `collector_prices.py`
 
 ## `plugins/tuning.py`
 
@@ -193,7 +195,7 @@ M-1/M-2/M-3 共有ハイパーパラメータ自動探索エンジン（ADR-0007
 
 **候補リストの口（`candidates`・`candidate_pool`・#1114）**: `candidate_pool(dims, strategy, n_iter, seed)` は `search()` が測る候補の並び（champion を足す前）で、データに依存しない。探索の周回（`hyperparameter_search.run_cycle`・規則は `tuning_cycle.py`）はこれを固定の候補集合として、`search(candidates=...)` で「決勝候補＋次の束」だけを測る（同じ候補は 1 回・champion を先頭へ置く規則は同じ）。戻り値の `evaluated` は**失敗した候補を含む**評価済みの params（`leaderboard` は有効なスコアの行だけ）で、途中経過の通知にも同じ形で入る——周回が「どこまで測ったか」を数えるのに使い、契約違反で落ちる候補で周回が止まらない。`_combo_key` の規則の実体は `tuning_cycle.combo_key`（日をまたいで同じキーで数える）
 
-依存先: `plugins/utils.py`, `plugins/__init__.py`, `database.py`, `tuning_cycle.py`
+依存先: `plugins/utils.py`, `plugins/__init__.py`, `plugins/macro_snapshots.py`, `database.py`, `model_stats.py`, `tuning_cycle.py`
 
 ---
 
@@ -235,7 +237,7 @@ producer は共有 `macro_beta`（`read_producer_scores` は `macro_snapshots.ge
 - `tuning_search_space()`（δ/β_v は既存 `_AUTO_DELTA_GRID`/`_AUTO_BV_GRID` を再利用・alpha_phi は alpha_ar1=True 時のみ有効・#267。旧 in-UI 周辺尤度 `auto_hyperparams` チェックボックスは tuned 既定値の UI 注入で役目を終え撤去・ADR-0007 改訂）。
 - **producer 化済み**: µ̂ を `macro_dlm_scores` へ永続化（`replace_macro_dlm_scores`）し、`produced_output`/`read_producer_scores` は M-1 と同一形 `{edinet_code: {mu, r_macro, r1_prime}}`（mu は永続化済み `macro_dlm_scores`、r_macro は共有 `macro_beta` producer から）。おすすめ銘柄の `mu_source=macro_dlm` で選択可（売り候補ランキングは使わない）。`r1_prime` は持たない（常に None）。
 
-依存先: numpy, scipy, `plugins/utils.py`
+依存先: `plugins/macro_snapshots.py`, `plugins/utils.py`, numpy, scipy
 
 ## `plugins/macro_ensemble.py`
 
@@ -248,7 +250,7 @@ producer は共有 `macro_beta`（`read_producer_scores` は `macro_snapshots.ge
 - 現在μ̂は M-1 `_fit_final`/`_score_companies`＋M-2 全データ最終 XGB＋M-6 `_fit_final_and_score` を最終重みで合成し（結果行に内訳 `mu_m1`/`mu_m2`/`mu_m6` を併記）`macro_ensemble_scores` へ全置換永続化（producer・`tuning_dry_run` no-op）。`read_producer_scores` は M-2 と同一形だが、退役したので買い候補・売り候補・おすすめ銘柄のどれにも使わない（ADR-0044）。
 - M-3 は週次専用（ADR-0012）・M-5 は順位スコアで水準なし（ADR-0017）ゆえ基底から除外。`SCORING_SOURCES`（as-of VIEW スコア用）は対象外＝メタ検証は `oof_backtest`＋`COMPARISON_MODELS` で充足。
 
-依存先: `plugins/macro_snapshots.py`, `plugins/macro_gbdt.py`, `plugins/macro_risk_return.py`, scipy, xgboost
+依存先: `plugins/macro_snapshots.py`, `plugins/macro_gbdt.py`, `plugins/macro_enet.py`, `plugins/macro_risk_return.py`（`get_plugin` 経由）, `plugins/model_candidates.py`, `plugins/utils.py`, scipy, xgboost
 
 ## `plugins/macro_gbdt_rank.py`
 
@@ -278,7 +280,7 @@ producer は共有 `macro_beta`（`read_producer_scores` は `macro_snapshots.ge
 - **`use_momentum` は既定 OFF＝実測で棄却**（ADR-0045・測定入口 `python -m scripts.momentum_gate`）。M-2/M-6 の ON/OFF を共通 (ym,ec) 域で比較して4検定すべて非有意かつ符号が負。**raw の母集団のままだと ON が改善して見える**（モメンタム不可の行＝履歴の浅い銘柄が落ちる効果）ため、この軸を測り直すときは共通月＋共通 (ym,ec) の2段の制限を外さないこと。
 - **`momentum_window` も実測で棄却**（ADR-0050・#592/#583）。窓 [3,6,12,18,24] を M-1（strict 母集団）と M-2 で測り、**20検定のうち基準を上回って補正後 α=0.00500 を通ったものは 0件**。探索が毎月選ぶ窓18 は共通域で M-1 +0.0039（p=0.757）／M-2 −0.0072（**符号反転**）で、M-2 窓24 は **−0.0264（p=0.001）で有意に悪化**。`hyperparameter_search` は各候補を**その候補自身の母集団**で評価するため、warmup で行を削る軸はスコアと母集団が交絡したまま最大化される（`n_periods` と `n_oof_samples` の Spearman が完全一致＝分離不能）。**行を落とす軸を探索へ足すときは、先に `momentum_gate --windows` で共通域を測ること**（列を選ぶだけの `max_features` 等は行が落ちないのでこの制約は掛からない）。`--smoke` の共通域は間引きで壊れるので読まない（実測 483件＝7% vs stride=1 の 32,438件＝97.4%）。
 - **`use_macro` は既定 ON＝実測で維持**（#809・ADR-0050 の 2026-10-06・その2 追記・測定入口 `python -m scripts.momentum_gate --macro --models elasticnet`＝日中枠 `gate:macro-m6`）。分母は M-6 の本番（`macro`）で、`macro_base_cond` が画面プラグインの既定から導く（M-1 の分母は `nomacro` のまま）。同一母集団（落ちた行 0）の共通域で、外すと rank-IC・売り側 spread とも**有意に悪化**（値は [MODELS.md](MODELS.md) §16.1）。M-6 のパネルは M-2 の設定で作るので、`panel_config_mismatches` が系列・財務列・充足率下限・px_* のずれを読み込み前に止める。
-- **`risk_axis`（`r2` 既定 / `r_macro`）と `lambda_risk`（既定 1.0）の並びは 2026-10-07 に測った＝既定の並び（R2・λ=1.0）は μ̂ だけの並びと有意差なし（rank-IC p=0.74・売り側 p=0.53）、R_macro の並びは R2 より両指標で有意に劣後（rank-IC +0.015＝ほぼ 0）。既定は据え置き・λ≠1.0 は未測定**。**その後 2026-10-29 に既定を λ=0（表は μ̂ の順）へ変えた**（#1040・上位10社では U が μ̂ の順より −21.6%・p=0.004。`gate:risk-axis` は λ=1.0 を `--lambdas` で明示して回す）（#709・#815・ADR-0050 の 2026-09-21 / 2026-10-07 追記・画面の注記は `analysis.js::_mrrLambdaNoteHTML`）。測れていなかったのは**ここまでの測定がすべて μ̂ の順位しか見ていなかった**から——`oof_backtest` は `{ym: [(yhat, y_true)]}` から rank-IC を作り、`yhat` は μ̂ そのものなので `risk_axis` を変えても差が構造的にゼロになる。入口は `python -m scripts.momentum_gate --risk-axis --risk-scale raw`（日中枠 `gate:risk-axis`）で、3条件 `mu_only` / `r2`（分母＝画面の既定の並び） / `r_macro` を**同一パネル・同一 CV**（`Cond` が同一なので memo で1回に畳む＝μ̂ をビット単位で一致させる）で比べ、**画面と同じ生の R** に画面の既定の λ（`--lambdas` 無し＝`macro_risk_return` の既定から導出）を掛けて `U = μ − λR` を作る（4検定・α 0.0125）。**パネルも画面と同じ構成**で作る（`use_macro` は画面の既定から導出＝M-1 は OFF・`production_use_macro`。9/21〜10/07 は `Cond` の既定 ON のままで、10/07 の1回目の実走はマクロ込みの M-1 を測った）。9/21 の形（R を月内 z-score 標準化してから λ を掛ける）は、z の λ=1.0 が画面の λ≈4.6（R2）〜7.9（R_macro）に当たり画面の並びを測らないので、走る前に置き換えた（#815）。今買える社では、画面の既定（λ=1.0・R2）の上位30社が μ̂ だけの上位30社と1社も重ならない（リスク項の標準偏差が μ̂ の約3.9倍）。**`r_macro` は時点再現できない**（`macro_beta_loadings` に時点列が無く run は 2026-07 以降の数本＝評価する全ての月に後のデータで推定した β を当てる）ので、結果は**未来情報を含む上限**として読む——負ければ棄却、勝っても既定を変える根拠にはならない。副作用で `r_macro` は銘柄ごとの定数になり、この軸は「マクロか実現ボラか」と「静的か動的か」を同時に動かす。
+- **M-1 の `risk_axis`（`r2` 既定 / `r_macro`）と `lambda_risk`（当時の既定 1.0）の並びは 2026-10-07 に測った＝当時の既定の並び（R2・λ=1.0）は μ̂ だけの並びと有意差なし（rank-IC p=0.74・売り側 p=0.53）、R_macro の並びは R2 より両指標で有意に劣後（rank-IC +0.015＝ほぼ 0）。既定は据え置き・λ≠1.0 は未測定**。**その後 2026-10-29 に既定を λ=0（表は μ̂ の順）へ変えた**（#1040・上位10社では U が μ̂ の順より −21.6%・p=0.004。`gate:risk-axis` は λ=1.0 を `--lambdas` で明示して回す）（#709・#815・ADR-0050 の 2026-09-21 / 2026-10-07 追記・画面の注記は `analysis.js::_mrrLambdaNoteHTML`）。測れていなかったのは**ここまでの測定がすべて μ̂ の順位しか見ていなかった**から——`oof_backtest` は `{ym: [(yhat, y_true)]}` から rank-IC を作り、`yhat` は μ̂ そのものなので `risk_axis` を変えても差が構造的にゼロになる。入口は `python -m scripts.momentum_gate --risk-axis --risk-scale raw`（日中枠 `gate:risk-axis`）で、3条件 `mu_only` / `r2`（分母＝画面の既定の並び） / `r_macro` を**同一パネル・同一 CV**（`Cond` が同一なので memo で1回に畳む＝μ̂ をビット単位で一致させる）で比べ、**画面と同じ生の R** に画面の既定の λ（`--lambdas` 無し＝`macro_risk_return` の既定から導出）を掛けて `U = μ − λR` を作る（4検定・α 0.0125）。**パネルも画面と同じ構成**で作る（`use_macro` は画面の既定から導出＝M-1 は OFF・`production_use_macro`。9/21〜10/07 は `Cond` の既定 ON のままで、10/07 の1回目の実走はマクロ込みの M-1 を測った）。9/21 の形（R を月内 z-score 標準化してから λ を掛ける）は、z の λ=1.0 が画面の λ≈4.6（R2）〜7.9（R_macro）に当たり画面の並びを測らないので、走る前に置き換えた（#815）。今買える社では、画面の既定（λ=1.0・R2）の上位30社が μ̂ だけの上位30社と1社も重ならない（リスク項の標準偏差が μ̂ の約3.9倍）。**`r_macro` は時点再現できない**（`macro_beta_loadings` に時点列が無く run は 2026-07 以降の数本＝評価する全ての月に後のデータで推定した β を当てる）ので、結果は**未来情報を含む上限**として読む——負ければ棄却、勝っても既定を変える根拠にはならない。副作用で `r_macro` は銘柄ごとの定数になり、この軸は「マクロか実現ボラか」と「静的か動的か」を同時に動かす。
 - **M-1 では BIC が `momentum_12m1` を一度も選ばない**（ADR-0050 §1-b・全6条件で `max_features=20` の上限まで選んだうえで落選）。つまり M-1 の `use_momentum` が動かしているのは**母集団だけ**で、特徴量としては働いていない——窓3の選択結果は OFF と完全一致し、窓18 では代わりに `macro_us5y_zscore` / `macro_us30y_zscore` が入る、という形で「他の特徴量の選択が変わる」効果だけが出る。**この軸を外しても M-1 のモデルは変わらない**（#604）。
 - **M-1・M-2 とも2軸を `tuning_search_space()` から外した**（#604・`base_params` で `use_momentum=False` を明示固定）。M-1 は 72 → **12通り**（その後 #615 で `use_macro` を外して 6、#791 で `max_features` も外して**軸なしの1候補**＝`base_params` で本番既定 20 を固定。固定条件の候補列は財務6列だけで上限に届かず6値すべて同値だった。外せる前提「候補列の数 ≤ 固定した上限」は `test_macro_risk_return.py` が縛る・ADR-0049 の 2026-10-03 追記）、M-2 は 1,728,000 → **288,000通り**（ただし random 150件固定なので所要は変わらず、同じ件数で良い候補に当たりやすくなる）。**M-2 は木モデルなので μ̂ が変わる**（M-1 は BIC が選ばないので変わらない）。M-2 では副次効果として `build_snapshots` のキャッシュが momentum 構成6種（off＋窓5種）から**1種**へ減り、`_CACHE_MAXSIZE=8` の圧迫が解ける——**軸を戻すとここも元に戻る**ので、戻すなら `_CACHE_MAXSIZE` との関係を測り直すこと（#298・#588）。**M-5 は M-2 を継承するので波及する**（#570 で退役済みだが穴は同じ）。**M-6 は2軸を残している**（窓を測っていない＝外す根拠が無い。`TUNE_MATRIX` に無く探索が走っていないので実害も無い）。
 - **保存済みの調整値は `project_tuned_params()` が現在の探索空間へ射影してから画面へ出す**（#604）。`plugin_tuned_params` は「そのとき探索した空間」の記録なので、軸を外すと古い値が「🔧 自動調整済み」としてプリフィルされ続ける。射影は `base_params` のキーをその値で上書き・dims の軸は保存値のまま・どちらにも無いキーは落として既定へ倒す。**黙って変えない**（生値 `params_as_tuned`・変更キー `stale_params` を返し画面が注記）。**DB は書き換えない**（保存値は実際の探索結果の記録＝監査用）。
@@ -341,4 +343,4 @@ producer は共有 `macro_beta`（`read_producer_scores` は `macro_snapshots.ge
 
 **プラグインではない**（`plugin` 属性を持たないためレジストリ非登録・API 非公開）。
 
-依存先: `plugins/utils.py`, `recommend_factor_premia.py`, scikit-learn, (lightgbm/catboost 任意)
+依存先: `plugins/utils.py`, `plugins/macro_snapshots.py`, `plugins/macro_gbdt.py`, `recommend_factor_premia.py`, scikit-learn, (lightgbm/catboost 任意)

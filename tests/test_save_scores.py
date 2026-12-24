@@ -83,13 +83,13 @@ def _run_m6():
     return _run(_params(use_macro=False))
 
 
-def _run_m7():
+def _run_m7(data=None):
     """学習の部分だけ差し替える（jax の無い環境でも、保存まで通す）。"""
     from tests.test_macro_transformer import _params, _run
     fitted = SimpleNamespace(epochs=1, es_used=False, predict=lambda rows, *_a: np.arange(len(rows), dtype=float))
     with patch("plugins.macro_transformer._jax_env", return_value={}), \
          patch("plugins.seq_transformer.fit_model", return_value=fitted):
-        return _run(_params(use_sequence=False))
+        return _run(_params(use_sequence=False), data=data)
 
 
 RUNS = {

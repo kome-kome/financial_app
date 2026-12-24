@@ -494,6 +494,17 @@ class TestR3Buckets:
         expected_global = math.sqrt((6 * 0.1 ** 2 + 2 * 0.5 ** 2) / 8)
         assert r3_for("Z", 10.0, r3) == pytest.approx(expected_global)
 
+    def test_the_sector_is_used_when_only_the_bucket_is_small(self):
+        """業種×規模では標本が足りず、業種なら足りるときは業種の値を使う（全体の値へ飛ばない）。"""
+        rows = [(1.0, "A", 0.1)] * 3 + [(100.0, "A", 0.3)] * 3 + [(50.0, "B", 0.5)] * 6
+        r3 = r3_buckets({"2024-01": [(0.0, err) for _size, _sec, err in rows]},
+                        {"2024-01": [(sec, size) for size, sec, _err in rows]})
+        assert {k: n for k, (_sse, n) in r3["bucket"].items()} == {("A", "S"): 3, ("A", "L"): 3, ("B", "L"): 6}
+
+        expected = math.sqrt((3 * 0.1 ** 2 + 3 * 0.3 ** 2) / 6)
+        assert r3_for("A", 1.0, r3) == r3_for("A", 100.0, r3) == pytest.approx(expected)
+        assert r3_for("B", 50.0, r3) == pytest.approx(0.5)
+
     def test_no_residuals_returns_none(self):
         """残差ゼロ件なら R3 は None（global も空）。"""
         r3 = r3_buckets({}, {})

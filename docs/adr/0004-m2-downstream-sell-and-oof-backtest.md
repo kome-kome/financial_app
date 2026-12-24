@@ -6,6 +6,8 @@ accepted（2026-06-26・grill/Opus で設計確定）。実装は GitHub Issue #
 
 **一部 superseded（2026-09-07・[ADR-0052](0052-m2-stays-for-interpretation-not-supply.md)）**: 本 ADR が決めた「M-2 を `mu_source` トグルへ載せる」部分のみ撤回した（#572）。OOF 連動・producer 契約（`produced_output` / `read_producer_scores`）・R1' による R3 足切りゲートはそのまま生きており、M-2 は `hidden` にもしていない（分析タブ・SHAP・`COMPARISON_MODELS` は無改変）。
 
+**一部 superseded（2026-11-05・[ADR-0071](0071-sell-ranking-keeps-only-the-measured-best.md)）**: 売り候補ランキングを 1 手法に絞ったとき、`mu_source` の選択と R3 足切り（決定 2・3）を丸ごと外した。μ̂ の保存と producer 契約（決定 1・2）・OOF 連動（決定 4・5）はそのまま生きている。
+
 ## Context
 
 ADR-0003 で M-2（`macro_gbdt`）を M-1 の非線形兄弟として実装したが、M-2 は**単独実行のみ**で下流機能に繋がっていなかった。要望は M-2 を「売り推奨（`sell_ranking`）」と「バックテスト」の双方へ連動させること。

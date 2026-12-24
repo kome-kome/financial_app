@@ -187,7 +187,7 @@ class TestParity:
             assert targets_m1 == targets_m2, f"{ym} のターゲットが異なる"
 
 
-# ── 1b. マクロ NaN 許容（macro_nan_ok・M-2 専用）────────────────────────────────
+# ── 1b. マクロ NaN 許容（macro_nan_ok・M-2 と M-4〜M-7）────────────────────────────────
 
 class TestMacroNanOk:
     """薄いマクロ系列で企業が激減しない根本対策の検証（build_snapshots レベル）。"""
