@@ -249,7 +249,7 @@ class TestPrereg:
     @staticmethod
     def _args(**kw):
         return argparse.Namespace(**{**dict(inner_cv_score=False, value_asof=False, macro_demean=False,
-                                            fin_rows_fallback=True, prereg=G.TTM_FALLBACK_PREREG,
+                                            fin_rows_fallback=True, macro_drop=False, prereg=G.TTM_FALLBACK_PREREG,
                                             prereg_sha=FROZEN), **kw})
 
     def test_matching_document_returns_the_stamp(self):

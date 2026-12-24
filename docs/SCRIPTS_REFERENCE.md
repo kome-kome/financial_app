@@ -277,7 +277,7 @@ M-4 の**基底構成**（M-1+M-2 vs M-1+M-2+M-6）の OOF 横並び実測（#39
 - **モードは 1 回に 1 つ**（排他の正本は `build_conditions`・`TestModesAreMutuallyExclusive` が縛る）。2 つの軸を同時に動かすと、共通域へ揃えてもどちらの効果か分けられない
 - **判定は共通域で読む**。条件ごとの生の値（raw）は、対象の社が減る側が有利に見える。条件を変えて新しく測れるようになった社の効果だけは、raw の水準と社数で読む
 - **`--smoke` の共通域は読まない**。並び順で間引くので、条件ごとに別の社が残り、共通域が 7% まで縮んだことがある
-- **どちらが本番かを文章に書き写さない**。本番に切り替えの定数がある軸は、比べる基準（`*_BASE_COND`）を定数から取るか、本番が基準の形でなくなったら `build_conditions` で止める（例: `--inner-cv-score`・`--fin-drop`）。その回に比べない軸の設定（`Cond` の既定）も、定数から取る
+- **どちらが本番かを文章に書き写さない**。本番に切り替えの定数がある軸は、比べる基準（`*_BASE_COND`）を定数から取るか、本番が基準の形でなくなったら `build_conditions` で止める（例: `--inner-cv-score`・`--fin-drop`・`--macro-drop`）。その回に比べない軸の設定（`Cond` の既定）も、定数から取る
 - **上の例外は 2 つで、採用した後も、測った時点の形を基準に残してある**（`--value-asof` と、M-6 の `--size-neutral`）。今の本番は定数を見る（`macro_snapshots.VALUE_ASOF`・`macro_enet._SIZE_NEUTRAL`）
 - **財務を埋める・読む処理は、本番の `plugins.macro_snapshots` から import する**（写すと、採用した後に別物を測る）。ゲートの中に置いてよいのは、採用したときの本番の変更が VIEW の SQL になるものだけ（`null_de_ratio`・`adjust_period_rows`）
 - **M-1 には、M-2 / M-6 のために埋めた財務を渡さない**（`fin_source_key`）。財務の写しは、行の基準と D/E の空欄化を保ったまま重ねる（`build_fin_sources`・#983）
@@ -285,7 +285,7 @@ M-4 の**基底構成**（M-1+M-2 vs M-1+M-2+M-6）の OOF 横並び実測（#39
 - **条件の名前をほかのモードと重ねない**。`base_of` は名前で基準を引くので、重なると別のモードの基準を拾う（#1466）
 - **M-2 は 5 個の種で回し、行ごとの予測の平均で測る**（`--seeds`・`candidate_bakeoff.run_seeds`・#955）。種を変えるだけで rank-IC が ±0.005〜0.01 動き、条件の差と同じ大きさになるため。種ごとの幅は `[seeds]` の行と JSON の `seeds_by_run` に出る
 - **M-6 は、本番の規模の中立化を当ててから測る**（`m6_production_post`・#995。`--size-neutral` だけは当てない）。2026-10-18 より前の M-6 の結果とは、raw の水準を比べない
-- **事前登録のあるモード（`PREREG_MODES`）は `--prereg` と `--prereg-sha` が必須**で、文書が凍結値と合わなければ終了コード 2 で止まる。判定は JSON の `prereg_decision` に出る。上位 10 社の差（`top_k_reference`）は参考で、採否に使わない
+- **事前登録のあるモード（`PREREG_MODES`）は `--prereg` と `--prereg-sha` が必須**で、文書が凍結値と合わなければ終了コード 2 で止まる。判定は JSON の `prereg_decision` に出る。**検定の表の基準と、判定の比べる元が違うモードがある**（`--macro-drop` の表は今の本番が基準で、判定は `drop_iip` との差・#1573）。上位 10 社の差（`top_k_reference`）は参考で、採否に使わない
 - **群ごとの内訳の偏り（bias）は、規模も業種も揃えていない**。会計基準の群で見えた偏りは、規模の違いが混ざったものだった（#951）
 
 `--fin-nan` と `--size-neutral` は、行ごとの予測を JSON の隣の `<出力名>_oof.csv` に残す（列は `OOF_CSV_COLUMNS`・`SIZE_OOF_CSV_COLUMNS`）。`--size-neutral` の分は、M 族の検定（`measure_index_event m-family`・#1009）が読む。
