@@ -38,6 +38,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import math
 import statistics
 import sys
 import time
@@ -89,7 +90,8 @@ class InputMissing(RuntimeError):
 def check_inputs(preds: dict[str, dict], realized: dict[str, dict], y: dict, order: dict) -> dict:
     """全モデルの予測が共通域を覆い、答えが同じことを確かめる。そろわなければ `InputMissing`（事前登録 §3）。
 
-    preds = {モデル: {(ym, 社): 予測}}、realized = {モデル: {(ym, 社): そのモデルが学習・採点に使った実現リターン}}。
+    preds = {モデル: {(ym, 社): 予測}}（`finite_only` を通したもの）、realized = {モデル: {(ym, 社): そのモデルが
+    学習・採点に使った実現リターン}}。
     """
     keys = {(ym, ec) for ym, ecs in order.items() for ec in ecs}
     if not keys:
@@ -112,6 +114,14 @@ def check_inputs(preds: dict[str, dict], realized: dict[str, dict], y: dict, ord
             raise InputMissing(f"{name}: 実現リターンが共通域と食い違う（最大の差 {max_diff[name]}）")
     return {"n_periods": len(order), "n_rows_common": len(keys), "n_rows_scored": len(kept), "row_loss": loss,
             "missing_rows": missing, "max_realized_diff": max_diff}
+
+
+def finite_only(preds: dict) -> dict:
+    """有限の数でない予測を落とす＝予測が無いものとして `check_inputs` に数えさせる。
+
+    NaN は順位付けの中で黙って端に寄り、もっともらしい rank-IC が返る。
+    """
+    return {k: v for k, v in preds.items() if math.isfinite(v)}
 
 
 def flat_periods(preds: dict, order: dict) -> list[str]:
@@ -179,18 +189,31 @@ def judge(preds: dict[str, dict], production: dict, y: dict, order: dict, flat: 
 # ── 実行 ────────────────────────────────────────────────────────────────────────
 
 @contextmanager
-def capture_flat_m6(store: list):
-    """M-4 の M-6 のレグで、規模の中立化の**前**の予測が全社で同じ期を `store` に集める（#1421）。"""
+def capture_flat_m6(store: dict):
+    """M-4 の M-6 のレグで、規模の中立化の**前**の予測を見て、見た期を `store["seen"]`、全社で同じ期を
+    `store["flat"]` に集める（#1421）。中立化が呼ばれなければ `seen` が空のまま＝`m6_flat_periods` が止める。
+    """
     from plugins import macro_ensemble
     from scripts.momentum_gate import flat_prediction_periods
     orig = macro_ensemble.neutralize_size_by_ym
 
+    store.update(seen=set(), flat=set())
+
     def spy(resid, *args, **kwargs):
-        store.extend(flat_prediction_periods(resid))
+        store["seen"].update(resid)
+        store["flat"].update(flat_prediction_periods(resid))
         return orig(resid, *args, **kwargs)
 
     with patch.object(macro_ensemble, "neutralize_size_by_ym", spy):
         yield store
+
+
+def m6_flat_periods(store: dict, order: dict) -> list[str]:
+    """`capture_flat_m6` の結果を共通域の期に絞る。見ていない期があれば `InputMissing`（空の一覧を「無かった」と読まない）。"""
+    unseen = sorted(set(order) - store["seen"])
+    if unseen:
+        raise InputMissing(f"M-6 の中立化の前の予測を見ていない期がある: {unseen}")
+    return sorted(store["flat"] & set(order))
 
 
 def stacked_predictions(res: dict) -> dict:
@@ -226,7 +249,7 @@ def run(panel, db, *, quiet: bool = False) -> dict:
         print(f"[scoreboard] {LABELS.get(key, key)}: {timings[key]} 分", flush=True)
 
     captured: dict = {}
-    flat_m6: list[str] = []
+    flat_m6: dict = {}
     t0 = time.time()
     weight_method = coerce_params(op.macro_ensemble.plugin.params_schema(), {})["weight_method"]
     with op.capture_m6_args(captured), capture_flat_m6(flat_m6), \
@@ -264,13 +287,13 @@ def run(panel, db, *, quiet: bool = False) -> dict:
             raise InputMissing(f"M-2 の本番の設定が回せない（{prod_info}）")
         lap(PRODUCTION, t0)
 
+    preds = {name: finite_only(p) for name, p in preds.items()}
     checks = check_inputs(preds, realized, y, order)
-    flat = {name: flat_periods(p, order) for name, p in preds.items()}
-    flat[M6] = sorted(set(flat_m6) & set(order))
+    flat = {name: flat_periods(p, order) for name, p in preds.items()} | {M6: m6_flat_periods(flat_m6, order)}
     macro = {m: list(coerce_params(op.get_plugin(m).params_schema(), {})["macro_features"]) for m in (M2, M6)}
     return {"checks": {**checks, "test_months": months, "flat_periods": flat},
             "trees": trees, "production": prod_info, "macro_features": macro, "timings_min": timings,
-            **judge(preds, production, y, order, flat)}
+            **judge(preds, finite_only(production), y, order, flat)}
 
 
 def smoke_payload(rep: dict) -> dict:

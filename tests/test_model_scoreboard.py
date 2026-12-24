@@ -68,6 +68,13 @@ class TestCheckInputs:
         with pytest.raises(X.InputMissing, match="実現リターン"):
             X.check_inputs({"a": dict.fromkeys(keys, 1.0)}, {"a": ys}, y, order)
 
+    @pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+    def test_a_non_finite_prediction_counts_as_missing(self, bad):
+        order, y, keys = _domain()
+        preds = {"a": X.finite_only({**dict.fromkeys(keys, 1.0), **dict.fromkeys(keys[:7], bad)})}
+        with pytest.raises(X.InputMissing, match="減った"):
+            X.check_inputs(preds, {}, y, order)
+
     def test_an_empty_domain_stops(self):
         with pytest.raises(X.InputMissing):
             X.check_inputs({"a": {}}, {}, {}, {})
@@ -194,11 +201,20 @@ class TestWiring:
         monkeypatch.setattr(macro_ensemble, "neutralize_size_by_ym",
                             lambda resid, meta, cap: ({ym: [(yh + i, y) for i, (yh, y) in enumerate(v)]
                                                        for ym, v in resid.items()}, 0))
-        store: list = []
+        store: dict = {}
         with X.capture_flat_m6(store):
             out, _n = macro_ensemble.neutralize_size_by_ym({"2021-02": [(1.0, 0.1), (1.0, 0.2)],
                                                             "2021-05": [(1.0, 0.1), (2.0, 0.2)]}, {}, {})
-        assert store == ["2021-02"] and out["2021-02"][1][0] == 2.0
+        assert X.m6_flat_periods(store, {"2021-02": [], "2021-05": []}) == ["2021-02"]
+        assert out["2021-02"][1][0] == 2.0
+
+    def test_an_unseen_m6_period_stops(self):
+        """中立化が呼ばれないと一覧は空になる。それを「全社同じ期は無かった」と読まない。"""
+        store: dict = {}
+        with X.capture_flat_m6(store):
+            pass
+        with pytest.raises(X.InputMissing, match="2021-02"):
+            X.m6_flat_periods(store, {"2021-02": []})
 
     def _common(self):
         rng = random.Random(2)
