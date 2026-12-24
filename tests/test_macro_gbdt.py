@@ -583,7 +583,7 @@ class TestExecuteSmoke:
 
         seen: list = []
 
-        def spy(self, xgb_params, best_iterations):
+        def spy(self, xgb_params, best_iterations, params=None):
             seen.append(xgb_params["random_state"])
             raise _Stop
 
