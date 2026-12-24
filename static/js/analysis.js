@@ -1501,7 +1501,7 @@ function _mcModelCard(m) {
         <div style="font-size:15px;font-weight:700;color:${(monoSp||0)>0?'var(--val-up-text)':'var(--val-down-text)'}">${monoSp!=null?monoSp.toFixed(2):'-'}<span style="font-size:11px;color:var(--text-muted)"> ／ 隣接 ${monoRate!=null?(monoRate*100).toFixed(0)+'%':'-'}</span></div>
         <div style="font-size:11px;color:${monoSig?'var(--val-up-text)':'var(--text-muted)'}">p=${monoP!=null?monoP.toFixed(3):'-'}${monoSig?' ✓有意':''}</div>
       </div>
-      <div style="padding:6px 8px;background:var(--bg-panel,var(--bg-sunken));border-radius:6px" title="コンフォーマル予測区間の被覆率。無リークwalk-forward: 各期をそれより過去の残差で較正した区間の実測被覆率。名目τ(既定90%)に近いほど区間較正が良い。追加学習ゼロ。">
+      <div style="padding:6px 8px;background:var(--bg-panel,var(--bg-sunken));border-radius:6px" title="コンフォーマル予測区間の被覆率。過去の期の残差で決めた幅に、その期の実際の値が収まった割合。名目τ(既定90%)に近いほど、幅の見積もりが正しい。52週先を予測するモデル（M-3以外）では、幅を決めるのに使う直前3回分は、その時点ではまだ答えが出ていない。">
         <div style="font-size:11px;color:var(--text-muted)">区間被覆率（実測 ／ 名目τ）</div>
         <div style="font-size:15px;font-weight:700;color:${(() => { const c=oof.interval_coverage, t=oof.interval_tau; if(c==null||t==null) return 'var(--text-muted)'; return Math.abs(c-t)<=0.05?'var(--val-up-text)':'var(--val-down-text)'; })()}">${oof.interval_coverage!=null?(oof.interval_coverage*100).toFixed(0)+'%':'-'}<span style="font-size:11px;color:var(--text-muted)"> ／ ${oof.interval_tau!=null?(oof.interval_tau*100).toFixed(0)+'%':'-'}</span></div>
         <div style="font-size:11px;color:var(--text-muted)">${oof.n_interval_calib||0} 標本較正</div>

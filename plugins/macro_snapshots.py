@@ -2312,7 +2312,7 @@ def build_oof_meta(stock_ids_by_ym: dict | None, sample_meta_by_ym: dict, yms) -
 #
 # **サイズ三分位の境目を決める月は 2 つで違う**: R3 は残差のある月（walk-forward のテスト月）の社だけ、
 # r1_prime は `meta_by_ym` の全部の月の社。そのため同じ社が違うバケットに入ることがある
-# （複製だったころは「同一」と書かれていた・ADR-0020 の 2026-12-24 追記）。
+# （複製だったころは「同一」と書かれていた・ADR-0020 の 2026-12-24 追記）。そろえないと決めた（同 2026-12-25 追記）。
 R3_MIN_BUCKET_N = 5          # R3 でその粒度を採用する最小残差数（未満は下位粒度へ）
 
 
@@ -2389,8 +2389,10 @@ def r3_for(sector: str | None, size: float | None, r3_data: dict) -> float | Non
 # （Lei et al. 2018, JASA DOI:10.1080/01621459.2017.1307116）で確実性軸を与える。
 # marginal 版（全銘柄一定半幅）では銘柄ごとの確実性の差が出ないため、業種×サイズ三分位の
 # バケット条件付きで per-stock 化する（Koenker & Bassett 1978 の分位のノンパラ近似・ADR-0020）。
-CONFORMAL_TAU = 0.9          # 既定被覆水準（|resid| の 0.9 分位＝片側 90% を半幅とする）
-CONFORMAL_MIN_BUCKET = 20    # τ=0.9 分位が安定する最小 |resid| 標本数（未満は下位粒度へ）
+# τ は狙いの水準で、必ず収まるという意味ではない。標本数の補正（⌈(n+1)τ⌉ 番目を使う）を入れていないので、標本の少ない
+# バケットでは τ に届かない（20 件で約 86%）。入れない理由は ADR-0020 の 2026-12-25 追記。
+CONFORMAL_TAU = 0.9          # 狙う被覆水準（|resid| の 0.9 分位＝片側 90% を半幅とする）
+CONFORMAL_MIN_BUCKET = 20    # τ 分位を使う最小の |resid| 標本数（未満は下位粒度へ）
 
 
 def conformal_bucket_halfwidths(residuals_by_ym: dict, meta_by_ym: dict,
@@ -2716,7 +2718,9 @@ def oof_backtest(residuals_by_ym: dict, n_quantiles: int = 5, cost_bps: float = 
     # honest split-conformal 被覆率: 各 test 期を、それより前の全 test 期の |resid| で較正した
     # marginal 半幅（τ 分位）で被覆判定し、標本加重平均する（Lei et al. 2018 の妥当性検査）。
     # 追加学習・Egress ゼロ。marginal（全銘柄一定半幅）で、per-stock バケット化は producer 側
-    # （conformal_bucket_halfwidths）が別途担う。yms は昇順のため calib は過去のみで無リーク。
+    # （conformal_bucket_halfwidths）が別途担う。yms は昇順なので calib は過去の期だけ。ただし 52 週先を予測する
+    # モデル（M-3 以外）の test 月は 3 か月おきなので、直前 3 期ぶんは test 月の時点でまだ答えが出ていない
+    # （影響は模擬計算で 0〜0.4 ポイント・ADR-0020 の 2026-12-25 追記）。
     cov_covered = 0
     cov_total = 0
     calib_abs: list = []
