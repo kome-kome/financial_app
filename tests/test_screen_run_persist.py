@@ -11,8 +11,10 @@
      そのモデルが担う役割と、説明に書いた言葉が一致する（#1541）
   4. 画面が「結果を保存する」を差し込み、チェックしたときだけ `?persist=1` を付ける
   5. 押す前の確認は画面内の <dialog> で、既定のフォーカスは「やめる」（Enter 一打で走らない・#1185）
+  6. 保存に失敗したら、理由と「保存済みの結果は前回のまま」を画面に出す（保存する側は `tests/test_save_scores.py`）
 """
 import inspect
+import json
 import os
 import re
 import sys
@@ -24,6 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import api  # noqa: E402
 import database  # noqa: E402
+from tests import page_js  # noqa: E402
 from tests.test_sector_ols import _regression_keys, _seed_regression_rows, _seed_sector  # noqa: E402
 
 client = TestClient(api.app)
@@ -197,6 +200,56 @@ class TestScreenWiring:
     def test_toggle_has_its_css(self):
         with open(os.path.join(ROOT, "templates", "analysis.html"), encoding="utf-8") as f:
             assert ".persist-toggle{" in f.read()
+
+
+class TestUnsavedResultIsSaid:
+    """保存に失敗しても計算した結果は返る。保存できたと取り違えないよう、画面が理由と一緒に知らせる。"""
+
+    # 画面の要素の代わり（`_resultNote` が使うものだけ）
+    DOM = """
+    const els = {}, told = [];
+    const el = () => ({ style: {}, className: '', textContent: '', before(n) { els[n.id] = n; },
+      classList: { toggle(c, on) { this.hidden = on; } } });
+    const document = { getElementById: id => els[id] || null, createElement: el };
+    const showNotif = m => told.push(m);
+    els['dynresult-content-t'] = el();
+    """
+
+    @pytest.fixture(scope="class")
+    def said(self):
+        runs = [
+            {"persist_error": "OperationalError: 接続が切れた", "sell_quantile": {"persist_error": "S2 も保存していない"}},
+            {"persist_error": None, "sell_quantile": {"persist_error": "RuntimeError: 書けない"}},
+            {"persist_error": None, "sell_quantile": {"n_saved": 3}},
+            {},                                              # 保存先を持たない分析・古い応答
+        ]
+        return page_js.run("\n".join([
+            self.DOM, page_js.source("analysis.js", "_resultNote", "_showPersistError"),
+            f"const runs = {json.dumps(runs)};",
+            "console.log(JSON.stringify(runs.map(d => { told.length = 0; _showPersistError('t', d);"
+            " const n = els['dynresult-persist-t'];"
+            " return { text: n.textContent, hidden: n.classList.hidden, told: [...told] }; })));"]))
+
+    def test_a_failed_save_is_said_with_the_reason(self, said):
+        assert said[0]["hidden"] is False
+        assert said[0]["text"].startswith("結果を保存できませんでした。")
+        assert "保存済みの結果は前回のままです" in said[0]["text"] and "接続が切れた" in said[0]["text"]
+        assert said[0]["told"] == ["結果を保存できませんでした"]
+
+    def test_a_failed_save_of_only_the_sell_prediction_is_said(self, said):
+        """M-6 の予測は保存でき、一緒に書く売り専用の予測だけ失敗したとき、「結果を保存できなかった」とは言わない。"""
+        assert said[1]["hidden"] is False and "RuntimeError: 書けない" in said[1]["text"]
+        assert said[1]["told"] == ["売り専用の予測（S2）を保存できませんでした"]
+
+    @pytest.mark.parametrize("i", [2, 3], ids=["saved", "no_save_target"])
+    def test_the_note_disappears_on_the_next_good_run(self, said, i):
+        assert said[i] == {"text": "", "hidden": True, "told": []}
+
+    def test_every_run_of_a_plugin_checks_it(self):
+        with open(os.path.join(ROOT, "static", "js", "analysis.js"), encoding="utf-8") as f:
+            js = f.read()
+        body = js[js.index("async function runDynamicPlugin("):]
+        assert "_showPersistError(tabId, d);" in body[:body.index("\n}\n")]
 
 
 class TestInPageConfirm:

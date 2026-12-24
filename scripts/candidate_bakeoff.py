@@ -101,8 +101,8 @@ def _load_prices(allow_full_pull: bool) -> dict:
         if not allow_full_pull:
             raise SystemExit(
                 "weekly_prices_close キャッシュがありません。97万行の pull はストールしやすいため"
-                "既定で拒否します。--allow-full-pull を付けるか、先に "
-                "python -m scripts.measure_embargo_impact 等でキャッシュを作ってください。")
+                "既定で拒否します。--allow-full-pull を付けて実行すると、キャッシュを作って"
+                "以後は再利用します。")
         from database import StockPriceWeekly
         db = SessionLocal()
         try:

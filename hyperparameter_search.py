@@ -249,7 +249,11 @@ async def run_search(
         result["persisted"] = True
 
         if persist_scores:
-            await execute_plugin(plugin, result["best_params"], db)
+            final = await execute_plugin(plugin, result["best_params"], db)
+            # モデルは保存に失敗しても、画面のために計算結果を返す（`macro_snapshots.save_scores`）。ここで失敗に
+            # しないと、予測の表は前回のままなのに「永続化しました」と出て exit 0 になる
+            if final.get("persist_error"):
+                raise RuntimeError(f"最良の設定は保存したが、予測を保存できなかった: {final['persist_error']}")
 
     return result
 

@@ -24,7 +24,6 @@ M-7 時系列 Transformer（比較用のモデル・#1316 / #1317・ADR-0079）
   - **producer**: `macro_transformer_scores` へ全置換。読むのは分析画面の保存済み一覧だけ
     （`prediction_snapshots` には写さない・暦が無く古い μ̂ が毎月写されるため）
 """
-import logging
 import os
 import statistics
 from typing import Any
@@ -50,14 +49,13 @@ from .macro_snapshots import (
     preload_macro,
     r3_buckets,
     r3_for,
+    save_scores,
     to_date_str,
     tradable_results,
     tradable_snapshot_asof,
     value_sources_for,
 )
 from .utils import walk_forward_cv_monthly
-
-logger = logging.getLogger(__name__)
 
 _RANDOM_STATE = 42
 _MIN_TRAIN_MONTHS = 6
@@ -450,7 +448,7 @@ class MacroTransformerPlugin(AnalysisPlugin):
         _asof = tradable_snapshot_asof(
             db, ((c, current_snaps[c][1].get("snap_date")) for c in codes_cur))
         with progress.persisting():     # 画面の取消はここまで（#849）
-            self._persist_producer(db, raw_items, _asof)
+            persist_error = self._persist_producer(db, raw_items, _asof)
 
         shown, untradable = tradable_results(db, raw_items)
         # 相対 μ̂（M-6 と同じ）: 今買える社の μ̂ 中央値との差。水準は検証の外で、順位だけが OOF で検証される
@@ -461,6 +459,7 @@ class MacroTransformerPlugin(AnalysisPlugin):
 
         return {
             "asof":              _asof,
+            "persist_error":     persist_error,   # 保存できなかった理由（`save_scores`）
             "cv_metrics":        {"transformer": _cv_summary(cv_folds)},
             "selected_features": fin_features,
             "cv_diagnostics":    cv_diag,
@@ -485,23 +484,12 @@ class MacroTransformerPlugin(AnalysisPlugin):
         }
 
     @staticmethod
-    def _persist_producer(db: Any, raw_items: list, asof: dict) -> None:
-        """producer μ̂ を macro_transformer_scores へ全置換（M-6 の _persist_producer と同型）。
-
-        失敗（読取専用 DB 等）は分析表示を妨げない＝握りつぶす（次に回したときに作り直される）。
-        探索・比較の中は replace 側が `tuning_dry_run()` で no-op。"""
+    def _persist_producer(db: Any, raw_items: list, asof: dict) -> str | None:
+        """producer μ̂ を macro_transformer_scores へ全置換し、失敗したらその理由を返す（成功は None・`save_scores`）。"""
         from database import replace_macro_transformer_scores
-        try:
-            replace_macro_transformer_scores(
-                db,
-                [{"edinet_code": it["edinet_code"], "mu": it["mu_raw"],
-                  "r1_prime": it.get("r1")} for it in raw_items],
-                asof.get("snapshot_date"),
-                snapshot_date_min=asof.get("snapshot_date_min"),
-                n_stale=asof.get("n_stale"),
-            )
-        except Exception:
-            logger.exception("M-7 の μ̂ を保存できなかった")
+        rows = [{"edinet_code": it["edinet_code"], "mu": it["mu_raw"], "r1_prime": it.get("r1")}
+                for it in raw_items]
+        return save_scores(db, replace_macro_transformer_scores, rows, asof, "M-7 の予測")[1]
 
 
 plugin = MacroTransformerPlugin()

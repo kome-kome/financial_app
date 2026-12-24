@@ -96,12 +96,12 @@ EXCLUDED_SERIES: dict[str, str] = {
     # 戻る。**除外を残すと今度は DJP の停止を検知できなくなる**ので、直った時点で必ず外す。
     # e-Stat の統計表（0004052177 / 0004052179）が 2026-06-03 更新を最後に止まり、2026年3月分
     # （trade_date=2026-04-30）以降が入らない。世代間隔は約23か月で月次更新の痕跡が無く、API
-    # 経由では次回更新が最悪2028年になりうる（#451 で実 API 実測）。昇格ゲートでも4検定すべて
-    # 非有意だったため既定特徴量からは棄却済み（`_GATE_REJECTED_FEATURES`）＝critical からは
-    # 既に外れているが、stale の常時表示でレポートを慎重にしないよう明示除外する。
+    # 経由では次回更新が最悪2028年になりうる（#451 で実 API 実測）。待っても直らないので、毎晩の失敗に
+    # しないよう除外する。**本番の M-2・M-6 は今も最後の値を読む**（昇格ゲートの棄却は M-1 の既定にだけ
+    # 効いている・外すかは #1573）ので、レポートと朝の画面には「除外したが使っている」と出す。
     # **収集は継続する**（e-Stat がいずれ更新すればデータは貯まる）。
-    "JP_IIP":           "e-Stat 側が年単位更新で 2026年3月分から進まない（#451・昇格ゲート棄却済み）",
-    "JP_IIP_INVENTORY": "同上（#451・昇格ゲート棄却済み）",
+    "JP_IIP":           "e-Stat 側が年単位更新で 2026年3月分から進まない（#451）",
+    "JP_IIP_INVENTORY": "同上（#451）",
 }
 
 
@@ -185,19 +185,22 @@ def unkeyed_series() -> list[dict]:
 def critical_series_codes() -> set[str]:
     """既定モデルが実際に読む series_code の集合。
 
-    M-1/M-2/M-6（月次スナップショット）と M-3（週次 DLM）の DEFAULT_MACRO_FEATURES から
-    逆引きする。昇格ゲートで棄却された系列（`_GATE_REJECTED_FEATURES`）や保留枠は既定に
-    入らないため自動的に critical から外れる＝GDELT/Wikimedia の一時失敗で毎日落ちない。
+    登録済みのモデル（退役した `hidden` と、マクロを既定で使わないものは除く）の既定の `macro_features` から
+    逆引きする。**ここにモデルや系列を書き並べない**——M-1 と M-3 の既定だけを見ていた間は、本番の M-2・M-6 だけが
+    読む 9 系列が止まっても「すべて健全」と出ていた。既定で読むモデルの無い系列は、自動的に critical から外れる。
     重い依存（numpy/pandas）を収集経路へ持ち込まないよう関数内 import にする。
     """
-    from plugins.macro_snapshots import (
-        DEFAULT_MACRO_FEATURES as _SNAP_DEFAULTS, _MACRO_MAP,
-    )
-    from plugins.macro_dlm import (
-        DEFAULT_MACRO_FEATURES as _DLM_DEFAULTS, _DLM_MACRO_MAP,
-    )
-    codes = {_MACRO_MAP[f][0] for f in _SNAP_DEFAULTS if f in _MACRO_MAP}
-    codes |= {_DLM_MACRO_MAP[f][0] for f in _DLM_DEFAULTS if f in _DLM_MACRO_MAP}
+    from plugins import list_plugins
+    from plugins.macro_dlm import _DLM_MACRO_MAP
+    from plugins.macro_snapshots import _MACRO_MAP
+
+    series_of = {**_MACRO_MAP, **_DLM_MACRO_MAP}      # 特徴量 → (系列, 変換, …)。名前は重ならない
+    codes: set[str] = set()
+    for p in list_plugins():
+        schema = p.params_schema()
+        uses_macro = "macro_features" in schema and schema.get("use_macro", {}).get("default", True)
+        if uses_macro and not p.hidden:
+            codes |= {series_of[f][0] for f in schema["macro_features"]["default"]}
     return codes
 
 
@@ -212,7 +215,7 @@ def check_macro_freshness(db, as_of: Optional[date] = None, *,
           "stale":    [{code, name, freq, last, lag_days, limit, critical, group}, ...],
           "missing":  [同上（last=None・lag_days=None）],
           "future":   [同上 + {ahead_days, period}（last が未来日＝lag_days 過大）],
-          "excluded": [{code, reason, last}, ...],
+          "excluded": [{code, reason, last, critical}, ...],
           "unkeyed":  [{code, name, group, key, last, critical, ...}, ...],  # キー未設定で点検外
           "require_keys": bool,
           "n_critical_bad": int,   # critical かつ stale/missing/周期超過の future の本数
@@ -249,7 +252,8 @@ def check_macro_freshness(db, as_of: Optional[date] = None, *,
         code = s["code"]
         last_str = latest.get(code)
         if code in EXCLUDED_SERIES:
-            excluded.append({"code": code, "reason": EXCLUDED_SERIES[code], "last": last_str})
+            excluded.append({"code": code, "reason": EXCLUDED_SERIES[code], "last": last_str,
+                             "critical": code in critical})
             continue
 
         # 系列個別の stale_days があれば freq 既定より優先（lag_days でシフトした系列用・#444）。
@@ -331,5 +335,8 @@ def format_report(result: dict) -> list[str]:
         lines.append(f"[マクロ健全性] 既定モデルが使う系列が {result['n_critical_bad']} 本"
                      f" 不健全。パイプラインを非ゼロ終了させる（#420）")
     else:
-        lines.append("[マクロ健全性] 既定モデルが使う系列はすべて健全")
+        # 判定から除外した系列でも、モデルは最後の値を読み続ける。「すべて健全」と言い切らない
+        used = [e["code"] for e in result["excluded"] if e["critical"]]
+        lines.append("[マクロ健全性] 既定モデルが使う系列は"
+                     + (f"、除外した {len(used)} 本（{'・'.join(used)}）のほかは健全" if used else "すべて健全"))
     return lines

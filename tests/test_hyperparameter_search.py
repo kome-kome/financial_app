@@ -127,6 +127,21 @@ class TestRunSearch:
         # 探索4候補 + best params での最終 execute 1回 = 5回
         assert _FakePlugin.execute_calls == 5
 
+    def test_unsaved_prediction_is_a_failure(self, db, monkeypatch):
+        """最良の設定で回した予測を保存できなかったら失敗にする（成功で終えると、表は前回のままなのに気づけない）。"""
+        import plugins
+
+        class _Unsaved(_FakePlugin):
+            def execute(self, params: dict, db) -> dict:
+                return {**super().execute(params, db), "persist_error": "OperationalError: 接続が切れた"}
+
+        monkeypatch.setattr(plugins, "get_plugin", lambda name: _Unsaved())
+        with pytest.raises(RuntimeError, match="予測を保存できなかった: OperationalError: 接続が切れた"):
+            asyncio.run(hs.run_search("fake_model", "grid", 50, "rank_ic", 0, db,
+                                      persist=True, persist_scores=True))
+        from database import get_tuned_params
+        assert get_tuned_params(db, "fake_model")["params"]["x"] == 5      # 設定は保存できている
+
     def test_persist_scores_without_persist_is_ignored(self, db, monkeypatch):
         """persist=False のとき persist_scores=True を渡しても無視される（永続化されない）。"""
         import plugins

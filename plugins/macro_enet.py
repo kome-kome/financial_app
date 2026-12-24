@@ -86,6 +86,7 @@ from .macro_snapshots import (
     neutralize_size,
     neutralize_size_by_ym,
     oof_backtest,
+    save_scores,
     to_date_str,
     tradable_results,
     tradable_snapshot_asof,
@@ -537,8 +538,11 @@ class MacroEnetPlugin(AnalysisPlugin):
         _asof = tradable_snapshot_asof(
             db, ((c, current_snaps[c][1].get("snap_date")) for c in codes_ordered))
         with progress.persisting():     # 画面の取消はここまで（#849）
-            self._persist_producer(db, raw_items, _asof)
-            self._persist_sell_quantile(db, codes_ordered, s2, _asof)
+            persist_error = self._persist_producer(db, raw_items, _asof)
+            if persist_error is None:
+                self._persist_sell_quantile(db, codes_ordered, s2, _asof)
+            else:   # S2 は同じ断面の μ̂ との組で使う（`sell_ranking`）。片方だけ新しくせず、前回の組を残す
+                s2["info"]["persist_error"] = "M-6 の μ̂ を保存できなかったので、S2 も保存していない"
 
         # ── 表示は今買える社だけ（#806）。永続化の後に掛ける＝保存する μ̂ は全社のまま ──
         shown, untradable = tradable_results(db, raw_items)
@@ -553,6 +557,7 @@ class MacroEnetPlugin(AnalysisPlugin):
 
         return {
             "asof":              _asof,
+            "persist_error":     persist_error,   # 保存できなかった理由（`save_scores`）
             "cv_metrics":        {"enet": _cv_summary(cv_folds)},
             "selected_features": model_feat_names,
             # 符号付き係数（L1 でゼロになった特徴量はそのまま 0＝「使われなかった」が読める）。
@@ -639,8 +644,7 @@ class MacroEnetPlugin(AnalysisPlugin):
         """S2 の予測を sell_quantile_scores へ全置換する（#1202）。
 
         学習が失敗した回（info に `error`）は書かない＝前回の表を残す。全社同値の回（`flat`）は空で全置換する。
-        保存の失敗は M-6 の `_persist_producer` と違って握りつぶさず、info の `persist_error` に残す
-        （夜間の診断値で読める）。探索中は replace 側が `tuning_dry_run()` で no-op。
+        保存の失敗は info の `persist_error` に残す（夜間は `nightly_scores` が失敗に数える）。
         """
         from database import replace_sell_quantile_scores
         info = s2["info"]
@@ -648,34 +652,19 @@ class MacroEnetPlugin(AnalysisPlugin):
             return
         rows = ([] if s2["preds"] is None else
                 [{"edinet_code": c, "q20": round(float(p), 6)} for c, p in zip(codes, s2["preds"])])
-        try:
-            info["n_saved"] = replace_sell_quantile_scores(
-                db, rows, asof.get("snapshot_date"),
-                snapshot_date_min=asof.get("snapshot_date_min"), n_stale=asof.get("n_stale"))
-        except Exception as e:   # noqa: BLE001 — M-6 の表示を妨げない（info に残す）
-            db.rollback()
-            info["persist_error"] = f"{type(e).__name__}: {e}"[:300]
-            logger.warning("売り専用の候補 S2 を保存できなかった（#1202）: %s", info["persist_error"])
+        n_saved, error = save_scores(db, replace_sell_quantile_scores, rows, asof, "売り専用の予測 S2（#1202）")
+        if error:
+            info["persist_error"] = error
+        else:
+            info["n_saved"] = n_saved
 
     @staticmethod
-    def _persist_producer(db: Any, raw_items: list, asof: dict) -> None:
-        """producer μ̂ を macro_enet_scores へ永続化（M-2 の _persist_producer と同型）。
-
-        asof は `tradable_snapshot_asof` の戻り値（代表値=中央値・最古・古い銘柄数）。
-        永続化失敗（読取専用DB等）は分析表示を妨げない＝握りつぶす（producer は次回実行で
-        再生成される）。探索中は replace 側が `tuning_dry_run()` で no-op（Issue #264）。"""
+    def _persist_producer(db: Any, raw_items: list, asof: dict) -> str | None:
+        """producer μ̂ を macro_enet_scores へ永続化し、失敗したらその理由を返す（成功は None・`save_scores`）。"""
         from database import replace_macro_enet_scores
-        try:
-            replace_macro_enet_scores(
-                db,
-                [{"edinet_code": it["edinet_code"], "mu": it["mu_raw"],
-                  "r1_prime": it.get("r1")} for it in raw_items],
-                asof.get("snapshot_date"),
-                snapshot_date_min=asof.get("snapshot_date_min"),
-                n_stale=asof.get("n_stale"),
-            )
-        except Exception:
-            pass
+        rows = [{"edinet_code": it["edinet_code"], "mu": it["mu_raw"], "r1_prime": it.get("r1")}
+                for it in raw_items]
+        return save_scores(db, replace_macro_enet_scores, rows, asof, "M-6 の予測")[1]
 
     @staticmethod
     def _fit_final_and_score(all_samples: list, current_rows: list, l1_ratios: tuple,

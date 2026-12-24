@@ -328,6 +328,8 @@ _PENDING_EVAL_FEATURES: set[str] = set()
 # 昇格ゲートを実測した結果 **有意な改善が無かった**特徴量の枠（未実測の保留枠とは区別する）。
 # 選択肢としては残し、既定からは外す。再判定するなら
 # `python -m scripts.macro_feature_bakeoff --features <カンマ区切り>`。
+# **この 3 つの枠が効くのは M-1 の既定（`DEFAULT_MACRO_FEATURES`）だけ**。M-2・M-6 の既定は選択肢の全部なので、
+# 枠に入れても、選択肢へ足した時点で本番の入力になる（どうするかは #1573）。
 #
 # #406（ADR-0024）の GDELT / Wikimedia 5系列: `--preset attention` の実測（3,979社・43ヶ月・
 # 57,955サンプル・9 fold・honest embargo=12）で4検定すべて非有意——M-2 rank-IC −0.0060
@@ -539,6 +541,32 @@ def tradable_snapshot_asof(db, pairs) -> dict:
                        "全社で代表させる（価格収集の停止を疑う）", len(pairs))
         kept = [d for _, d in pairs]
     return representative_snapshot_date(kept)
+
+
+def save_scores(db, replace, rows: list, asof: dict, label: str) -> tuple[int | None, str | None]:
+    """予測を保存用の表へ全置換し、`(保存した行数, 失敗の理由)` を返す（どちらかは None）。
+
+    予測を保存するモデルと、M-6 が一緒に書く売り専用の予測 S2 が共有する。`replace` は
+    `database.replace_*_scores`、`asof` は `tradable_snapshot_asof` の戻り値、`label` はログに出す名前。
+
+    **失敗しても例外は出さない**（計算し終えた結果を捨てずに返すため）。代わりに必ず次の 2 つをする:
+      - `db.rollback()`。しないとセッションが壊れたままで、直後の読み取り（`tradable_results`）が落ち、
+        計算した結果ごと失われる
+      - 理由をログへ書いて返す。モデルは応答の `persist_error` に載せる。画面は「保存できなかった」と出し、
+        バッチ（`nightly_scores`・`hyperparameter_search`）は失敗にする。握りつぶすと、表は前回のままなのに
+        成功に見える
+
+    探索と画面の既定の実行（`database.tuning_dry_run()`）では、replace 側が何も書かずに 0 を返す。
+    """
+    try:
+        n = replace(db, rows, asof.get("snapshot_date"),
+                    snapshot_date_min=asof.get("snapshot_date_min"), n_stale=asof.get("n_stale"))
+    except Exception as e:   # noqa: BLE001 — 理由は呼び手が応答へ載せる
+        db.rollback()
+        reason = f"{type(e).__name__}: {e}"[:300]
+        logger.warning("%s を保存できなかった: %s", label, reason, exc_info=True)
+        return None, reason
+    return n, None
 
 
 def tradable_results(db, items) -> tuple[list, dict]:

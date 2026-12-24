@@ -2224,6 +2224,7 @@ async function runDynamicPlugin(pluginName, tabId) {
     const content = document.getElementById(`dynresult-content-${tabId}`);
     content.innerHTML = (RESULT_RENDERERS[pluginName] || _renderGenericResult)(d);
     _showUntradableNote(tabId, d);
+    _showPersistError(tabId, d);
     card.classList.remove('hidden');
     if (persist) _loadSaved(tabId, true);   // 保存したら上の「保存済みの結果」も読み直す
     // 業種別OLS: バリュエーション分析タブは保存済みの regression_results を読むので、保存した
@@ -2252,20 +2253,43 @@ async function runDynamicPlugin(pluginName, tabId) {
   }
 }
 
-// M 系が結果から外した「今買えない社」（上場廃止・価格停止）を1行で出す（#806）。
-// 黙って消すと「予測できる社が減った」と区別がつかない。置き場は結果本体（dynresult-content-*）の
-// 外＝直前: M-1/M-2/M-3 は λ・リスク軸の変更で本体の innerHTML を描き直すので、中に置くと消える。
-function _showUntradableNote(tabId, d) {
+// 結果本体（dynresult-content-*）の直前に置く注記の枠。無ければ作る。**本体の中に置かない**——M-1/M-2/M-3 は
+// λ・リスク軸の変更で本体の innerHTML を描き直すので、中に置くと消える。
+function _resultNote(tabId, kind) {
   const content = document.getElementById(`dynresult-content-${tabId}`);
-  if (!content) return;
-  let note = document.getElementById(`dynresult-note-${tabId}`);
+  if (!content) return null;
+  let note = document.getElementById(`dynresult-${kind}-${tabId}`);
   if (!note) {
     note = document.createElement('div');
-    note.id = `dynresult-note-${tabId}`;
+    note.id = `dynresult-${kind}-${tabId}`;
     note.className = 'info-box hidden';
     note.style.marginBottom = '12px';
     content.before(note);
   }
+  return note;
+}
+
+// 「結果を保存する」で走らせたのに、保存できなかったとき（応答の persist_error）。計算した結果は出すが、保存済みの
+// 結果は前回のままなので、保存できたと取り違えないように理由と一緒に出す。M-6 は売り専用の予測（S2）も一緒に
+// 保存するので、そちらだけ失敗することがある。
+function _showPersistError(tabId, d) {
+  const note = _resultNote(tabId, 'persist');
+  if (!note) return;
+  const main = d && d.persist_error;
+  const why = main || (d && d.sell_quantile && d.sell_quantile.persist_error);
+  const what = main ? '結果' : '売り専用の予測（S2）';
+  note.classList.toggle('hidden', !why);
+  note.style.borderLeftColor = why ? 'var(--status-bad)' : '';
+  note.textContent = why
+    ? `${what}を保存できませんでした。下は今回計算した結果で、保存済みの${what}は前回のままです。理由: ${why}` : '';
+  if (why) showNotif(`${what}を保存できませんでした`);
+}
+
+// M 系が結果から外した「今買えない社」（上場廃止・価格停止）を1行で出す（#806）。
+// 黙って消すと「予測できる社が減った」と区別がつかない。
+function _showUntradableNote(tabId, d) {
+  const note = _resultNote(tabId, 'note');
+  if (!note) return;
   const ex = d && d.untradable_excluded;
   const n = ex ? (ex.delisted || 0) + (ex.stale || 0) + (ex.illiquid || 0) + (ex.pro_market || 0) : 0;
   // 財務が外貨建ての社（#1507）は買える社なので、「今買えない」とは分けて数える
