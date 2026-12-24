@@ -536,6 +536,22 @@ rank-IC・売り側spread・上位10社超過は月内で完結するので、�
 （`between_month_share`）を出して読む。日中キューの名前は `gate:macro-demean`（2026-12-16 に測り、
 判定は `keep`＝マクロ列を残す・#1421）。
 
+## 棄却したマクロ列を M-2 / M-6 の入力から外すモード（`--macro-drop`・#1573）
+
+昇格ゲートで棄却した 7 列（`plugins.macro_snapshots._GATE_REJECTED_FEATURES`）は、外れたのが M-1 の既定だけで、本番の
+M-2・M-6 は今も読んでいる。そのうち鉱工業指数 2 列は配信が止まっているので、計測の結果によらず外す（2026-12-24 のユーザー
+判断）。残るニュース・閲覧数の 5 列を外すかを、3 条件で比べて決める:
+
+    python -m scripts.momentum_gate --macro-drop --prereg docs/prereg/macro-drop.md --prereg-sha <凍結値>
+
+`macro_all`（53 列＝今の本番・表の分母）／`drop_iip`（鉱工業指数を外す・51 列）／`drop_iip_attn`（7 列とも外す・46 列）。
+**採否は `drop_iip_attn` − `drop_iip` を事前登録の規則（`macro_drop_decision`・EWC・ADR-0084）で読む**——鉱工業指数は必ず
+外すので、外した後どうしを比べないと 2 列分の影響が混ざる。今の本番との差と、下の検定の表・verdict の行は参考。
+予測が全社で同じ期は 0 として数える（`flat_prediction_periods`・#1421 と同じ）。M-2 と M-6 は必ず両方測る（採否をそろえる）。
+マクロ列の空欄は行を落とさない（`macro_nan_ok=True`）ので、**3 条件の行はちょうど同じ**になるはず。違う・列が想定と違う・
+外す列が分母で空か 1 つの値しか取らないときは、CV の前に止まる（`macro_drop_reach_problems`）。
+日中キューの名前は `gate:macro-drop`。
+
 ## 規模で中立化した順位を比べるモード（`--size-neutral`・#970）
 
 M-2 / M-6 は毎期、小型株を実際より高く・大型株を低く置く（#957）。予測そのまま（`raw`・分母）と、
@@ -785,6 +801,8 @@ class Cond(NamedTuple):
     earnings_yield: bool = _M2M6_EARNINGS_YIELD
     # 財務特徴量から外す列（#1145）。本番は `()`。M-2 / M-6 のパネルにだけ効く（`_build`）
     fin_drop: tuple[str, ...] = ()
+    # マクロ特徴量から外す列（#1573）。本番は `()`。M-2 / M-6 のパネルにだけ効く（`_build`）
+    macro_drop: tuple[str, ...] = ()
     # 割安の 4 列を各月末の株価で計算するか（#1420）。既定は本番の構成（`plugins.macro_snapshots.VALUE_ASOF`・ADR-0089 で
     # True）＝どのモードでも M-2 / M-6 は本番の財務で回る。M-2 / M-6 のパネルにだけ効く（`_build`）
     value_asof: bool = _M2M6_VALUE_ASOF
@@ -999,6 +1017,28 @@ MACRO_DEMEAN_PREREG = "docs/prereg/macro-demean.md"
 MACRO_DEMEAN_MIN_IC_DIFF = -0.01
 MACRO_DEMEAN_ALPHA = 0.05
 
+# 棄却したマクロ列を M-2 / M-6 の入力から外すモード（`--macro-drop`・#1573）。条件名は {名前: 外す列}。**表の分母は今の本番**
+# （`macro_all`・53 列）だが、**採否は `drop_iip_attn` − `drop_iip` で決める**（鉱工業指数 2 列は配信が止まっていて、結果に
+# よらず外すため）。**条件は事前登録（`docs/prereg/macro-drop.md`）したこの3つに固定する**。2 つの組を合わせると
+# `_GATE_REJECTED_FEATURES` にちょうど一致する（テストが照合）。本番の既定から外した後は `build_conditions` が止める。
+MACRO_DROP_IIP_COLS: tuple[str, ...] = ("macro_jp_iip_yoy", "macro_jp_iip_inventory_yoy")
+MACRO_DROP_ATTN_COLS: tuple[str, ...] = ("macro_jp_news_tone_zscore", "macro_jp_news_econ_tone_zscore",
+                                         "macro_jp_news_econ_vol_zscore", "macro_jp_wiki_market_attn_zscore",
+                                         "macro_jp_wiki_macro_attn_zscore")
+MACRO_DROP_BASE_COND = "macro_all"
+MACRO_DROP_REFERENCE_COND = "drop_iip"         # 採否の比べる元（鉱工業指数を外した後）
+MACRO_DROP_CANDIDATE_COND = "drop_iip_attn"
+MACRO_DROP_CONDS: dict[str, tuple[str, ...]] = {
+    MACRO_DROP_BASE_COND: (),
+    MACRO_DROP_REFERENCE_COND: MACRO_DROP_IIP_COLS,
+    MACRO_DROP_CANDIDATE_COND: MACRO_DROP_IIP_COLS + MACRO_DROP_ATTN_COLS,
+}
+MACRO_DROP_MODELS = ["xgb_m2", "elasticnet"]
+MACRO_DROP_PREREG = "docs/prereg/macro-drop.md"
+# 採否の規則の数（事前登録 §4 の写し）。幅は #1420・#1421 と同じ。
+MACRO_DROP_MIN_IC_DIFF = -0.01
+MACRO_DROP_ALPHA = 0.05
+
 # M-2 の early stopping の検証集合の取り方を比べるモード（`--valid-split`・#976）。**基準は本番の構成**（M-2 本体の
 # `macro_gbdt._VALID_SPLIT`・#987 で `months`）で、書き写さずにそこから取る。条件名は {名前: 取り方}。取り方は関数の
 # 選択肢そのもので、名前には接頭辞 `valid_` を付ける——分母を名前で引く `base_of` が他のモードの条件名と取り違えない
@@ -1150,10 +1190,11 @@ def build_conditions(windows: list[int] | None = None,
                     fin_succession: bool = False,
                     fin_structural: bool = False,
                     fin_period: bool = False,
-                    fin_rows_fallback: bool = False) -> dict[str, Cond]:
+                    fin_rows_fallback: bool = False,
+                    macro_drop: bool = False) -> dict[str, Cond]:
     """条件集合 {名前: Cond} を作る。
 
-    25のモードがある。**同時に使えるのは1つだけ**（下記）:
+    26のモードがある。**同時に使えるのは1つだけ**（下記）:
 
       既定           … ADR-0045 の昇格ゲートと完全に同じ2条件（`off` / `on`・マクロは ON のまま）
       `windows`      … モメンタム無し ＋ 各窓（#592・ADR-0050）
@@ -1180,6 +1221,7 @@ def build_conditions(windows: list[int] | None = None,
       `fin_structural` … 銀行・保険・売上の無い医薬品の空欄の行を捨てる ＋ 中央値で埋める（#1466）。他の軸は本番構成に固定
       `fin_period`  … 12 か月でない決算を今の VIEW のまま ＋ 年換算・ROE 系の Zスコアを空欄（#1478）。他の軸は本番構成に固定
       `fin_rows_fallback` … 通期のみ ＋ 通期＋空欄の無い TTM 行（#1530）。他の軸は本番構成に固定・M-2 と M-6 の両方が要る
+      `macro_drop`  … マクロ 53 列 ＋ 鉱工業指数を外す ＋ 棄却した 7 列を外す（#1573）。**行は3条件で同一**・M-2 と M-6 の両方が要る
 
     `inner_cv_purge` / `inner_cv_score` / `valid_split` / `subsample` の `Cond` は2条件で違うが、違うのは CV へ渡す opts だけで、
     パネルの鍵からは外す（`panel_cond`）。`models` を渡したときはその軸を持つモデルだけであることを確かめる。
@@ -1220,7 +1262,8 @@ def build_conditions(windows: list[int] | None = None,
              ("--inner-cv-score", inner_cv_score), ("--fin-drop", fin_drop),
              ("--value-asof", value_asof), ("--macro-demean", macro_demean),
              ("--fin-succession", fin_succession), ("--fin-structural", fin_structural),
-             ("--fin-period", fin_period), ("--fin-rows-fallback", fin_rows_fallback)]
+             ("--fin-period", fin_period), ("--fin-rows-fallback", fin_rows_fallback),
+             ("--macro-drop", macro_drop)]
     picked = [name for name, on in modes if on]
     if len(picked) > 1:
         raise ValueError(
@@ -1336,6 +1379,19 @@ def build_conditions(windows: list[int] | None = None,
             raise ValueError("M-6 の本番がマクロ無しです。--macro-demean の分母 macro_raw が本番でなくなるので測れない（#1421）")
         return {name: Cond(False, MOM_WINDOW, use_macro, demean_target=demean)
                 for name, (use_macro, demean) in MACRO_DEMEAN_CONDS.items()}
+    if macro_drop:
+        # マクロ特徴量から外す列だけを差し替える。他の軸はすべて本番構成（#1573）。
+        if models and set(models) != set(MACRO_DROP_MODELS):
+            raise ValueError(f"--macro-drop は M-2 と M-6（{', '.join(MACRO_DROP_MODELS)}）を必ず両方測る。採否は両方の結果で"
+                             "決め、M-1 の既定からは外し済み（#1573・docs/prereg/macro-drop.md）")
+        if not production_use_macro(MACRO_DROP_MODELS):
+            raise ValueError("M-2・M-6 の本番がマクロ無しです。--macro-drop の分母 macro_all が本番でなくなるので測れない（#1573）")
+        # 分母は本番の既定（M-2 の params_schema）。外した後に回すと、3 条件が同じ列になって「差なし」だけが残る。
+        gone = [c for c in MACRO_DROP_CONDS[MACRO_DROP_CANDIDATE_COND] if c not in macro_names_for("gbdt")]
+        if gone:
+            raise ValueError(f"--macro-drop の外す列 {gone} は本番の既定のマクロ特徴量に無い（#1573 で外し済み）。"
+                             "macro_all が既に外した側なので比べても差は出ない")
+        return {name: Cond(False, MOM_WINDOW, macro_drop=cols) for name, cols in MACRO_DROP_CONDS.items()}
     if valid_split:
         # M-2 の early stopping の検証集合の取り方だけを差し替える。他の軸はすべて本番構成。パネルは2条件で同一
         # （`panel_cond`）。M-6・M-1 にこの軸は無い（#976）。
@@ -1445,6 +1501,8 @@ def base_of(conds: dict[str, Cond], default_max_features: int | None = None) -> 
     割安の指標の作り直しのモードの分母は**測った時点の本番**（決算期末の株価のまま `fixed`・#1420）。今の本番は `asof`
     （ADR-0089）。この軸は行を動かさない。
     マクロ列の置き換えのモードの分母も**本番の構成**（財務＋マクロ・素の目的変数 `macro_raw`・#1421）。
+    マクロ列を外すモードの表の分母も**本番の構成**（53 列の `macro_all`・#1573）。採否だけは `drop_iip` と比べる
+    （`macro_drop_decision`）。この軸は行を動かさない。
     規模の中立化のモードの分母も**本番の構成**（予測そのまま `raw`）。この軸もパネルを動かさない。
     リスク軸モードの分母も**本番の構成**だが、モデルごとに違う（M-1 は `r2`・M-6 は `mu_only`）ので
     ここでは決めない。`main` はリスク軸モードでは `risk_base_cond` を使う（#808）。
@@ -1454,7 +1512,7 @@ def base_of(conds: dict[str, Cond], default_max_features: int | None = None) -> 
                  DE_EXCLUDE_BASE_COND, SIZE_NEUTRAL_BASE_COND,
                  VALID_SPLIT_BASE_COND, INNER_CV_PURGE_BASE_COND, SUBSAMPLE_BASE_COND,
                  TRAIN_EXCLUDE_INDEX_BASE_COND, EARNINGS_YIELD_BASE_COND, INNER_CV_SCORE_BASE_COND,
-                 FIN_DROP_BASE_COND, VALUE_ASOF_BASE_COND, MACRO_DEMEAN_BASE_COND,
+                 FIN_DROP_BASE_COND, VALUE_ASOF_BASE_COND, MACRO_DEMEAN_BASE_COND, MACRO_DROP_BASE_COND,
                  FIN_SUCCESSION_BASE_COND, FIN_STRUCTURAL_BASE_COND, FIN_PERIOD_BASE_COND):
         if cand in conds:
             return cand
@@ -1497,7 +1555,8 @@ MODE_SUFFIX: dict[str, str] = {"default": "", "windows": "", "macro": "_macro",
                                "fin_succession": "_fin_succession",
                                "fin_structural": "_fin_structural",
                                "fin_period": "_fin_period",
-                               "fin_rows_fallback": "_fin_rows_fallback"}
+                               "fin_rows_fallback": "_fin_rows_fallback",
+                               "macro_drop": "_macro_drop"}
 
 
 def mode_of(windows: list[int] | None = None, macro: bool = False,
@@ -1510,7 +1569,8 @@ def mode_of(windows: list[int] | None = None, macro: bool = False,
             earnings_yield: bool = False, inner_cv_score: bool = False,
             fin_drop: bool = False, value_asof: bool = False, macro_demean: bool = False,
             fin_succession: bool = False, fin_structural: bool = False,
-            fin_period: bool = False, fin_rows_fallback: bool = False) -> str:
+            fin_period: bool = False, fin_rows_fallback: bool = False,
+            macro_drop: bool = False) -> str:
     """測定モードの名前を返す（`build_conditions` と同じ引数から1箇所で導出する）。
 
     **#615 で足した2モードは、ここを持たないまま別モードの名前で出力されていた**——
@@ -1553,6 +1613,8 @@ def mode_of(windows: list[int] | None = None, macro: bool = False,
         return "value_asof"
     if macro_demean:
         return "macro_demean"
+    if macro_drop:
+        return "macro_drop"
     if size_neutral:
         return "size_neutral"
     if valid_split:
@@ -1612,6 +1674,9 @@ _AXIS_VERDICTS: dict[str, tuple[str, str]] = {
     "macro_demean": ("MACRO DEMEAN AXIS [M-6 only; judged by docs/prereg/macro-demean.md]",
                      "dropping macro features (with or without the month-demeaned target) did not beat the "
                      "production configuration (macro features, raw target)"),
+    # 行は3条件で同一。表の分母は今の本番で、採否は `drop_iip` との差を事前登録の規則で読む（#1573）。
+    "macro_drop": ("MACRO DROP AXIS [same rows on all sides; judged by docs/prereg/macro-drop.md]",
+                   "dropping the gate-rejected macro features did not beat the production 53 columns"),
     # 共通域は埋める前から財務が揃っていた行（split 側 ⊂ linked 側・準備会社の行を除く）。戻った新会社は raw で読む（#1465）。
     "fin_succession": ("FIN SUCCESSION AXIS [common domain = rows complete without the predecessor link; read raw for linked successors]",
                        "the other handling of first-year growth after a stock transfer (blank vs linked to the predecessor) did not beat the production one"),
@@ -2013,7 +2078,8 @@ def _build(kind: str, args, prices_by_co, fin_by_co, companies, macro_cache,
            use_momentum: bool, mom_window: int, use_macro: bool = True,
            build_interactions: bool = True, max_features: int | None = None,
            demean_target: bool = False, fin_nan_ok: bool = False,
-           fin_drop: tuple[str, ...] = (), value_sources: dict | None = None) -> tuple:
+           fin_drop: tuple[str, ...] = (), value_sources: dict | None = None,
+           macro_drop: tuple[str, ...] = ()) -> tuple:
     """種別の本番 config のまま、条件の軸だけ差し替えて構築する。
 
     `use_macro=False` はマクロ系列名を空にする（#604）——`macro_risk_return.execute` の
@@ -2050,12 +2116,15 @@ def _build(kind: str, args, prices_by_co, fin_by_co, companies, macro_cache,
     `fin_drop`（#1145）は財務特徴量から外す列。外した列は空欄の判定にも使わないので母集団が広がる。
     **M-1 には効かせない**（M-1 は BIC が列を選び、`--fin-drop` は M-2 / M-6 だけを測る）。
 
+    `macro_drop`（#1573）はマクロ特徴量から外す列（残りの並びは変えない＝M-2 は列順に依存する・#457）。
+    **M-1 には効かせない**（`--macro-drop` は M-2 / M-6 だけを測る）。
+
     `value_sources`（#1420）は割安の 4 列を各月末の株価で計算する材料（`load_value_sources`）。None なら元の値のまま。
     **M-1 には効かせない**（本番の M-1 は元の値を使う）。
     """
     plugin_name = "macro_risk_return" if kind == "m1" else "macro_gbdt"
     params = coerce_params(get_plugin(plugin_name).params_schema(), {})
-    macro_names = macro_names_for(kind) if use_macro else []
+    macro_names = [n for n in macro_names_for(kind) if kind == "m1" or n not in macro_drop] if use_macro else []
     extra = {} if kind == "m1" else {
         "price_features": list(params.get("price_features") or [])}
     samples_by_ym, meta_by_ym, _current, feats, ids_by_ym = build_snapshots(
@@ -2170,6 +2239,35 @@ def macro_demean_reach_problems(feats_by_cond: dict[str, list[str]], macro_names
         if cond != MACRO_DEMEAN_BASE_COND and list(feats) != want:
             problems.append(f"{cond}: 列が「{MACRO_DEMEAN_BASE_COND} からマクロ列を除いたもの」と違う"
                             f"（{len(feats)} 本・想定 {len(want)} 本）")
+    return problems
+
+
+def macro_drop_reach_problems(panels: dict[str, tuple]) -> list[str]:
+    """`{条件: (samples_by_ym, ids_by_ym, 列名)}` から、マクロ列を外す切り替えが届いていない理由を列挙する（#1573）。
+
+    空リストなら健全。見るのは3つ:
+
+      1. 各条件の列が「分母から、外す列だけを除いたもの」と並びまで一致する（外れていない列・巻き添えで消えた列）
+      2. 月と社の並びが分母とちょうど同じ（マクロ列の空欄は行を落とさないので、行が動いたら別の理由が混ざっている）
+      3. 外す列が、分母で 2 つ以上の値を取る（空か一定の列は、外しても学習が変わらず「差なし」だけが残る）
+    """
+    base_s, base_ids, base_feats = panels[MACRO_DROP_BASE_COND]
+    problems = []
+    for cond, (_s, ids, feats) in panels.items():
+        want = [f for f in base_feats if f not in MACRO_DROP_CONDS[cond]]
+        if list(feats) != want or len(base_feats) - len(want) != len(MACRO_DROP_CONDS[cond]):
+            problems.append(f"{cond}: 列が「{MACRO_DROP_BASE_COND} から {len(MACRO_DROP_CONDS[cond])} 本を除いたもの」と違う"
+                            f"（{len(feats)} 本・分母 {len(base_feats)} 本）")
+        if ids != base_ids:
+            problems.append(f"{cond}: 月と社の並びが {MACRO_DROP_BASE_COND} と違う")
+    for name in MACRO_DROP_CONDS[MACRO_DROP_CANDIDATE_COND]:
+        if name not in base_feats:
+            continue                                    # 1 で挙げている
+        j = list(base_feats).index(name)
+        values = {row[j] for pairs in base_s.values() for row, _tgt in pairs
+                  if row[j] is not None and math.isfinite(row[j])}
+        if len(values) < 2:
+            problems.append(f"{name}: {MACRO_DROP_BASE_COND} で {len(values)} 種類の値しか無い（外しても何も変わらない）")
     return problems
 
 
@@ -2934,6 +3032,49 @@ def macro_demean_decision(common_results: dict, flat_periods: dict[str, list[str
             "alpha": MACRO_DEMEAN_ALPHA, "min_rank_ic_diff": MACRO_DEMEAN_MIN_IC_DIFF}
 
 
+def macro_drop_decision(common_results: dict, flat_periods: dict[str, list[str]],
+                        models: list[str] = MACRO_DROP_MODELS) -> dict:
+    """事前登録（`docs/prereg/macro-drop.md` §4）の判定を、共通域の期別系列から機械的に出す（#1573）。
+
+    問うのは「鉱工業指数 2 列を外した後で、ニュース・閲覧数の 5 列も外してよいか」。モデルごとに rank-IC と売り側spread の差
+    （`drop_iip_attn` − `drop_iip`）を EWC で検定する（ADR-0084・両側・**検定の数で補正しない**——補正すると悪化を見つけにくく
+    なり、外す側に甘くなる）。`flat_periods` は {"条件|モデル": 予測が全社で同じ期}（`flat_prediction_periods`）で、その期の
+    値は 0 として数える（`macro_demean_decision` と同じ・#1421）。規則:
+
+      1. どれか1つでも悪化の条件（rank-IC の差の平均が `MACRO_DROP_MIN_IC_DIFF` 未満・rank-IC か売り側spread の差が
+         有意に負）に当たれば `keep`（5 列は残す）
+      2. 検定が出ない組（共通の期が 15 未満）があれば `undecidable`（差なしとは書かない・5 列は残す）
+      3. それ以外は `drop`（5 列も外す）
+
+    `reference`（各条件 − 今の本番 `macro_all`）は参考で、判定に使わない。**規則を変えるなら文書を凍結し直す**。
+    """
+    def _series(cond, model, key):
+        name = f"{cond}|{model}"
+        return {**(common_results[name].get(key) or {}), **{ym: 0.0 for ym in flat_periods[name]}}
+
+    def _diff(cond, other, model, key):
+        return paired_ewc_significance(_series(cond, model, key), _series(other, model, key), alpha=MACRO_DROP_ALPHA)
+
+    tests = {f"{model}|{metric}": _diff(MACRO_DROP_CANDIDATE_COND, MACRO_DROP_REFERENCE_COND, model, key)
+             for model in models for metric, key in METRICS}
+    reference = {f"{cond}|{model}|{metric}": _diff(cond, MACRO_DROP_BASE_COND, model, key)
+                 for cond in (MACRO_DROP_REFERENCE_COND, MACRO_DROP_CANDIDATE_COND)
+                 for model in models for metric, key in METRICS}
+    missing = [k for k, sig in tests.items() if sig is None]
+    worse: list[str] = []
+    for k, sig in tests.items():
+        if sig is None:
+            continue
+        if sig["significant"] and sig["mean"] < 0:
+            worse.append(f"{k}: significantly negative")
+        elif k.endswith("|rank_ic") and sig["mean"] < MACRO_DROP_MIN_IC_DIFF:
+            worse.append(f"{k}: mean below {MACRO_DROP_MIN_IC_DIFF}")
+    decision = "keep" if worse else "undecidable" if missing else "drop"
+    return {"decision": decision, "worse": worse, "undecidable_tests": missing, "tests": tests, "reference": reference,
+            "flat_periods": {f"{c}|{m}": flat_periods[f"{c}|{m}"] for c in MACRO_DROP_CONDS for m in models},
+            "alpha": MACRO_DROP_ALPHA, "min_rank_ic_diff": MACRO_DROP_MIN_IC_DIFF}
+
+
 def print_prereg_tests(doc: str, alpha: float, tests: dict[str, dict | None]) -> None:
     """事前登録の判定が読む EWC の検定を1本1行で出す（#1420・#1421）。"""
     print(f"\n=== preregistered tests ({doc}; EWC, two-sided alpha={alpha}) ===", flush=True)
@@ -2949,6 +3090,7 @@ PREREG_MODES: dict[str, tuple[str, str]] = {
     "--value-asof": ("value_asof", VALUE_ASOF_PREREG),
     "--macro-demean": ("macro_demean", MACRO_DEMEAN_PREREG),
     "--fin-rows-fallback": ("fin_rows_fallback", TTM_FALLBACK_PREREG),
+    "--macro-drop": ("macro_drop", MACRO_DROP_PREREG),
 }
 
 
@@ -3431,6 +3573,10 @@ def main() -> None:
                          "目的変数から月ごとの全社平均を引いた fin_demean＝候補を共通域で比べる・#1421）。"
                          f"モデルは {','.join(MACRO_DEMEAN_MODELS)} だけ。--prereg {MACRO_DEMEAN_PREREG} と --prereg-sha が必須。"
                          "他モードと併用不可")
+    ap.add_argument("--macro-drop", dest="macro_drop", action="store_true",
+                    help="棄却したマクロ列を外すモード（今の本番の macro_all と、鉱工業指数 2 列を外した drop_iip と、棄却した 7 列を"
+                         f"外した drop_iip_attn を比べる・#1573）。行は3条件で同一。モデルは {','.join(MACRO_DROP_MODELS)} の両方。"
+                         f"--prereg {MACRO_DROP_PREREG} と --prereg-sha が必須。他モードと併用不可")
     ap.add_argument("--valid-split", dest="valid_split", action="store_true",
                     help="M-2 の early stopping の検証集合のモード（末尾の月を丸ごと取る valid_months＝本番（#987）と、"
                          "末尾の行で取る valid_rows を共通域で比べる・#976）。パネルは2条件で同一。"
@@ -3514,6 +3660,8 @@ def main() -> None:
         default_models = VALUE_ASOF_MODELS
     elif args.macro_demean:
         default_models = MACRO_DEMEAN_MODELS
+    elif args.macro_drop:
+        default_models = MACRO_DROP_MODELS
     elif args.valid_split:
         default_models = VALID_SPLIT_MODELS
     elif args.inner_cv_purge:
@@ -3567,7 +3715,8 @@ def main() -> None:
                                  fin_succession=args.fin_succession,
                                  fin_structural=args.fin_structural,
                                  fin_period=args.fin_period,
-                                 fin_rows_fallback=args.fin_rows_fallback)
+                                 fin_rows_fallback=args.fin_rows_fallback,
+                                 macro_drop=args.macro_drop)
     except ValueError as e:
         raise SystemExit(str(e))
     require_earnings_yield_for_value_asof(conds, models)
@@ -3628,7 +3777,8 @@ def main() -> None:
                    fin_drop=args.fin_drop, value_asof=args.value_asof,
                    macro_demean=args.macro_demean, fin_succession=args.fin_succession,
                    fin_structural=args.fin_structural,
-                   fin_period=args.fin_period, fin_rows_fallback=args.fin_rows_fallback)
+                   fin_period=args.fin_period, fin_rows_fallback=args.fin_rows_fallback,
+                   macro_drop=args.macro_drop)
     default_out = f"momentum_gate{MODE_SUFFIX[mode]}.json"
     if mode == "risk_axis" and models != RISK_MODELS:
         # M-1 と M-6 は分母が違い別々に回す（#808）。同じファイルへ書くと後の run が前の結果を消す。
@@ -3779,7 +3929,7 @@ def main() -> None:
                         macro_cache, c.use_momentum, c.momentum_window,
                         c.use_macro, c.build_interactions, c.max_features,
                         c.demean_target, fin_nan_ok=c.fin_nan_ok, fin_drop=c.fin_drop,
-                        value_sources=value_sources if c.value_asof else None)
+                        value_sources=value_sources if c.value_asof else None, macro_drop=c.macro_drop)
                 s, m, i, feats = built[(pc, kind)]
                 panels[(cond, kind)] = (s, m, i, feats)
                 st = _panel_stats(s, i, feats)
@@ -3877,6 +4027,20 @@ def main() -> None:
                   + " ".join(f"{c}={n}" for c, n in macro_demean_info["n_features"].items()), flush=True)
             print("[macro_demean] share of each feature's variance that is month-to-month (p1-p99 clipped): "
                   + " ".join(f"{f}={_num(v)}" for f, v in share.items()), flush=True)
+
+        # 棄却したマクロ列を外すモード（#1573）では、列だけが動き、行が動いていないことを CV の前に確かめる。
+        macro_drop_info: dict = {}
+        if mode == "macro_drop":
+            drop_panels = {cond: (panels[(cond, "gbdt")][0], panels[(cond, "gbdt")][2], panels[(cond, "gbdt")][3])
+                           for cond in conds}
+            problems = macro_drop_reach_problems(drop_panels)
+            if problems:
+                raise SystemExit("中止: マクロ列を外す切り替えが断面に届いていません: " + " / ".join(problems))
+            macro_drop_info = {"n_features": {c: len(p[2]) for c, p in drop_panels.items()},
+                               "dropped": {c: list(cols) for c, cols in MACRO_DROP_CONDS.items()}}
+            print("[macro_drop] features: "
+                  + " ".join(f"{c}={n}" for c, n in macro_drop_info["n_features"].items())
+                  + " (same rows on all sides)", flush=True)
 
         # 目的変数モードでも、変換が**断面まで届いたか**を CV の前に確かめる（#615）。
         # 両条件が同じパネルのまま走ると、fin_rows と同じく「差なし」だけが残る。
@@ -4147,7 +4311,7 @@ def main() -> None:
                for cond in conds for kind in kinds}
     cparts: dict[str, tuple] = {}
     cruns: dict[str, dict] = {}
-    flat_periods: dict[str, list[str]] = {}     # `macro_demean`（#1421）と `fin_rows_fallback`（#1530）だけが使う
+    flat_periods: dict[str, list[str]] = {}     # 使うのは `macro_demean`（#1421）・`fin_rows_fallback`（#1530）・`macro_drop`（#1573）
     cran: dict[tuple, tuple] = {}       # 共通月パネルでも `Cond` 単位に畳む（上と同じ理由）
     for cond in conds:
         for kind in kinds:
@@ -4167,7 +4331,7 @@ def main() -> None:
                                                                  index_calendar))
                 cran[memo] = (fresh, fresh.pop("_parts"))
             out, part = cran[memo]
-            if mode in ("macro_demean", "fin_rows_fallback"):
+            if mode in ("macro_demean", "fin_rows_fallback", "macro_drop"):
                 # 判定が 0 として数える期。規模の中立化の前の予測で見る（#1421）。
                 flat_periods[f"{cond}|{model}"] = flat_prediction_periods(part[0])
             if m6_production_post(model, mode):
@@ -4387,6 +4551,25 @@ def main() -> None:
               f"(control dropped: {prereg_decision['control_dropped']} / "
               f"worse: {', '.join(prereg_decision['worse']) or '-'} / "
               f"cannot judge: {', '.join(prereg_decision['undecidable_tests']) or '-'})", flush=True)
+    if mode == "macro_drop":
+        # 事前登録の判定（EWC・比べる元は `drop_iip`）と、参考（判定に使わない）の今の本番との差・上位10社超過（#1573）。
+        prereg_decision = macro_drop_decision(common_results, flat_periods, models)
+        print("\n=== periods where every company gets the same prediction (counted as 0 below) === "
+              + " ".join(f"{name}={len(yms)}" for name, yms in prereg_decision["flat_periods"].items()), flush=True)
+        print_prereg_tests(f"{MACRO_DROP_PREREG}; {MACRO_DROP_CANDIDATE_COND} - {MACRO_DROP_REFERENCE_COND}",
+                           MACRO_DROP_ALPHA, prereg_decision["tests"])
+        print_prereg_tests(f"REFERENCE ONLY, not used for the decision; minus {base}",
+                           MACRO_DROP_ALPHA, prereg_decision["reference"])
+        pairs = [(MACRO_DROP_CANDIDATE_COND, MACRO_DROP_REFERENCE_COND), *((c, base) for c in test_conds)]
+        top_k_reference = {f"{a}-{b}|{m}": top_k_paired_reference(common_results[f"{a}|{m}"], common_results[f"{b}|{m}"],
+                                                                  OPERATIONAL_TOP_K)
+                           for a, b in pairs for m in models}
+        print(f"=== reference (not tested): top-{OPERATIONAL_TOP_K} excess return "
+              + " ".join(f"{k}={_num(r['mean_diff'])}(n={r['n_common']})" for k, r in top_k_reference.items())
+              + " ===", flush=True)
+        print(f"=== preregistered decision ({MACRO_DROP_PREREG}) === {prereg_decision['decision']} "
+              f"(worse: {', '.join(prereg_decision['worse']) or '-'} / "
+              f"cannot judge: {', '.join(prereg_decision['undecidable_tests']) or '-'})", flush=True)
     if mode == "inner_cv_score":
         prereg_decision = inner_cv_score_decision(sigs, alpha)
         top_k_reference = top_k_paired_reference(common_results["rank_ic|elasticnet"],
@@ -4538,6 +4721,7 @@ def main() -> None:
                               "train_exclude_index": c.train_exclude_index,
                               "earnings_yield": c.earnings_yield,
                               "fin_drop": list(c.fin_drop),
+                              "macro_drop": list(c.macro_drop),
                               "value_asof": c.value_asof,
                               "fin_succession": c.fin_succession,
                               "fin_structural": c.fin_structural,
@@ -4588,6 +4772,8 @@ def main() -> None:
         "target_month_mean": target_month_mean,
         # マクロ列の置き換えのモード（#1421）の条件ごとの列数と、財務の列の分散のうち月平均の動きが占める割合。他モードでは空。
         "macro_demean": macro_demean_info,
+        # 棄却したマクロ列を外すモード（#1573）の条件ごとの列数と外した列。他モードでは空。
+        "macro_drop": macro_drop_info,
         # リスク軸モード（#709）。他モードでは None / 空。
         "risk_axes": {name: specs[name][0] for name in conds} if mode == "risk_axis" else {},
         # `--lambdas` 無しのときの共通 λ（画面プラグインの既定）。明示したときは None で、

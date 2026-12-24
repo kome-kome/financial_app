@@ -1048,6 +1048,32 @@ class TestMacroDemeanGateMeasuresOnlyM6:
         assert argv[argv.index("--prereg-sha") + 1] == prereg.recorded_sha(text) == prereg.body_sha256(text)
 
 
+class TestMacroDropGateMeasuresBothModels:
+    """棄却したマクロ列を外すジョブ（#1573）は M-2 / M-6 の両方を、間引かずに、事前登録の凍結値で測る。"""
+
+    KEY = "gate:macro-drop"
+
+    def test_the_job_measures_both_models_at_full_resolution(self):
+        from scripts.momentum_gate import MACRO_DROP_MODELS
+
+        argv = rd.JOBS[self.KEY].argv
+        assert "--macro-drop" in argv and "--models" not in argv and "--smoke" not in argv
+        assert argv[argv.index("--stride") + 1] == "1"
+        assert MACRO_DROP_MODELS == ["xgb_m2", "elasticnet"]
+        assert rd.JOBS[self.KEY].parallel_sensitive is True
+
+    def test_frozen_value_matches_the_prereg_appendix(self):
+        from pathlib import Path
+
+        from scripts import prereg
+        from scripts.momentum_gate import MACRO_DROP_PREREG
+
+        argv = rd.JOBS[self.KEY].argv
+        assert argv[argv.index("--prereg") + 1] == MACRO_DROP_PREREG
+        text = (Path(__file__).resolve().parent.parent / MACRO_DROP_PREREG).read_text(encoding="utf-8")
+        assert argv[argv.index("--prereg-sha") + 1] == prereg.recorded_sha(text) == prereg.body_sha256(text)
+
+
 class TestTtmFallbackGateMeasuresBothModels:
     """空欄のある TTM 行を通期の行へ戻すジョブ（#1530）は M-2 / M-6 を、間引かずに、事前登録の凍結値で測る。"""
 

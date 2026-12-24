@@ -169,6 +169,14 @@ class TestModesAreMutuallyExclusive:
         (dict(size_neutral=True, macro_demean=True)),
         (dict(inner_cv_score=True, macro_demean=True)),
         (dict(value_asof=True, macro_demean=True)),
+        # 棄却したマクロ列を外すモード（#1573）は、行は動かさないが、マクロ・財務の列・行の基準のどれとも同時に振らない。
+        (dict(windows=[3], macro_drop=True)),
+        (dict(macro=True, macro_drop=True)),
+        (dict(macro_demean=True, macro_drop=True)),
+        (dict(fin_drop=True, macro_drop=True)),
+        (dict(value_asof=True, macro_drop=True)),
+        (dict(fin_rows_fallback=True, macro_drop=True)),
+        (dict(size_neutral=True, macro_drop=True)),
     ]
 
     @pytest.mark.parametrize("kwargs", PAIRS)
@@ -694,6 +702,7 @@ class TestOutputNamesTheModeThatWasMeasured:
         (dict(value_asof=True), "value_asof"),
         (dict(macro_demean=True), "macro_demean"),
         (dict(fin_rows_fallback=True), "fin_rows_fallback"),
+        (dict(macro_drop=True), "macro_drop"),
     ])
     def test_mode_follows_the_flag(self, kwargs, want):
         assert mode_of(**kwargs) == want
@@ -705,7 +714,7 @@ class TestOutputNamesTheModeThatWasMeasured:
                                     "valid_split", "inner_cv_purge", "subsample", "train_exclude_index",
                                     "earnings_yield", "inner_cv_score", "fin_drop", "value_asof",
                                     "macro_demean", "fin_succession", "fin_structural", "fin_period",
-                                    "fin_rows_fallback"}
+                                    "fin_rows_fallback", "macro_drop"}
 
     def test_demean_mode_writes_its_own_file(self):
         """既定の `momentum_gate.json` を上書きしない（どの軸の結果かがファイル名で分かる）。"""
@@ -736,6 +745,7 @@ class TestOutputNamesTheModeThatWasMeasured:
         ("macro_demean", 3, "MACRO DEMEAN AXIS [M-6 only; judged by docs/prereg/macro-demean.md]"),
         ("fin_rows_fallback", 2,
          "FIN ROWS FALLBACK AXIS [incomplete TTM rows fall back to annual; judged by docs/prereg/ttm-fallback.md]"),
+        ("macro_drop", 3, "MACRO DROP AXIS [same rows on all sides; judged by docs/prereg/macro-drop.md]"),
         ("size_neutral", 2,
          "SIZE NEUTRAL AXIS [same CV; rows without market cap dropped from both sides]"),
     ])

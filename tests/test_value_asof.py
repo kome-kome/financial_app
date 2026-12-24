@@ -479,6 +479,7 @@ class TestPrereg:
     @staticmethod
     def _args(**kw):
         return argparse.Namespace(**{**dict(inner_cv_score=False, value_asof=True, macro_demean=False, fin_rows_fallback=False,
+                                            macro_drop=False,
                                             prereg=G.VALUE_ASOF_PREREG,
                                             prereg_sha=FROZEN), **kw})
 
