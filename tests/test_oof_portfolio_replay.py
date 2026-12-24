@@ -291,6 +291,72 @@ class TestProductionPredictions:
         assert preds is None and info["available"] is False and info["reason"] == "not_aligned"
 
 
+class TestOofRowsForOtherModels:
+    """M-2 以外のモデルの OOF の行を、同じ手口で共通域の test 月にそろえて取り出す（#1583）。"""
+
+    OWN = _months(2019, 11, 40)
+    TARGET = OWN[1:][18::3]
+
+    def _run(self, monkeypatch, model, *, folds=None, test_yms=None):
+        import importlib
+        module = importlib.import_module(op._OOF_MODULES[model])
+        own, seen = self.OWN, {}
+
+        class Fake:
+            def params_schema(self):
+                return {}
+
+            def execute(self, params, db):
+                samples = {ym: [([0.0], 0.01 * j) for j in range(20)] for ym in own}
+                cv, resid = module.walk_forward_cv_monthly(
+                    samples, ["x"], min_train_months=getattr(module, "_MIN_TRAIN_MONTHS", 6), step_months=3,
+                    return_residuals=True, embargo_months=12)
+                if folds is not None:
+                    seen["expected"], seen["got"] = module._expected_folds(samples), len(cv)
+                meta = {ym: [(f"E{j:02d}", "ind") for j in range(len(rows))] for ym, rows in resid.items()}
+                module.oof_backtest(resid, n_quantiles=5, meta_by_ym=meta, rebalance_per_year=4)
+                if folds == "error":
+                    raise RuntimeError("途中で失敗")
+                return {}
+
+        def plugin_of(name):
+            seen["plugin"] = name
+            return Fake()
+
+        monkeypatch.setattr(op, "get_plugin", plugin_of)
+        monkeypatch.setattr(op, "coerce_params", lambda schema, params: dict(params))
+        rows, _oof, info = op.oof_rows_with_params(({}, {}, {}, {}), None, test_yms or self.TARGET, {}, model)
+        return rows, info, seen, module
+
+    @pytest.mark.parametrize("model", ["macro_gbdt_rank", "macro_transformer"])
+    def test_rows_land_on_the_common_test_months_with_the_realized_return(self, monkeypatch, model):
+        rows, info, seen, _m = self._run(monkeypatch, model)
+        assert seen["plugin"] == model and info["n_periods_matched"] == len(self.TARGET)
+        assert sorted({ym for ym, _ec in rows}) == self.TARGET
+        assert all(y == pytest.approx(0.01 * int(ec[1:])) for (_ym, ec), (_yh, y) in rows.items())
+
+    def test_m7_counts_the_folds_with_the_shifted_start(self, monkeypatch):
+        """M-7 は fold の数を定数から計算し直して照合する。ずらした後の数で照合され、定数は元へ戻る。"""
+        _r, _i, seen, module = self._run(monkeypatch, "macro_transformer", folds="count")
+        assert seen["expected"] == seen["got"] == len(self.TARGET)
+        assert module._MIN_TRAIN_MONTHS == 6
+
+    @pytest.mark.parametrize("kw", [{"folds": "error"}, {"test_yms": ["2030-03"]}])
+    def test_the_constant_is_restored_after_a_failure(self, monkeypatch, kw):
+        rows, info, _s, module = self._run(monkeypatch, "macro_transformer", **kw)
+        assert rows is None and info["reason"] in ("error", "not_aligned")
+        assert module._MIN_TRAIN_MONTHS == 6
+
+    def test_the_m5_module_really_holds_its_execute(self):
+        """M-5 の `execute` が M-2 のモジュールの外へ移ると、差し替えが効かず本番の DB を読む。"""
+        import inspect
+        import sys
+
+        from plugins import get_plugin
+        for name, module in op._OOF_MODULES.items():
+            assert inspect.getmodule(type(get_plugin(name)).execute) is sys.modules[module], name
+
+
 class TestCli:
     KEY = "measure:oof-replay"
 

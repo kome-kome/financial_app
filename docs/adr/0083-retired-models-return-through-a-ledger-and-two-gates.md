@@ -9,6 +9,8 @@
 [ADR-0063](0063-significance-is-p-below-corrected-alpha.md) の「有意」の定義は変えない。
 決定 6（降格）を何の予測で・いつ測るかは [ADR-0086](0086-incumbents-are-checked-yearly-against-the-simple-baseline.md) が定める。
 決定 7 の M-2 の判定の時期は、同 ADR で 2027 年から 2028 年 12 月に変わった（2026-12-13）。
+決定 2 のきっかけには 4 つ目が加わった——関門に使う物差しが変わったときの成績表で、線を越えたこと
+（[ADR-0092](0092-a-new-yardstick-reopens-every-model-once.md)・2026-12-25）。
 
 ## Context
 

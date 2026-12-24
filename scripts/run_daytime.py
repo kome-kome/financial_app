@@ -1396,6 +1396,20 @@ JOBS: dict[str, Job] = {
         # 実データの結果がまだ無い＝Linux へ移しても比べる相手が変わらない。
         runner=bc.RUNNER_WSL,
     ),
+    # M-1〜M-7 の成績表（#1581・ADR-0092）。**#1573 の決着の後に、1 回だけ、単独で積む**（docs/prereg/model-scoreboard.md §5）。
+    "measure:model-scoreboard": Job(
+        name="model_scoreboard",
+        argv=("{python}", "-m", "scripts.model_scoreboard",
+              "--prereg", "docs/prereg/model-scoreboard.md",
+              "--prereg-sha", "344d900c36de92aa10c60258b432ae1d366b40ab7ce8590b70f97a48813e4d59"),
+        why="M-1・M-4・M-5（学習の止め方を直した版）・M-7 を、単純な基準線・M-6 と同じ社・同じ期の rank-IC と上位10社超過で"
+            "並べ、復帰の審査へ進めてよいモデルがあるかを見る（#1581・ADR-0092）。モデルの状態も買い方も変えない。凍結値が"
+            "合わなければ exit 2、モデルの失敗・期や行の欠けは exit 3（判定しない）。結果は scripts/.cache/model_scoreboard.json。",
+        # 見積り（未実走）: M-4 が約 12 分・M-7 が約 15 分（2026-11-30 の実測）、M-2 2 本と M-5 2 本は未測定。余裕を見て 90 分。
+        measured_min=90.0,
+        parallel_sensitive=True,   # 他の計測と同じ理由（数値の揺れが判定そのものを変える）
+        runner=bc.RUNNER_WSL,      # M-7 が jax を使う（#1316・ADR-0080）
+    ),
     # 事前登録の計測（#1316）。**単独で積む**。凍結値は docs/prereg/m7-transformer.md の追記節と同じ（テストが照合）。
     "measure:m7-transformer": Job(
         name="m7_transformer",

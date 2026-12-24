@@ -57,6 +57,7 @@
 | [`scripts/sell_rule_gate.py`](#scriptssell_rule_gatepy) | 検証（計測） |
 | [`scripts/measure_live_oos.py`](#scriptsmeasure_live_oospy) | 検証（計測） |
 | [`scripts/incumbent_check.py`](#scriptsincumbent_checkpy) | 検証（計測） |
+| [`scripts/model_scoreboard.py`](#scriptsmodel_scoreboardpy) | 検証（計測） |
 | [`scripts/measure_transformer.py`](#scriptsmeasure_transformerpy) | 検証（計測） |
 | [`scripts/measure_stale_macro_impact.py`](#scriptsmeasure_stale_macro_impactpy) | 検証（計測） |
 | [`scripts/refresh_producer.py`](#scriptsrefresh_producerpy) | ユーティリティ |
@@ -417,6 +418,19 @@ M-4 の**基底構成**（M-1+M-2 vs M-1+M-2+M-6）の OOF 横並び実測（#39
 - 終了コード: 判定する年が無くても 0、凍結値が合わなければ 2、写しか週次株価が空なら 3。日中枠 `measure:incumbent-check`（並走に敏感・見積り 5 分・積むのは毎年 12 月で最初は 2028-12＝#1383）。結果は既定 `scripts/.cache/incumbent_check.json`
 
 種別: 検証（計測） ／ 依存先: scripts/measure_live_oos.py、prediction_snapshots.py、plugins/macro_snapshots.py（`oof_backtest`）、scripts/prereg.py ／ テスト: tests/test_incumbent_check.py
+
+## `scripts/model_scoreboard.py`
+
+**M-1〜M-7（M-3 を除く）と単純な基準線を、同じ社・同じ期・同じ指標で 1 回だけ並べる**（#1581・#1583・事前登録 `docs/prereg/model-scoreboard.md`・[ADR-0092](adr/0092-a-new-yardstick-reopens-every-model-once.md)）: `python -m scripts.model_scoreboard --prereg docs/prereg/model-scoreboard.md --prereg-sha <凍結値> [--smoke] [--smoke-companies N] [--out <json>]`。日中枠 `measure:model-scoreboard`（並走に敏感・単独で積む・M-7 が jax を使うので WSL2）。結果は `scripts/.cache/model_scoreboard.json`。
+
+- **パネルは本番と同じ読み込み**（`load_panel` → `macro_snapshots.load_data`・日付は週の最後の営業日）。`ensemble_base_bakeoff._load_panel` は日付に週の月曜を入れるので、月末の週が本番と 1 週ずれる月があり（400 社で社×月の 52%・2026-12-25）、本番と同じ日付で照合する M-7 が止まる。`_load_panel` を使う過去の計測とは値が一致しない
+- 共通域・M-1・M-6・M-4 の統合予測は M-4 の 1 回の実行から取る（`stacked_predictions` は同じ関数で作り直し、その回の M-4 自身の rank-IC と一致しなければ止まる）。M-2・M-5・M-7 は単体の手続きのまま回して test 月だけをそろえる（`oof_portfolio_replay.oof_rows_with_params`）。**M-4 の中で回る M-2 は使わない**——検証の取り方と単調制約が本番の M-2 と違い、M-5 と公平に比べられない
+- 判定（`decide`）: rank-IC と上位10社超過の**両方**の期平均で、単純な基準線と M-6 の**両方**を上回れば「再挑戦してよい」。検定はしない（強さは ADR-0083 の関門で見る）。EWC の p は参考
+- 予測が全社で同じ期は 0 と数える（#1421）。M-6 は規模の中立化の前の予測で見る（`capture_flat_m6`）
+- 守ること: **モデルの失敗・期の欠け・共通域の行の 1% を超える減少・実現リターンの食い違いは、判定せず終了コード 3**（`check_inputs`）。**`--smoke` は成績を画面にも JSON にも出さない**（`smoke_payload`・出力は `model_scoreboard_smoke.json`）——測る前に成績を見ると、事前登録の意味が無くなる
+- 週次株価を 2 回読む（全モデル共通のパネルと、M-7 の出来高つきの系列）ので、読み取りが 300 万行を超える。日中枠は `run_daytime.ps1` が `FINAPP_EGRESS_ENFORCE=0` を立てるので通るが、**手で起動すると `EgressBudgetExceeded` で M-7 が止まる**（終了コード 3）。手で回すなら同じ環境変数を立てる（接続先はローカルに限る）
+
+種別: 検証（計測） ／ 依存先: scripts/ensemble_base_bakeoff.py（`_run_config`）、scripts/oof_portfolio_replay.py（`oof_rows_with_params`・`production_predictions`・`capture_m6_args`）、scripts/simple_baseline_gate.py（`baseline_scores`）、scripts/measure_selection_optimism.py（`compare`）、scripts/momentum_gate.py（`flat_prediction_periods`）、model_stats.py、scripts/prereg.py ／ テスト: tests/test_model_scoreboard.py
 
 ## `scripts/measure_transformer.py`
 
