@@ -40,7 +40,6 @@ from . import progress
 from .base import AnalysisPlugin
 from .utils import coerce_params, winsorize, walk_forward_cv_monthly
 from .macro_snapshots import (
-    apply_fin_fill,
     build_oof_meta,
     load_market_caps,
     log_market_cap_by_ym,
@@ -48,6 +47,7 @@ from .macro_snapshots import (
     LABEL_HORIZON_MONTHS,
     load_data,
     preload_macro,
+    production_fin_inputs,
     build_snapshots,
     oof_backtest,
     get_producer_scores,
@@ -56,7 +56,6 @@ from .macro_snapshots import (
     to_date_str,
     tradable_results,
     tradable_snapshot_asof,
-    value_sources_for,
     _macro_from_cache,
     _spearman,
 )
@@ -360,18 +359,22 @@ class MacroEnsemblePlugin(AnalysisPlugin):
                 "dropped_macro": dropped}
 
     def _m2_build(self, db, prices_by_co, fin_by_co, companies, m2p) -> dict:
-        """M-2 構成（交差項なし・macro_nan_ok）のスナップショットを構築する（CV はまだ）。"""
+        """M-2 構成（交差項なし・macro_nan_ok）のスナップショットを構築する（CV はまだ）。
+
+        本番の M-2 / M-6 と同じ財務の前処理をここで通す（#1058・#1572）ので、**元の財務を渡す**。戻り値の
+        `fin_by_co` は前処理した後の財務（M-6 のレグが規模の中立化で読む）。"""
         macro = list(m2p["macro_features"]) if m2p["use_macro"] else []
         mc = preload_macro(db, prices_by_co, macro) if macro else {}
+        fin_filled, _n_filled, panel_inputs = production_fin_inputs(db, fin_by_co)
         s, meta, cur, feats, ids = build_snapshots(
-            prices_by_co, fin_by_co, companies, mc,
+            prices_by_co, fin_filled, companies, mc,
             m2p["fin_features"], macro, m2p["use_momentum"], m2p["momentum_window"],
             m2p["min_coverage"], build_interactions=False, macro_nan_ok=True,
             return_stock_ids=True,
             price_features=m2p.get("price_features") or [],  # M-2 と同構成を維持（#364）
-            value_sources=value_sources_for(db),  # 割安の 4 列も本番の M-2 / M-6 と同じ計算（#1420）
+            **panel_inputs,
         )
-        return {"s": s, "meta": meta, "cur": cur, "feats": feats, "ids": ids}
+        return {"s": s, "meta": meta, "cur": cur, "feats": feats, "ids": ids, "fin_by_co": fin_filled}
 
     @staticmethod
     def _filter_yms(b: dict, yms: list) -> tuple[dict, dict]:
@@ -512,9 +515,8 @@ class MacroEnsemblePlugin(AnalysisPlugin):
         prices_by_co, fin_by_co, companies = load_data(db, with_volume=needs_volume)
         if not prices_by_co:
             raise ValueError("株価週次履歴がありません。先に収集を実行してください。")
-        # 本番の M-2 / M-6 と同じ財務（#1058）: 「無い」と確かめた空欄を埋める（#983）のは M-2 / M-6 だけで、
-        # 本番の M-1 は埋めないので M-1 のレグには元の財務を渡す。規模の中立化の時価総額は M-6 のレグが使う
-        fin_filled, _n_filled = apply_fin_fill(db, fin_by_co)
+        # どのレグにも元の財務を渡す。本番の M-2 / M-6 と同じ前処理は `_m2_build` が通し、M-1 のレグは本番どおり
+        # 元の値のまま使う（#1058・#1572）。規模の中立化の時価総額は M-6 のレグが使う
         from .macro_enet import _SIZE_NEUTRAL
         market_caps = load_market_caps(db) if _SIZE_NEUTRAL else {}
 
@@ -533,8 +535,8 @@ class MacroEnsemblePlugin(AnalysisPlugin):
                            if n != "macro_risk_return" and _same_build_config(subp[n], subp[name])),
                           None)
             builds[name] = shared if shared is not None else {
-                **self._m2_build(db, prices_by_co, fin_filled, companies, subp[name]),
-                "fin_by_co": fin_filled, "market_caps": market_caps}
+                **self._m2_build(db, prices_by_co, fin_by_co, companies, subp[name]),
+                "market_caps": market_caps}
 
         common_yms = sorted(set.intersection(*(set(b["s"]) for b in builds.values())))
         if not common_yms:

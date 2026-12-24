@@ -19,6 +19,7 @@ from plugins.macro_snapshots import ValueSource
 
 RAW = {"E1": [SimpleNamespace(period_end="2021-03-31", per=12.5)]}      # 本番の前処理の前
 FILLED = {"E1": [SimpleNamespace(period_end="2021-03-31", per=0.08)]}   # 前処理の後（per は E/P）
+N_FILLED = {"div_yield": 1}
 SOURCES = {("E1", "2021-03-31"): "src"}
 _Row = namedtuple("_Row", ("period_end", "per", "div_yield", "rd_intensity"))
 
@@ -31,7 +32,7 @@ class _Stop(Exception):
 def fake_inputs(monkeypatch):
     """`production_fin_inputs` の中身（本番の 2 関数）を偽物にし、呼ばれた財務を記録する。"""
     seen = []
-    monkeypatch.setattr(ms, "apply_fin_fill", lambda db, fin: seen.append(fin) or (FILLED, {}))
+    monkeypatch.setattr(ms, "apply_fin_fill", lambda db, fin: seen.append(fin) or (FILLED, N_FILLED))
     monkeypatch.setattr(ms, "value_sources_for", lambda db: SOURCES)
     return seen
 
@@ -51,7 +52,7 @@ def _recorder(monkeypatch, module, ret):
 
 class TestProductionFinInputs:
     def test_calls_the_production_functions(self, fake_inputs):
-        assert CB.production_fin_inputs(MagicMock(), RAW) == (FILLED, SOURCES)
+        assert ms.production_fin_inputs(MagicMock(), RAW) == (FILLED, N_FILLED, {"value_sources": SOURCES})
         assert fake_inputs == [RAW]
 
     def test_follows_the_production_switch_with_value_asof_on(self, monkeypatch):
@@ -63,11 +64,26 @@ class TestProductionFinInputs:
         monkeypatch.setattr(ms, "VALUE_ASOF", True)                # conftest はどちらも OFF にしている
         monkeypatch.setattr(ms, "FIN_EARNINGS_YIELD", True)
         fin ={"E1": [_Row(period_end="2021-03-31", per=12.5, div_yield=1.0, rd_intensity=0.1)]}
-        filled, sources = CB.production_fin_inputs(MagicMock(), fin)
-        assert sources == {("E1", "2021-03-31"): src}
+        filled, _n, inputs = ms.production_fin_inputs(MagicMock(), fin)
+        assert inputs == {"value_sources": {("E1", "2021-03-31"): src}}
         assert filled["E1"][0].per == pytest.approx(0.08) and fin["E1"][0].per == 12.5   # E/P へ差し替えた写し
         monkeypatch.setattr(ms, "VALUE_ASOF", False)
-        assert CB.production_fin_inputs(MagicMock(), fin)[1] is None
+        assert ms.production_fin_inputs(MagicMock(), fin)[2] == {"value_sources": None}
+
+    def test_the_shared_cache_returns_the_same_objects(self, monkeypatch):
+        """夜間と探索の使い回し: 財務か材料の写しを作ると id が変わり、`build_snapshots` が断面を毎回作り直す。"""
+        src = ValueSource(*([1.0] * len(ms.VALUE_SOURCE_FIELDS)))
+        monkeypatch.setattr(ms, "load_value_sources", lambda db: {("E1", "2021-03-31"): src})
+        monkeypatch.setattr(ms, "load_fill_sources", lambda db: {})
+        monkeypatch.setattr(ms, "load_earnings_yields", lambda db: {("E1", "2021-03-31"): 0.08})
+        monkeypatch.setattr(ms, "VALUE_ASOF", True)
+        monkeypatch.setattr(ms, "FIN_EARNINGS_YIELD", True)
+        db, fin = MagicMock(), {"E1": [_Row(period_end="2021-03-31", per=12.5, div_yield=1.0, rd_intensity=0.1)]}
+        with ms.shared_snapshot_cache():
+            fin1, _n1, in1 = ms.production_fin_inputs(db, fin)
+            fin2, _n2, in2 = ms.production_fin_inputs(db, fin)
+        assert fin1 is fin2 and fin1 is not fin
+        assert in1["value_sources"] is in2["value_sources"] and in1["value_sources"] is not None
 
 
 class TestCandidateBakeoff:

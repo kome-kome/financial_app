@@ -67,6 +67,7 @@ from plugins.macro_snapshots import (  # noqa: E402
     MACRO_FEATURE_NAMES,
     build_snapshots,
     preload_macro,
+    production_fin_inputs,
 )
 from plugins.utils import coerce_params  # noqa: E402
 from scripts._cache import cached, set_refresh  # noqa: E402
@@ -74,7 +75,6 @@ from scripts.candidate_bakeoff import (  # noqa: E402
     _load_financials,
     _load_prices,
     _thin,
-    production_fin_inputs,
     run_one,
 )
 
@@ -106,10 +106,10 @@ def _macro_cache(db, prices_by_co, macro_names: list) -> dict:
 
 
 def _build(db, args, prices_by_co, fin_by_co, companies, macro_names: list,
-           macro_nan_ok: bool, value_sources: dict | None = None) -> tuple:
+           macro_nan_ok: bool, panel_inputs: dict) -> tuple:
     """M-2 既定 config のまま macro_names だけ差し替えてスナップショットを構築する。
 
-    `fin_by_co` と `value_sources` は本番の前処理を通したもの（`production_fin_inputs`・#1460）を渡す。
+    `fin_by_co` と `panel_inputs` は本番の前処理を通したもの（`production_fin_inputs`・#1460）を渡す。
     """
     params = coerce_params(get_plugin("macro_gbdt").params_schema(), {})
     macro_cache = _macro_cache(db, prices_by_co, macro_names)
@@ -119,7 +119,7 @@ def _build(db, args, prices_by_co, fin_by_co, companies, macro_names: list,
         params["use_momentum"], params["momentum_window"], params["min_coverage"],
         build_interactions=False, macro_nan_ok=macro_nan_ok,
         price_features=list(params.get("price_features") or []),
-        return_stock_ids=True, value_sources=value_sources,
+        return_stock_ids=True, **panel_inputs,
     )
     return _thin(samples_by_ym, meta_by_ym, ids_by_ym, args.stride) + (feat_names,)
 
@@ -205,15 +205,17 @@ def main() -> None:
     try:
         prices_by_co = _load_prices(args.allow_full_pull)
         fin_by_co, companies = _load_financials(db)
-        fin_by_co, value_sources = production_fin_inputs(db, fin_by_co)   # 本番の M-2 / M-6 と同じ（#1460）
+        # 本番の M-2 / M-6 と同じ前処理（#1460）
+        fin_by_co, _n_filled, panel_inputs = production_fin_inputs(db, fin_by_co)
         print(f"panel src: price_cos={len(prices_by_co)} fin_cos={len(fin_by_co)} "
-              f"companies={len(companies)} value_asof={'on' if value_sources is not None else 'off'}", flush=True)
+              f"companies={len(companies)} "
+              f"value_asof={'on' if panel_inputs['value_sources'] is not None else 'off'}", flush=True)
 
         # ── 1. strict 母集団への影響（#381 の律速チェック）───────────────────────
         strict = {}
         for cond, names in conds.items():
             s, _m, _i, feats = _build(db, args, prices_by_co, fin_by_co, companies,
-                                      names, macro_nan_ok=False, value_sources=value_sources)
+                                      names, macro_nan_ok=False, panel_inputs=panel_inputs)
             strict[cond] = {"months": len(s), "samples": sum(len(v) for v in s.values()),
                             "n_features": len(feats)}
             print(f"[strict/{cond}] months={strict[cond]['months']} "
@@ -224,7 +226,7 @@ def main() -> None:
         results: dict[str, dict] = {}
         for cond, names in conds.items():
             s, m, i, feats = _build(db, args, prices_by_co, fin_by_co, companies,
-                                    names, macro_nan_ok=True, value_sources=value_sources)
+                                    names, macro_nan_ok=True, panel_inputs=panel_inputs)
             print(f"[{cond}] months={len(s)} samples={sum(len(v) for v in s.values())} "
                   f"features={len(feats)}", flush=True)
             for model in MODELS:
