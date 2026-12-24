@@ -339,7 +339,7 @@ _Avoid_: リバランス日（1 日ではなく期間のため・仮想運用の
 _Avoid_: 合格 / 買ってよい（3 点に当てはまらないことと、買ってよいことは別のため）, 増配予想（「増配」の印は最新の実績で、予想ではないため）
 
 **マクロ鮮度ゲート (macro freshness gate)**:
-既定モデルが使うマクロ系列が期待更新頻度どおり更新されているかの判定（`macro_health.py`・`scripts/check_macro_health.py`・Issue #420）。`collect_macro_data` は 1 系列取れなくても `continue` するため部分失敗は exit 0 で通り、収集の失敗通知では拾えない。判定対象は収集定義（`collector_prices` の 9 グループ）から生成し、critical かどうかは M-1/M-2/M-6 と M-3 の `DEFAULT_MACRO_FEATURES` から逆引きする（昇格ゲートで棄却済みの系列は自動的に critical から外れる）。**収集本体は落とさず独立したステップだけを failure にする**＝ローカル夜間バッチの `pipeline` の直後の `macro_health` ステップ（#876）。夜間バッチはステップ間で止めないので、鮮度切れの夜も `sector_ols`（`gap_ratio`）と M-6（買い候補の μ̂ と[[売り専用の予測 S2]]）の夜間更新（`scores`）は走る。
+既定モデルが使うマクロ系列が期待更新頻度どおり更新されているかの判定（`macro_health.py`・`scripts/check_macro_health.py`・Issue #420）。`collect_macro_data` は 1 系列取れなくても `continue` するため部分失敗は exit 0 で通り、収集の失敗通知では拾えない。判定対象は収集定義（`collector_prices` の 9 グループ）から生成し、critical かどうかは、登録済みのモデル（退役は除く）が既定で読む系列から逆引きする。**収集本体は落とさず独立したステップだけを failure にする**＝ローカル夜間バッチの `pipeline` の直後の `macro_health` ステップ（#876）。夜間バッチはステップ間で止めないので、鮮度切れの夜も `sector_ols`（`gap_ratio`）と M-6（買い候補の μ̂ と[[売り専用の予測 S2]]）の夜間更新（`scores`）は走る。
 _Avoid_: マクロ欠測チェック（欠測だけでなく「古い」も見るため）
 
 ## マクロ×財務 正則化線形（M-6）

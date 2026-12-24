@@ -50,9 +50,12 @@ function renderVerdict(f, review) {
     ? `売買の見直しの時期です（${fmtMonthDay(review.end)}まで）`
     : `次の見直しは ${fmtMonthDay(review.start)}からです。今日の候補は参考です`;
   document.getElementById('verdict-head').textContent = `${v.icon} ${v.head}`;
+  // 判定から除外したマクロ系列は止まったままなので、「遅れていない」に含めない（中身は macroSub がカードに出す）
+  const nOut = ((f.macro || {}).excluded_used || []).length;
   document.getElementById('verdict-reasons').innerHTML =
     (f.reasons || []).map(r => `<li>${esc(r)}</li>`).join('') ||
-    '<li>夜間バッチ・株価・予測（M-6・M-2・売り専用）・マクロ・乖離率のいずれも、更新が遅れていません</li>';
+    '<li>夜間バッチ・株価・予測（M-6・M-2・売り専用）・マクロ・乖離率のいずれも、更新が遅れていません'
+    + (nOut ? `（判定から除外したマクロ ${nOut} 系列を除く）` : '') + '</li>';
   const link = document.getElementById('verdict-link');
   // #503 以降、次に見るのはワークフローの実行履歴ではなくローカル運用の手順書（#561）
   link.href = f.runbook_url || '#';
@@ -69,6 +72,16 @@ function freshCard(label, level, value, sub, url) {
     <div class="fresh-card-sub">${sub}</div>
     ${url && level !== 'fresh' ? `<a href="${esc(url)}" target="_blank" rel="noopener">復旧手順を見る →</a>` : ''}
   </div>`;
+}
+
+// マクロ系列のカードの下の文。不良があればその系列、無ければ「健全」。更新が止まって判定から除外した系列でも、
+// モデルは最後の値を読み続けるので、「すべて健全」とは書かずに系列と最終日を出す。
+function macroSub(m) {
+  const list = xs => xs.map(x => `${x.code}(${x.last || '欠測'})`).join('・');
+  if ((m.worst || []).length) return esc(list(m.worst));
+  const used = m.excluded_used || [];
+  if (used.length) return esc(`更新が止まり、判定から除外した系列: ${list(used)}。既定モデルが使うほかの系列は健全`);
+  return m.level === 'unknown' ? '判定できませんでした' : '既定モデルが使う系列はすべて健全';
 }
 
 // 畳んだときに見える1行。記号は色だけに頼らない（✓ / ! / ×）。
@@ -157,9 +170,7 @@ function renderFreshness(f) {
     freshCard('マクロ系列', mac.level,
       mac.n_critical_bad === null || mac.n_critical_bad === undefined
         ? '—' : (mac.n_critical_bad === 0 ? '正常' : `${mac.n_critical_bad}系列 不良`),
-      (mac.worst || []).length
-        ? esc((mac.worst || []).map(w => `${w.code}(${w.last || '欠測'})`).join('・'))
-        : '既定モデルが使う系列はすべて健全',
+      macroSub(mac),
       mac.url),
     freshCard('乖離率（参考のランキング）', g.level,
       g.age_days === null || g.age_days === undefined ? '—' : `${g.age_days}日前`,

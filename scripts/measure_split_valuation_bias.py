@@ -896,7 +896,7 @@ def load_annual_rows(db, *, year_from: int = 2018, year_to: Optional[int] = None
 
     `SessionLocal()` のトランザクションを開いたまま計算へ入ると、pooler 経由で
     `idle in transaction` が滞留し `init_db()` の ALTER を止める。同じ罠を
-    `measure_embargo_impact._load_prices` が踏んで3時間15分ブロックした前例がある。
+    `candidate_bakeoff._load_prices` が踏んで3時間15分ブロックした前例がある。
     """
     from sqlalchemy import text as sqla_text
     rows = db.execute(sqla_text(_SQL_ANNUAL),

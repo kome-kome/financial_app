@@ -613,6 +613,10 @@ async def _run_models_inner(models: list[str], db, run_ctx: dict) -> list[dict]:
             logger.info("[%s] 実行開始（params=%s）", name, NIGHTLY_PARAMS.get(name, {}))
             result = await execute_plugin(plugin, dict(NIGHTLY_PARAMS.get(name, {})), db)
             entry["summary"] = _summarize(result)
+            # モデルは保存に失敗しても、画面のために計算結果を返す（`macro_snapshots.save_scores`）。ここでは
+            # 表が前回のまま残るので失敗にする。下の検証だけに任せると「今回の書き込みが無い」としか分からない
+            if result.get("persist_error"):
+                raise VerificationError(f"予測を保存できなかった: {result['persist_error']}")
             verify = VERIFIERS.get(name)
             if verify is not None:
                 entry["verified"] = verify(db, started_at)
@@ -621,6 +625,7 @@ async def _run_models_inner(models: list[str], db, run_ctx: dict) -> list[dict]:
             if entry["verified"]:
                 logger.info("[%s] 永続化を確認: %s", name, entry["verified"])
         except Exception as e:   # noqa: BLE001 — 1モデルの失敗で他を止めない
+            db.rollback()        # 壊れたセッションのままだと、次のモデルも読み取りで落ちる
             entry["error"] = _redact(f"{type(e).__name__}: {e}")
             logger.exception("[%s] 失敗: %s", name, entry["error"])
         # 診断値は μ̂ / gap_ratio の永続化と検証が済んだ後にだけ書く（失敗しても μ̂ は巻き戻さない）。

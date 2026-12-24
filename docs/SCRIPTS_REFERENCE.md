@@ -194,9 +194,9 @@
 
 ## `scripts/measure_embargo_impact.py`
 
-purge/embargo 導入の IC への影響実測（Issue #363/#375・ADR-0014。旧 IC 0.33 が 52週先ラベルの前方リーク由来と判明した根拠スクリプト）。本番書込なし・手動実行
+purge/embargo 導入の IC への影響実測（Issue #363/#375・ADR-0014。旧 IC 0.33 が 52週先ラベルの前方リーク由来と判明した根拠スクリプト）。M-1・M-2・M-4 の `execute()` を本番の読み込みと既定の設定のまま回し、差し替えるのは空ける月数（0／12）だけ。守ること: **`shared_snapshot_cache` は空ける月数ごとに開き直す**（M-1 が使い回す CV の結果の鍵に月数が入っておらず、またいで使うと差 0 に見えることがある）／**1 条件でも失敗したら exit 1**。本番書込なし・手動実行
 
-種別: 検証（実験） ／ 依存先: plugins/macro_snapshots.py, scripts/_cache.py
+種別: 検証（実験） ／ 依存先: plugins/macro_snapshots.py, plugins/macro_risk_return.py, plugins/macro_gbdt.py, plugins/macro_ensemble.py, database.py
 
 ## `scripts/measure_strict_binding.py`
 

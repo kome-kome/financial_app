@@ -8,8 +8,11 @@ API 側（判定そのもの）は `tests/test_morning.py`。ここは画面の�
 """
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
+
+from tests import page_js
 
 ROOT = Path(__file__).resolve().parent.parent
 HTML = (ROOT / "templates" / "morning.html").read_text(encoding="utf-8")
@@ -113,6 +116,49 @@ class TestFreshnessFoldFollowsTheVerdict:
         chips, cards = body.split("getElementById('fresh-grid')")
         assert chips.count("freshChip(") == len(BLOCKS)
         assert cards.count("freshCard(") + cards.count("batchCard(") == len(BLOCKS)
+
+
+class TestMacroCard:
+    """マクロ系列のカードの下の文（`macroSub`）。画面の関数をそのまま動かして確かめる。"""
+
+    IIP = {"code": "JP_IIP", "last": "2026-04-30"}
+    CASES = {
+        "healthy": {"level": "fresh", "worst": [], "excluded_used": []},
+        "excluded_but_read": {"level": "fresh", "worst": [], "excluded_used": [IIP]},
+        "bad_wins": {"level": "alert", "worst": [{"code": "VIX", "last": None}], "excluded_used": [IIP]},
+        "older_response": {"level": "fresh", "worst": []},
+        "unknown": {"level": "unknown", "worst": [], "excluded_used": []},
+        "empty": {},
+        "escaped": {"level": "alert", "worst": [{"code": "<b>", "last": None}]},
+    }
+
+    def test_what_the_card_says(self):
+        got = page_js.run("\n".join([
+            page_js.source("common.js", "esc"), page_js.source("morning.js", "macroSub"),
+            f"const cases = {json.dumps(self.CASES)};",
+            "console.log(JSON.stringify(Object.fromEntries("
+            "Object.entries(cases).map(([k, m]) => [k, macroSub(m)]))));"]))
+        healthy = "既定モデルが使う系列はすべて健全"
+        assert got["healthy"] == got["older_response"] == got["empty"] == healthy
+        # 除外した系列をモデルが読んでいる間は、系列と最終日を出し、「すべて健全」と書かない
+        assert "JP_IIP(2026-04-30)" in got["excluded_but_read"] and "すべて健全" not in got["excluded_but_read"]
+        assert got["bad_wins"] == "VIX(欠測)"               # 不良があればそちらを出す
+        assert got["unknown"] == "判定できませんでした"      # 判定できない日に「健全」と書かない
+        assert got["escaped"] == "&lt;b&gt;(欠測)"
+
+    def test_the_verdict_does_not_count_an_excluded_series_as_up_to_date(self):
+        """一番上の判定の文も、除外した系列を「遅れていない」に含めない（カードは畳まれていて見えない）。"""
+        cases = [{"excluded_used": []}, {"excluded_used": [self.IIP]}, {}]
+        plain, excluded, older = page_js.run("\n".join([
+            page_js.source("common.js", "esc"),
+            page_js.source("morning.js", "VERDICT_TEXT", "fmtMonthDay", "renderVerdict"),
+            "const els = {}; const document = { getElementById: id => els[id] || (els[id] = {}) };",
+            f"const cases = {json.dumps(cases)};",
+            "console.log(JSON.stringify(cases.map(macro => {"
+            " renderVerdict({ overall_verdict: 'fresh', reasons: [], macro }, { open: false, start: '2027-02-26' });"
+            " return els['verdict-reasons'].innerHTML; })));"]))
+        assert "更新が遅れていません</li>" in plain and plain == older
+        assert "更新が遅れていません（判定から除外したマクロ 1 系列を除く）</li>" in excluded
 
 
 class TestTradeCandidates:

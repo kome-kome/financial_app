@@ -609,6 +609,33 @@ class TestMacroKeyMissing:
         assert m["missing_keys"] == []
 
 
+class TestMacroExcludedButUsed:
+    """更新が止まって判定から除外した系列でも、モデルが読んでいる間は画面へ渡す（「すべて健全」と書かせない）。"""
+
+    @staticmethod
+    def _fake(critical: bool):
+        return lambda _db, **_kw: {
+            "stale": [], "missing": [], "future": [], "unkeyed": [], "require_keys": False, "n_critical_bad": 0,
+            "excluded": [{"code": "JP_IIP", "reason": "配信が止まった", "last": "2026-04-30", "critical": critical}]}
+
+    @pytest.mark.parametrize("critical,expected", [
+        (True, [{"code": "JP_IIP", "last": "2026-04-30"}]),
+        (False, []),
+    ], ids=["read_by_a_model", "read_by_none"])
+    def test_only_the_series_a_model_reads_are_passed(self, db, monkeypatch, critical, expected):
+        monkeypatch.setattr("macro_health.check_macro_freshness", self._fake(critical))
+        m = _mor._macro_block(db)
+        assert m["excluded_used"] == expected
+        assert m["level"] == "fresh" and m["n_critical_bad"] == 0      # 除外したものは不良に数えない
+
+    def test_the_key_is_there_when_the_check_fails(self, db, monkeypatch):
+        def boom(_db, **_kw):
+            raise RuntimeError("読めない")
+        monkeypatch.setattr("macro_health.check_macro_freshness", boom)
+        m = _mor._macro_block(db)
+        assert m["level"] == "unknown" and m["excluded_used"] == []
+
+
 class TestBaselineReference:
     """単純な基準線の上位 10 社（参考・#1436 / ADR-0087）。読むのは最後に写した日の点だけで、学習も計算もしない。"""
 

@@ -43,6 +43,7 @@ from .macro_snapshots import (
     preload_macro,
     build_snapshots,
     get_producer_scores,
+    save_scores,
     to_date_str,
     tradable_results,
     tradable_snapshot_asof,
@@ -811,25 +812,17 @@ class MacroGbdtPlugin(AnalysisPlugin):
         model.fit(X_all, y_all, verbose=False)
         return model
 
-    def _persist_producer(self, db: Any, raw_items: list, asof: dict) -> None:
-        """producer μ̂ を macro_gbdt_scores へ永続化する。
+    def _persist_producer(self, db: Any, raw_items: list, asof: dict) -> str | None:
+        """producer μ̂ を macro_gbdt_scores へ永続化し、失敗したらその理由を返す（成功は None・`save_scores`）。
 
         asof は `tradable_snapshot_asof` の戻り値（代表値=中央値・最古・古い銘柄数）。
         M-2 のみ。M-5 のスコアは順位（リターン単位でない）ため producer を持たず no-op
         で override する（Issue #362・下流統合は「順位→分位期待リターン写像」を別途定義
         するまで見送り）。"""
         from database import replace_macro_gbdt_scores
-        try:
-            replace_macro_gbdt_scores(
-                db,
-                [{"edinet_code": it["edinet_code"], "mu": it["mu_raw"],
-                  "r1_prime": it.get("r1")} for it in raw_items],
-                asof.get("snapshot_date"),
-                snapshot_date_min=asof.get("snapshot_date_min"),
-                n_stale=asof.get("n_stale"),
-            )
-        except Exception:
-            pass   # 永続化失敗（読取専用DB等）は分析表示を妨げない・producer は次回実行で再生成
+        rows = [{"edinet_code": it["edinet_code"], "mu": it["mu_raw"], "r1_prime": it.get("r1")}
+                for it in raw_items]
+        return save_scores(db, replace_macro_gbdt_scores, rows, asof, "M-2 の予測")[1]
 
     def execute(self, params: dict, db: Any) -> dict:
         lambda_risk  = params["lambda_risk"]
@@ -1137,13 +1130,14 @@ class MacroGbdtPlugin(AnalysisPlugin):
         _asof = tradable_snapshot_asof(
             db, ((c, current_snaps[c][1].get("snap_date")) for c in codes_ordered))
         with progress.persisting():     # 画面の取消はここまで（#849）
-            self._persist_producer(db, raw_items, _asof)
+            persist_error = self._persist_producer(db, raw_items, _asof)
 
         # ── 表示は今買える社だけ（#806）。永続化の後に掛ける＝保存する μ̂ は全社のまま ──
         shown, untradable = tradable_results(db, raw_items)
 
         return {
             "asof":              _asof,
+            "persist_error":     persist_error,   # 保存できなかった理由（`save_scores`）
             "cv_metrics":        cv_metrics,
             "selected_features": model_feat_names,
             "feature_coefs":       global_shap,   # mean|SHAP|（大きさのみ・方向なし・後方互換）

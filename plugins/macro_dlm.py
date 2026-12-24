@@ -189,6 +189,7 @@ from .macro_snapshots import (  # noqa: E402
     build_price_features as _build_price_features,
     display_ordering_defaults,
     display_ordering_oof,
+    save_scores,
     tradable_results,
     tradable_snapshot_asof,
     # テストが plugins.macro_dlm から参照する再エクスポート（`X as X`＝ruff F401 の対象外・#825）
@@ -907,20 +908,14 @@ class MacroDlmPlugin(AnalysisPlugin):
         # ── producer μ̂ を永続化（ADR-0004）─────────────────────────────────
         from database import replace_macro_dlm_scores
         with progress.persisting():     # 画面の取消はここまで（#849）
-            try:
-                replace_macro_dlm_scores(
-                    db,
-                    [{"edinet_code": r["edinet_code"], "mu": r["mu"]}
-                     for r in rows if r.get("mu") is not None],
-                    _asof.get("snapshot_date"),
-                    snapshot_date_min=_asof.get("snapshot_date_min"),
-                    n_stale=_asof.get("n_stale"),
-                )
-            except Exception:
-                pass   # 永続化失敗（読取専用DB等）は分析表示を妨げない
+            _, persist_error = save_scores(
+                db, replace_macro_dlm_scores,
+                [{"edinet_code": r["edinet_code"], "mu": r["mu"]} for r in rows if r.get("mu") is not None],
+                _asof, "M-3 の予測")
 
         return {
             "asof": _asof,
+            "persist_error": persist_error,   # 保存できなかった理由（`save_scores`）
             "model_type": "bayesian_dlm",
             "macro_features": factors,
             "factor_labels": {f: _DLM_MACRO_MAP[f][2] for f in factors},

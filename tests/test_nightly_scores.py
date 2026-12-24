@@ -311,6 +311,35 @@ class TestRunModels:
         assert entries[0]["ok"] is False
         assert entries[0]["error"].startswith("ValueError")
 
+    def test_a_broken_session_does_not_take_down_the_next_model(self, db, make_fin, monkeypatch):
+        """DB への書き込みの途中で落ちたモデルの後も、次のモデルは読み書きできる。
+
+        rollback しないとセッションが壊れたままで、次のモデルまで PendingRollbackError で落ちる。
+        """
+        import plugins
+        from database import MacroEnetScore
+        from plugins.base import AnalysisPlugin
+
+        class _Breaks(AnalysisPlugin):
+            name = "breaks"
+            label = "fake"
+            description = "test"
+
+            def params_schema(self) -> dict:
+                return {}
+
+            def execute(self, params, db) -> dict:
+                db.add_all([MacroEnetScore(edinet_code="E1", mu=0.1), MacroEnetScore(edinet_code="E1", mu=0.2)])
+                db.commit()                       # 主キーの重複で落ちる
+                return {}
+
+        real = plugins.get_plugin
+        monkeypatch.setattr(plugins, "get_plugin", lambda name: _Breaks() if name == "breaks" else real(name))
+        _seed_sector(db, make_fin, n=12)
+        entries = asyncio.run(run_models(["breaks", "sector_ols"], db))
+        assert entries[0]["error"].startswith("IntegrityError")
+        assert entries[1]["ok"] is True, entries[1]["error"]
+
     def test_elapsed_is_recorded(self, db, make_fin):
         _seed_sector(db, make_fin, n=12)
         entries = asyncio.run(run_models(["sector_ols"], db))
@@ -632,6 +661,19 @@ class TestSellQuantileCheck:
         assert "学習に失敗" in e["side_output_error"] and e["side_output"] is None
         assert failed_labels(entries) == ["macro_enet:sell_quantile"]
         assert db.query(MacroEnetScore).count() == 2
+
+    def test_unsaved_mu_fails_the_model_with_the_reason(self, db, monkeypatch):
+        """モデルは保存に失敗しても、画面のために計算結果を返す。夜間は表が前回のままなので失敗にする。
+
+        理由を出さないと「今回の書き込みが無い」としか分からない（以前は例外ごと消えていた）。
+        """
+        plugin = self._fake_m6(dict(self.OK_INFO))
+        saved = plugin.execute
+        plugin.execute = lambda params, db: {**saved(params, db), "persist_error": "OperationalError: 接続が切れた"}
+        entries = self._run(db, monkeypatch, plugin)
+        assert entries[0]["ok"] is False
+        assert "予測を保存できなかった: OperationalError: 接続が切れた" in entries[0]["error"]
+        assert failed_labels(entries) == ["macro_enet"]
 
     def test_missing_s2_result_fails_the_batch(self, db, monkeypatch):
         entries = self._run(db, monkeypatch, self._fake_m6(None, s2_rows=None))

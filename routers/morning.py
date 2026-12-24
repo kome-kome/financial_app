@@ -267,7 +267,7 @@ def _macro_block(db: Session) -> dict:
         r = check_macro_freshness(db, require_keys=not api.writes_blocked())
     except Exception as e:                     # 判定不能でも朝の表示は止めない
         log.info("マクロ鮮度の判定に失敗（表示は継続）: %s", e)
-        return {"level": "unknown", "n_critical_bad": None, "worst": [],
+        return {"level": "unknown", "n_critical_bad": None, "worst": [], "excluded_used": [],
                 "driver": _DRIVER_NIGHTLY, "command": _CMD_MACRO, "url": RUNBOOK_URL}
     bad = [e for e in r["stale"] + r["missing"] if e["critical"]]
     unkeyed_bad = [e for e in r["unkeyed"] if e["critical"]] if r["require_keys"] else []
@@ -278,6 +278,8 @@ def _macro_block(db: Session) -> dict:
         "n_stale_total": len(r["stale"]) + len(r["missing"]),
         "worst": [{"code": e["code"], "last": e["last"], "lag_days": e.get("lag_days")}
                   for e in bad[:5]],
+        # 更新が止まっていて判定から除外したが、モデルは最後の値を読んでいる系列（「すべて健全」と書かない）
+        "excluded_used": [{"code": e["code"], "last": e["last"]} for e in r["excluded"] if e["critical"]],
         # 収集していない理由がキーの抜けなら、その名前（直し方が「収集を回す」ではなく「キーを足す」）
         "missing_keys": sorted({e["key"] for e in unkeyed_bad}),
         "driver": _DRIVER_NIGHTLY,

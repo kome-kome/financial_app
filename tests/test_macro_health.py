@@ -4,9 +4,10 @@
 
 判定ロジック（macro_health.py）
   1. 期待更新頻度ごとの許容遅延で stale / missing を分類すること
-  2. 既定モデルが使う系列（critical）だけが非ゼロ終了の根拠になること
-     ＝昇格ゲートで棄却済みの GDELT/Wikimedia が落ちても毎日 failure にしない
-  3. 除外系列は判定から外すが**レポートには必ず出す**（黙って消さない）
+  2. 既定モデルが使う系列（critical）だけが非ゼロ終了の根拠になること。**画面に出すモデルの既定が読む系列は
+     1 つも漏らさない**（M-1 と M-3 だけを見ていた間は、本番の M-2・M-6 だけが読む 9 系列が漏れていた）
+  3. 除外系列は判定から外すが**レポートには必ず出す**（黙って消さない）。モデルが読んでいるなら「すべて健全」と
+     言い切らない
   4. 系列一覧は collector_prices の定義から生成する（テストに列挙を二重管理しない）
 
 ゲート（scripts/check_macro_health.py・起動元は夜間バッチの `macro_health` ステップ・#876）
@@ -20,6 +21,7 @@ import os
 import sys
 from datetime import date, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -191,21 +193,40 @@ class TestFreshnessCheck:
         assert r["future"][0]["code"] == "JP10Y_FRED"
         assert r["n_critical_bad"] == 1
 
-    def test_stopped_series_are_rejected_and_excluded_together(self):
-        """配信停止が確定した系列は「既定特徴量からの棄却」と「鮮度判定の除外」を同期させる。
+    def test_stopped_series_are_rejected_for_m1_and_excluded_together(self):
+        """配信停止が確定した系列は「M-1 の既定からの棄却」と「鮮度判定の除外」を同期させる（#451）。
 
-        片方だけだと穴が残る（#451）:
-          - 棄却のみ → critical からは外れるが stale に出続けレポートが慎重になる
-          - 除外のみ → 既定特徴量に残り、固定値のまま M-1/M-2/M-6 の入力になる
+        除外だけだと固定値のまま M-1 の入力になり、棄却だけだと stale に出続ける。M-2・M-6 の既定は選択肢の
+        全部で、この棄却が効かない（外すかは #1573）。読んでいる間はレポートに出す＝下の 2 つのテスト。
         """
         from plugins.macro_snapshots import (
             DEFAULT_MACRO_FEATURES, _GATE_REJECTED_FEATURES,
         )
-        stopped = {"JP_IIP", "JP_IIP_INVENTORY"}
-        assert stopped <= set(mh.EXCLUDED_SERIES)
-        assert stopped & mh.critical_series_codes() == set()
+        assert {"JP_IIP", "JP_IIP_INVENTORY"} <= set(mh.EXCLUDED_SERIES)
         assert {"macro_jp_iip_yoy", "macro_jp_iip_inventory_yoy"} <= _GATE_REJECTED_FEATURES
         assert "macro_jp_iip_yoy" not in DEFAULT_MACRO_FEATURES
+
+    def test_an_excluded_series_a_model_reads_is_not_called_healthy(self, db, monkeypatch):
+        """除外した系列は不良に数えないが、モデルが読んでいる間は「すべて健全」と言い切らない。
+
+        夜間のログが、鉱工業指数の最終日が 4 月末のまま「すべて健全」と書いて exit 0 で終わっていた。
+        """
+        _seed_all_fresh(db)
+        critical = mh.critical_series_codes() - set(mh.EXCLUDED_SERIES)
+        monkeypatch.setattr(mh, "critical_series_codes", lambda: critical | {"JP_IIP"})
+        r = mh.check_macro_freshness(db, as_of=AS_OF)
+        assert r["n_critical_bad"] == 0
+        assert [e["code"] for e in r["excluded"] if e["critical"]] == ["JP_IIP"]
+        last = mh.format_report(r)[-1]
+        assert "除外した 1 本（JP_IIP）のほかは健全" in last and "すべて健全" not in last
+
+    def test_all_healthy_is_said_when_no_model_reads_an_excluded_series(self, db, monkeypatch):
+        _seed_all_fresh(db)
+        critical = mh.critical_series_codes() - set(mh.EXCLUDED_SERIES)
+        monkeypatch.setattr(mh, "critical_series_codes", lambda: critical)
+        r = mh.check_macro_freshness(db, as_of=AS_OF)
+        assert r["excluded"] and not any(e["critical"] for e in r["excluded"])
+        assert mh.format_report(r)[-1].endswith("すべて健全")
 
     def test_large_lag_days_monthly_series_declare_stale_days(self):
         """月次かつ `lag_days` が大きい系列は個別 `stale_days` を宣言する（ADR-0028）。
@@ -284,24 +305,55 @@ class TestFreshnessCheck:
         for code, reason in mh.EXCLUDED_SERIES.items():
             assert reason.strip(), code
 
-    def test_gate_rejected_features_are_not_critical(self, db):
-        """昇格ゲートで棄却済みの系列（GDELT/Wikimedia）は critical ではない。
+    @pytest.mark.parametrize("name", ["macro_enet", "macro_gbdt", "macro_dlm"])
+    def test_every_series_a_model_reads_by_default_is_critical(self, name):
+        """モデルの既定が読む系列は、すべて critical。
 
-        既定モデルが使わないものの一時失敗で毎日 failure にしない（#406/#409）。
+        M-1 と M-3 の既定だけを見ていた間、M-1 の既定からは外れたが本番の M-2・M-6 は読む 9 系列（社債スプレッド・
+        鉱工業指数・ニュース・閲覧数）が止まっても、夜間の点検は成功し「すべて健全」と出ていた。
         """
-        critical = mh.critical_series_codes()
-        assert "JP_NEWS_TONE" not in critical
-        assert "JP_WIKI_MARKET_ATTN" not in critical
-        # 既定 ON の系列は critical
-        assert {"USDJPY", "VIX", "BAA_SPREAD"} <= critical
+        from plugins import get_plugin
+        from plugins.macro_dlm import _DLM_MACRO_MAP
+        from plugins.macro_snapshots import _MACRO_MAP
+        table = _DLM_MACRO_MAP if name == "macro_dlm" else _MACRO_MAP
+        read = {table[f][0] for f in get_plugin(name).params_schema()["macro_features"]["default"]}
+        assert read and read <= mh.critical_series_codes()
+
+    def test_the_production_models_are_among_those_checked(self):
+        """上の一覧から本番のモデルが抜けていない（本番が入れ替わったら、ここで足す）。"""
+        import api  # noqa: F401 — 先に読まないと routers.analysis と循環する
+        from routers.analysis import PRODUCTION_MODELS
+        assert set(PRODUCTION_MODELS) <= {"macro_enet", "macro_gbdt", "macro_dlm"}
+
+    def test_only_what_a_model_on_the_screen_reads_by_default_counts(self, monkeypatch):
+        """選べるだけの系列・退役したモデル（`hidden`）・マクロを既定で使わないモデルは数えない。"""
+        import plugins
+        from plugins.macro_dlm import _DLM_MACRO_MAP
+        from plugins.macro_snapshots import _MACRO_MAP
+        assert set(_MACRO_MAP).isdisjoint(_DLM_MACRO_MAP)      # 名前が重なると、どちらの系列か決まらない
+
+        def model(default: list, options: tuple = (), hidden: bool = False, use_macro: bool = True):
+            schema = {"macro_features": {"default": default, "options": [{"value": f} for f in options]},
+                      "use_macro": {"default": use_macro}}
+            return SimpleNamespace(hidden=hidden, params_schema=lambda: schema)
+        monkeypatch.setattr(plugins, "list_plugins", lambda: [
+            model(["macro_usdjpy_yoy"], options=("macro_usdjpy_yoy", "macro_us10y_zscore")),
+            model(["macro_vix_zscore"], hidden=True),
+            model(["macro_us10y_zscore"], use_macro=False),
+            SimpleNamespace(hidden=False, params_schema=lambda: {}),      # マクロの設定を持たない分析
+            SimpleNamespace(hidden=False, params_schema=lambda: {         # 切り替えを持たない（M-3 の形）
+                "macro_features": {"default": ["macro_wti_yoy"]}}),
+        ])
+        assert mh.critical_series_codes() == {"USDJPY", "WTI"}
 
     def test_non_critical_stale_does_not_trigger_exit(self, db):
         _seed_all_fresh(db)
-        db.query(MacroData).filter(MacroData.series_code == "JP_NEWS_TONE").delete()
-        _seed(db, "JP_NEWS_TONE", AS_OF - timedelta(days=90))
+        assert "JP_CPI_TOKYO" not in mh.critical_series_codes()      # どのモデルの選択肢にも無い系列
+        db.query(MacroData).filter(MacroData.series_code == "JP_CPI_TOKYO").delete()
+        _seed(db, "JP_CPI_TOKYO", AS_OF - timedelta(days=400))
 
         r = mh.check_macro_freshness(db, as_of=AS_OF)
-        assert "JP_NEWS_TONE" in {e["code"] for e in r["stale"]}
+        assert "JP_CPI_TOKYO" in {e["code"] for e in r["stale"]}
         assert r["n_critical_bad"] == 0
 
     def test_expected_series_come_from_collector_definitions(self):
