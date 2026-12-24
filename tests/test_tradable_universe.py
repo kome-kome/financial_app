@@ -32,6 +32,7 @@ from database import (  # noqa: E402
     non_tradable_breakdown, non_tradable_codes, stale_cutoff_date, stale_price_codes,
     tradable_filters,
 )
+from plugins import get_plugin, list_plugins  # noqa: E402
 from plugins.macro_snapshots import tradable_results, tradable_snapshot_asof  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -46,12 +47,14 @@ TRADABLE_CALLERS = (
     "plugins/sector_ols.py",
 )
 
-# 代表 as-of を保存する producer（#417）。as-of は今買える社だけで作る（#780）。
+# 代表 as-of を保存する producer（#417）。as-of は今買える社だけで作る（#780）。書き忘れは
+# `TestEveryMacroModelIsListed` が見つける（次の `RESULT_PRODUCERS` も同じ）。
 ASOF_PRODUCERS = (
     "plugins/macro_enet.py",
     "plugins/macro_gbdt.py",
     "plugins/macro_dlm.py",
     "plugins/macro_ensemble.py",
+    "plugins/macro_transformer.py",
     "macro_beta_inference.py",      # M-1（#781）。as-of は推論バッチがパネルから作る
 )
 
@@ -63,7 +66,13 @@ RESULT_PRODUCERS = (
     "plugins/macro_dlm.py",           # M-3
     "plugins/macro_ensemble.py",      # M-4
     "plugins/macro_enet.py",          # M-6
+    "plugins/macro_transformer.py",   # M-7
 )
+
+# `RESULT_PRODUCERS` に載せない M 系と、その理由。
+RESULT_EXEMPT = {
+    "macro_gbdt_rank": "M-5 は M-2 の execute を継承するので、M-2 の行で足りる",
+}
 
 
 def _cutoff() -> date:
@@ -252,7 +261,7 @@ class TestTradableSnapshotAsof:
 
 
 class TestProducersUseTradableAsof:
-    """producer 4本が as-of を `tradable_snapshot_asof` で作り、素の代表値関数を直接呼ばない。
+    """producer が as-of を `tradable_snapshot_asof` で作り、素の代表値関数を直接呼ばない。
 
     1本だけ全行のまま残っても失敗としては現れない（その producer を選んだときだけ、朝の
     鮮度カードが廃止社を数える）。だから構文で縛る。
@@ -362,3 +371,36 @@ class TestResultsUseTradableResults:
         js = open(os.path.join(ROOT, "static", "js", "analysis.js"), encoding="utf-8").read()
         assert "untradable_excluded" in js
         assert "_showUntradableNote(tabId, d)" in js
+
+
+class TestEveryMacroModelIsListed:
+    """M 系のモデルを足したとき、上の 2 つの一覧への書き忘れで落ちる（#1571）。
+
+    一覧は手書きなので、載っていないモデルは誰も見張らない。M-7 は #1317 で足してから #1571 まで抜けていた。
+    載せ過ぎ（消したモデルの行が残る）も同じ比較で見つかる。
+    """
+
+    @staticmethod
+    def _macro_plugins():
+        return [p for p in list_plugins() if p.name.startswith("macro_")]
+
+    @staticmethod
+    def _relpath(plugin):
+        return type(plugin).__module__.replace(".", "/") + ".py"
+
+    def test_results_list_covers_every_macro_model(self):
+        got = {self._relpath(p) for p in self._macro_plugins() if p.name not in RESULT_EXEMPT}
+        assert got == set(RESULT_PRODUCERS), (
+            "M 系のモデルと RESULT_PRODUCERS が合わない。execute が返す results を tradable_results に通して一覧へ足すか、"
+            "RESULT_EXEMPT に理由を書く")
+
+    def test_asof_list_covers_every_model_that_saves_scores(self):
+        """`writes`（保存する表）を持つモデルは代表 as-of も保存する。M-1 の as-of は推論バッチが作るので別の行。"""
+        got = {self._relpath(p) for p in self._macro_plugins() if p.writes}
+        assert got == {r for r in ASOF_PRODUCERS if r.startswith("plugins/")}, (
+            "スコアを保存する M 系のモデルと ASOF_PRODUCERS が合わない。as-of は tradable_snapshot_asof で作って一覧へ足す")
+
+    def test_the_exempt_model_still_inherits_execute(self):
+        """例外の理由が成り立たなくなったら（M-5 が自分の execute を持ったら）落ちる。"""
+        assert list(RESULT_EXEMPT) == ["macro_gbdt_rank"]
+        assert type(get_plugin("macro_gbdt_rank")).execute is type(get_plugin("macro_gbdt")).execute
