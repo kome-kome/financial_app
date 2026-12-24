@@ -51,6 +51,7 @@ from plugins.macro_snapshots import (
     build_snapshots,
     oof_backtest,
     preload_macro,
+    production_fin_inputs,
 )
 from plugins.utils import coerce_params, walk_forward_cv_monthly
 import plugins.macro_snapshots as ms
@@ -179,19 +180,6 @@ def _load_financials(db, use_cache: bool = True) -> tuple[dict, dict]:
     return fin_by_co, companies
 
 
-def production_fin_inputs(db, fin_by_co: dict) -> tuple[dict, dict | None]:
-    """M-2 / M-6 の本番が `build_snapshots` の前に通す財務の前処理を、そのまま通す（#1460）。
-
-    戻り値は `(前処理した財務, value_sources)`。空欄の 0 埋めと per → E/P の差し替え（`apply_fin_fill`・#983・#950）と、
-    割安の 4 列を各月末の株価で計算する材料（`value_sources_for`・#1420・ADR-0089）。どちらも本番の関数を呼ぶだけで
-    書き写さない＝本番の既定（`FIN_FILL`・`FIN_EARNINGS_YIELD`・`VALUE_ASOF`）を変えればここも追随する。
-    **通さないと、本番では測っていないパネル**（per が PER のまま・行数も違う・割安の列が決算期末の株価）で採否を
-    決めることになる。M-1 の構成には使わない（本番の M-1 は元の値）。
-    """
-    filled, _n = ms.apply_fin_fill(db, fin_by_co)
-    return filled, ms.value_sources_for(db)
-
-
 def build_panel(db, args) -> tuple:
     """M-2 既定 config と本番の前処理（`production_fin_inputs`）でスナップショットを1回だけ構築して返す。"""
     p = get_plugin("macro_gbdt")
@@ -205,9 +193,9 @@ def build_panel(db, args) -> tuple:
     print(f"cached companies (prices)={len(prices_by_co)}", flush=True)
 
     fin_by_co, companies = _load_financials(db)
-    fin_by_co, value_sources = production_fin_inputs(db, fin_by_co)
+    fin_by_co, _n_filled, panel_inputs = production_fin_inputs(db, fin_by_co)
     print(f"fin_cos={len(fin_by_co)} companies={len(companies)} "
-          f"value_asof={'on' if value_sources is not None else 'off'}", flush=True)
+          f"value_asof={'on' if panel_inputs['value_sources'] is not None else 'off'}", flush=True)
 
     mkey = hashlib.md5(",".join(sorted(macro_names)).encode()).hexdigest()[:10]
     macro_cache = (cached(f"bakeoff_macro_{mkey}",
@@ -221,7 +209,7 @@ def build_panel(db, args) -> tuple:
         params["use_momentum"], params["momentum_window"], params["min_coverage"],
         build_interactions=False, macro_nan_ok=True,
         price_features=list(params.get("price_features") or []),
-        return_stock_ids=True, value_sources=value_sources,
+        return_stock_ids=True, **panel_inputs,
     )
     samples_by_ym, meta_by_ym, ids_by_ym = _thin(
         samples_by_ym, meta_by_ym, ids_by_ym, args.stride)

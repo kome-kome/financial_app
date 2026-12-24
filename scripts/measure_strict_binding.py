@@ -49,10 +49,11 @@ from plugins.macro_snapshots import (  # noqa: E402
     _macro_from_cache,
     build_snapshots,
     preload_macro,
+    production_fin_inputs,
 )
 from plugins.utils import coerce_params  # noqa: E402
 from scripts._cache import cached, set_refresh  # noqa: E402
-from scripts.candidate_bakeoff import _load_financials, _load_prices, production_fin_inputs  # noqa: E402
+from scripts.candidate_bakeoff import _load_financials, _load_prices  # noqa: E402
 
 _OUT_DIR = Path(__file__).resolve().parent / ".cache"
 
@@ -146,7 +147,7 @@ def main() -> None:
     try:
         fin_by_co, companies = _load_financials(db)
         # M-2 の構成の条件は本番と同じ前処理を通した財務で数える（#1460）。M-1 の構成は本番どおり元の値
-        m2_fin_by_co, value_sources = production_fin_inputs(db, fin_by_co)
+        m2_fin_by_co, _n_filled, m2_inputs = production_fin_inputs(db, fin_by_co)
         pes = sorted(str(r.period_end)[:10] for rows in fin_by_co.values() for r in rows
                      if r.period_end)
         print(f"financials: companies={len(fin_by_co)} records={len(pes)} "
@@ -183,7 +184,7 @@ def main() -> None:
                 build_interactions=(contract == "m1"), macro_nan_ok=nan_ok,
                 price_features=(list(m2p.get("price_features") or [])
                                 if contract == "m2" else None),
-                value_sources=None if contract == "m1" else value_sources,
+                **({} if contract == "m1" else m2_inputs),
             )
             yms = sorted(s)
             pops[label] = {"months": len(yms), "samples": sum(len(v) for v in s.values()),

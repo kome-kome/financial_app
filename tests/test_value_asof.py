@@ -331,6 +331,8 @@ class TestProduction:
         m1p = coerce_params(get_plugin("macro_risk_return").params_schema(), {})
         m2p = coerce_params(get_plugin("macro_gbdt").params_schema(), {})
         with patch.object(me, "build_snapshots", fake), patch.object(me, "preload_macro", return_value={}), \
+                patch("plugins.macro_snapshots.load_fill_sources", return_value={}), \
+                patch("plugins.macro_snapshots.load_earnings_yields", return_value={("E1", "2021-03-31"): 0.1}), \
                 patch("plugins.macro_snapshots.load_value_sources", return_value=SOURCES):
             me.plugin._m1_build(MagicMock(), {}, {}, {}, m1p)
             me.plugin._m2_build(MagicMock(), {}, {}, {}, m2p)

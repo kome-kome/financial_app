@@ -200,7 +200,7 @@ purge/embargo 導入の IC への影響実測（Issue #363/#375・ADR-0014。旧
 
 ## `scripts/measure_strict_binding.py`
 
-M-1 strict（`macro_nan_ok=False`）が学習窓を律速しているかの実測診断（ADR-0016 追試・Issue #411）。①既定マクロ各特徴が最初に非 None になる月 ②strict / nan_ok / マクロ無しの3条件でスナップショット母集団（月数・サンプル数）が変わるか ③変わらない場合に窓を決めているのは週次株価か財務か、を出し `VERDICT` 1行にまとめる。`strict IS binding` なら latest-start 特徴を律速候補として列挙し ADR-0016 の手順（既定から外す＋非truncate代替）へ誘導する。`--features` で任意のマクロ集合も診断可。データは `scripts/_cache.py` 経由（Egress ゼロ）・本番書込なし・手動実行M-2 の構成の条件（`M-2 actual contract`）だけは本番と同じ財務の前処理（`candidate_bakeoff.production_fin_inputs`＝`apply_fin_fill` と `value_sources_for`）を通して数え、M-1 の構成は元の値のまま（#1460）。
+M-1 strict（`macro_nan_ok=False`）が学習窓を律速しているかの実測診断（ADR-0016 追試・Issue #411）。①既定マクロ各特徴が最初に非 None になる月 ②strict / nan_ok / マクロ無しの3条件でスナップショット母集団（月数・サンプル数）が変わるか ③変わらない場合に窓を決めているのは週次株価か財務か、を出し `VERDICT` 1行にまとめる。`strict IS binding` なら latest-start 特徴を律速候補として列挙し ADR-0016 の手順（既定から外す＋非truncate代替）へ誘導する。`--features` で任意のマクロ集合も診断可。データは `scripts/_cache.py` 経由（Egress ゼロ）・本番書込なし・手動実行M-2 の構成の条件（`M-2 actual contract`）だけは本番と同じ財務の前処理（`macro_snapshots.production_fin_inputs`）を通して数え、M-1 の構成は元の値のまま（#1460）。
 
 種別: 検証（実験） ／ 依存先: plugins/macro_snapshots.py, scripts/candidate_bakeoff.py, scripts/_cache.py
 
@@ -250,7 +250,7 @@ ADR-0055 決定7 の直接証拠（#685）。係数表と**同じ入力・同じ
 
 ## `scripts/candidate_bakeoff.py`
 
-兄弟モデル候補の OOF 横並び実測（#372・ADR-0021）。M-2 既定 config（`params_schema` を `coerce_params({})`＝`model_comparison` と同一）でスナップショットを**1回だけ**構築し、`plugins/model_candidates.py` の全候補＋基準線（XGBoost/素OLS）を同一 fold・同一特徴量で `walk_forward_cv_monthly(embargo_months=12)`→`oof_backtest` に通す。`model_stats.paired_ic_significance`（ADR-0018）で各候補と M-2 の rank-IC 差を定常ブートストラップ検定し昇格可否を判定。価格は既存 `weekly_prices_close` キャッシュ、financial_metrics/companies/macro も軽量 namedtuple で `scripts/.cache` へ保存（2回目以降 Egress ゼロ）。`--smoke`/`--stride`/`--pca`/`--json`。本番書込なし・手動実行パネルは本番の M-2 / M-6 と同じ財務の前処理（`production_fin_inputs`＝本番の `apply_fin_fill` と `value_sources_for` を呼ぶだけ・空欄の 0 埋め・per → E/P・割安の 4 列を各月末の株価で計算）を通して作る（#1460。通さないと本番では測っていないパネルで採否を決める）。
+兄弟モデル候補の OOF 横並び実測（#372・ADR-0021）。M-2 既定 config（`params_schema` を `coerce_params({})`＝`model_comparison` と同一）でスナップショットを**1回だけ**構築し、`plugins/model_candidates.py` の全候補＋基準線（XGBoost/素OLS）を同一 fold・同一特徴量で `walk_forward_cv_monthly(embargo_months=12)`→`oof_backtest` に通す。`model_stats.paired_ic_significance`（ADR-0018）で各候補と M-2 の rank-IC 差を定常ブートストラップ検定し昇格可否を判定。価格は既存 `weekly_prices_close` キャッシュ、financial_metrics/companies/macro も軽量 namedtuple で `scripts/.cache` へ保存（2回目以降 Egress ゼロ）。`--smoke`/`--stride`/`--pca`/`--json`。本番書込なし・手動実行パネルは本番の M-2 / M-6 と同じ財務の前処理（本番のモデルと同じ関数 `macro_snapshots.production_fin_inputs`・空欄の 0 埋め・per → E/P・割安の 4 列を各月末の株価で計算）を通して作る（#1460。通さないと本番では測っていないパネルで採否を決める）。
 
 種別: 検証（実験） ／ 依存先: plugins/model_candidates.py, plugins/macro_snapshots.py, model_stats.py, scripts/_cache.py
 
@@ -262,7 +262,7 @@ M-4 の**基底構成**（M-1+M-2 vs M-1+M-2+M-6）の OOF 横並び実測（#39
 
 ## `scripts/macro_feature_bakeoff.py`
 
-新規マクロ系列を `DEFAULT_MACRO_FEATURES` へ昇格すべきかの OOF 実測（昇格ゲート・ADR-0023 で定式化・#404 の EPU 専用スクリプトを #406 で一般化）。同一モデル・同一 fold のまま `build_snapshots` の `macro_names` だけを差し替えた2条件（base / with_cand）をM-2・M-6 × 買い側 rank-IC・売り側 short_side_spread の4検定で比較し Bonferroni α=0.0125 で判定する。strict（`macro_nan_ok=False`）母集団が縮むかも実測（#381 の律速チェック）。候補は `--preset`（`PRESETS`＝`epu` / `attention`）か `--features`。データは `scripts/_cache.py` 経由（Egress ゼロ）・本番書込なし・手動実行パネルは `candidate_bakeoff.production_fin_inputs` で本番の M-2 / M-6 と同じ財務の前処理を通す（#1460）。
+新規マクロ系列を `DEFAULT_MACRO_FEATURES` へ昇格すべきかの OOF 実測（昇格ゲート・ADR-0023 で定式化・#404 の EPU 専用スクリプトを #406 で一般化）。同一モデル・同一 fold のまま `build_snapshots` の `macro_names` だけを差し替えた2条件（base / with_cand）をM-2・M-6 × 買い側 rank-IC・売り側 short_side_spread の4検定で比較し Bonferroni α=0.0125 で判定する。strict（`macro_nan_ok=False`）母集団が縮むかも実測（#381 の律速チェック）。候補は `--preset`（`PRESETS`＝`epu` / `attention`）か `--features`。データは `scripts/_cache.py` 経由（Egress ゼロ）・本番書込なし・手動実行パネルは `macro_snapshots.production_fin_inputs` で本番の M-2 / M-6 と同じ財務の前処理を通す（#1460）。
 
 種別: 検証（実験） ／ 依存先: plugins/macro_snapshots.py, scripts/candidate_bakeoff.py, model_stats.py, scripts/_cache.py
 

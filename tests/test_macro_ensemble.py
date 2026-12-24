@@ -577,11 +577,26 @@ class TestM6LegMatchesProduction:
             assert seen["caps"] == (b["fin_by_co"], b["market_caps"])
             assert oof[("2020-01", "E1")][0] == pytest.approx(1.5)      # 中立化の後の予測が OOF に入る
 
-    def test_m2_and_m6_legs_get_the_filled_financials(self):
-        """M-2 / M-6 のレグは `apply_fin_fill` 後の財務、M-1 は元の財務で組む（本番の M-1 は埋めない）。"""
-        import inspect
+    def test_m2_and_m6_legs_get_the_filled_financials(self, monkeypatch):
+        """M-2 / M-6 のレグは本番の前処理の後の財務、M-1 は元の財務で組む（本番の M-1 は埋めない）。"""
+        from unittest.mock import MagicMock
 
-        src = inspect.getsource(macro_ensemble.MacroEnsemblePlugin.execute)
-        assert "apply_fin_fill(db, fin_by_co)" in src
-        assert "self._m1_build(db, prices_by_co, fin_by_co," in src
-        assert "self._m2_build(db, prices_by_co, fin_filled," in src
+        from plugins import get_plugin
+        from plugins.utils import coerce_params
+
+        raw, filled, sources, built = {"E1": ["raw"]}, {"E1": ["filled"]}, {"k": "src"}, []
+
+        def fake_build(prices, fin, *a, **kw):
+            built.append((fin, kw.get("value_sources")))
+            return {}, {}, {}, [], {}
+
+        monkeypatch.setattr(macro_ensemble, "production_fin_inputs",
+                            lambda db, fin: (filled, {}, {"value_sources": sources}) if fin is raw else None)
+        monkeypatch.setattr(macro_ensemble, "build_snapshots", fake_build)
+        monkeypatch.setattr(macro_ensemble, "preload_macro", lambda *a: {})
+        p, params = macro_ensemble.MacroEnsemblePlugin(), {
+            n: coerce_params(get_plugin(n).params_schema(), {}) for n in ("macro_risk_return", "macro_gbdt")}
+        p._m1_build(MagicMock(), {}, raw, {}, params["macro_risk_return"])
+        b = p._m2_build(MagicMock(), {}, raw, {}, params["macro_gbdt"])
+        assert built == [(raw, None), (filled, sources)]
+        assert b["fin_by_co"] is filled      # M-6 のレグの規模の中立化が読む財務も、前処理の後

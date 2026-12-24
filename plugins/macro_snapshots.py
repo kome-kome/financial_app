@@ -1226,7 +1226,9 @@ def load_value_sources(db) -> dict[tuple[str, str], ValueSource]:
 
 
 def value_sources_for(db) -> dict[tuple[str, str], ValueSource] | None:
-    """M-2 / M-6 の execute が `build_snapshots(value_sources=...)` へ渡す材料（#1420）。`VALUE_ASOF` が False なら None。
+    """`build_snapshots(value_sources=...)` へ渡す材料（#1420）。`VALUE_ASOF` が False なら None。
+
+    呼ぶのは `production_fin_inputs` だけ（モデルと計測はそちらを呼ぶ・#1572）。
 
     **1 行も読めなければ止める**——空の表を渡すと全行が決算期末の株価の値のまま残り、切り替えたつもりで元の
     計算が続く。`per` の列は E/P で計算するので、`FIN_EARNINGS_YIELD` だけを外した構成も止める（PER と E/P が混ざる）。
@@ -1532,7 +1534,7 @@ def fill_structural_blanks(fin_by_co: dict) -> tuple[dict, dict[str, int]]:
 
 
 def apply_fin_fill(db, fin_by_co: dict) -> tuple[dict, dict[str, int]]:
-    """M-2 / M-6 の execute が `build_snapshots` へ渡す前の財務に掛ける入口（#983・#950）。
+    """`build_snapshots` へ渡す前の財務に掛ける前処理（#983・#950）。**パネルを作る所は `production_fin_inputs` を呼ぶ**（#1572）。
 
     `FIN_FILL` が True なら「無い」と確かめた空欄を 0 で埋め、`FIN_EARNINGS_YIELD` が True なら続けて `per` を
     益利回り E/P へ差し替える（埋める列と per は別の列なので順で結果は変わらない）。どちらも False なら
@@ -1577,6 +1579,22 @@ def apply_fin_fill(db, fin_by_co: dict) -> tuple[dict, dict[str, int]]:
 
     _src, filled, n = shared_cache_get_or_compute("fin_fill", (id(db), id(fin_by_co)), _compute)
     return filled, dict(n)
+
+
+def production_fin_inputs(db, fin_by_co: dict) -> tuple[dict, dict[str, int], dict[str, Any]]:
+    """本番の M-2 / M-6 と同じパネルを作る所が、`build_snapshots` の前に必ず通す財務の前処理（#1460・#1572）。
+
+    戻り値は `(前処理した財務, 0 で埋めた行数, build_snapshots へそのまま渡す引数)`。前の 2 つは `apply_fin_fill`、
+    3 つ目は割安の 4 列を各月末の株価で計算する材料（`value_sources_for`）。**3 つ目は `**` で渡す**——前処理が
+    `build_snapshots` の引数を増やしても、ここへ足すだけで全部の呼び手に届く。1 か所だけ抜けてもエラーにならず、
+    本番と違うパネルのもっともらしい数字が出る（#1058・#1460）。
+
+    M-1 には使わない（本番の M-1 は元の値）。どこが通し、どこがなぜ通さないかの一覧は
+    `tests/test_build_snapshots_callers.py`。**財務と材料の写しをここで作らない**——`shared_snapshot_cache()` の
+    内側で同じ物を返さないと、id で鍵を作る `build_snapshots` のキャッシュが外れ、断面を毎回作り直す。
+    """
+    filled, n_filled = apply_fin_fill(db, fin_by_co)
+    return filled, n_filled, {"value_sources": value_sources_for(db)}
 
 
 # ── 規模の中立化（#957・#995）──────────────────────────────────────────────

@@ -38,9 +38,9 @@ from .macro_snapshots import (
     MACRO_FEATURE_OPTIONS,
     PRICE_FEATURE_OPTIONS,
     _realized_vol,
-    apply_fin_fill,
     load_data,
     preload_macro,
+    production_fin_inputs,
     build_snapshots,
     get_producer_scores,
     save_scores,
@@ -54,7 +54,6 @@ from .macro_snapshots import (
     display_ordering_for,
     r3_buckets,
     r3_for,
-    value_sources_for,
 )
 
 # ── 経済符号の事前知識（monotone_constraints・Issue #366）───────────────────────
@@ -848,10 +847,8 @@ class MacroGbdtPlugin(AnalysisPlugin):
             db, with_volume="px_volz" in price_features)
         if not prices_by_co:
             raise ValueError("株価週次履歴がありません。先に収集を実行してください。")
-        # 「無い」と確かめた空欄（無配・R&D の無い社）を 0 で埋める（#983・M-6 と同じ値を共有）
-        fin_by_co, fin_filled = apply_fin_fill(db, fin_by_co)
-        # 割安の 4 列は各月末の株価で計算する（#1420・M-6 と同じ値を共有）
-        value_sources = value_sources_for(db)
+        # 財務の前処理（空欄の 0 埋め・E/P・割安の 4 列の材料）。M-6・M-7・M-4・計測と同じ入口（#1572）
+        fin_by_co, fin_filled, panel_inputs = production_fin_inputs(db, fin_by_co)
 
         macro_cache = preload_macro(db, prices_by_co, macro_names) if macro_names else {}
 
@@ -863,7 +860,7 @@ class MacroGbdtPlugin(AnalysisPlugin):
             macro_nan_ok=True,
             price_features=price_features,
             return_stock_ids=True,   # Issue #368: OOF ターンオーバー用に stock_id を回収
-            value_sources=value_sources,
+            **panel_inputs,
         )
 
         total_samples = sum(len(v) for v in samples_by_ym.values())
