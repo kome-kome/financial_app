@@ -17,6 +17,7 @@ import pytest
 import plugins.macro_snapshots as ms
 from plugins import get_plugin
 from plugins.utils import coerce_params
+from tests.panel_models import PANEL_MODELS
 
 PE = datetime.date(2025, 3, 31)
 # FIN_FILL_SOURCE_FIELDS の順（dps, stock_price, pl_rd_expenses, pl_revenue）: 無配・R&D なし・株価と売上あり
@@ -46,6 +47,7 @@ def _run_until_build(name: str, fin_by_co: dict, sources=SOURCES) -> dict:
 
     with patch(f"{module}.load_data", return_value=({"E1": [object()]}, fin_by_co, {})), \
          patch(f"{module}.preload_macro", return_value={}), \
+         patch("plugins.macro_transformer._jax_env", return_value={}), \
          patch(f"{module}.build_snapshots", side_effect=fake_build), \
          patch("plugins.macro_snapshots.load_fill_sources", return_value=sources) as lfs:
         with pytest.raises(_Stop):
@@ -65,8 +67,8 @@ class TestProductionConstant:
 
 
 class TestExecutePassesTheFilledFinancials:
-    @pytest.mark.parametrize("name", ["macro_gbdt", "macro_enet"])
-    def test_m2_and_m6_get_the_filled_financials(self, name):
+    @pytest.mark.parametrize("name", PANEL_MODELS)
+    def test_panel_models_get_the_filled_financials(self, name):
         fin = _fin()
         seen = _run_until_build(name, fin)
         rec = seen["fin"]["E1"][0]
@@ -82,7 +84,7 @@ class TestExecutePassesTheFilledFinancials:
         assert seen["fin"] is fin
         assert seen["sources_read"] == 0
 
-    @pytest.mark.parametrize("name", ["macro_gbdt", "macro_enet"])
+    @pytest.mark.parametrize("name", PANEL_MODELS)
     def test_switching_off_passes_the_financials_as_loaded(self, name, monkeypatch):
         """本番の値は定数1つ（`macro_snapshots.FIN_FILL`）で切り替わる。M-2 / M-6 で共有する。"""
         monkeypatch.setattr(ms, "FIN_FILL", False)
@@ -174,8 +176,8 @@ class TestEarningsYieldInProduction:
         src = importlib.util.find_spec("plugins.macro_snapshots").loader.get_source("plugins.macro_snapshots")
         assert "\nFIN_EARNINGS_YIELD = True\n" in src
 
-    @pytest.mark.parametrize("name", ["macro_gbdt", "macro_enet"])
-    def test_m2_and_m6_get_the_earnings_yield(self, name):
+    @pytest.mark.parametrize("name", PANEL_MODELS)
+    def test_panel_models_get_the_earnings_yield(self, name):
         fin = _fin()
         with patch("plugins.macro_snapshots.load_earnings_yields", return_value=self.EY):
             seen = _run_until_build(name, fin)

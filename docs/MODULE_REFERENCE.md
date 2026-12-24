@@ -177,7 +177,7 @@ DBテーブル定義・upsert。主要テーブル（Company / FinancialRecord /
   その日付のマクロ値が全社共通の定数として μ̂ を押し上げ、実測（2026-10-04）で上位10が全部・上位30の
   23社が廃止社だった（最終バーの月ごとの M-6 μ̂ 平均は 2025-06 の +0.187 から 2026-10 の −0.225 へ
   ほぼ単調に下がる。木の M-2 は外挿しないので段差が出ない）。OOF rank-IC が検証したのは同じ月の中の
-  順位なので、日付の違う社を混ぜた表は検証の外にある。M-1/M-2/M-3/M-4/M-6 は**永続化の後に**
+  順位なので、日付の違う社を混ぜた表は検証の外にある。M-1〜M-7（M-5 は M-2 の `execute`）は**永続化の後に**
   `macro_snapshots.tradable_results` で表だけを絞り（保存する μ̂ は全社のまま）、内訳
   `untradable_excluded`（上場廃止 / 価格停止。`database.non_tradable_breakdown` が `non_tradable_codes`
   に理由の札を付ける）を画面へ1行出す（`analysis.js::_showUntradableNote`。結果本体は λ 変更で

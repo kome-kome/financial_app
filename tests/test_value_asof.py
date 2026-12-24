@@ -29,6 +29,7 @@ from plugins.macro_snapshots import (
 from plugins.utils import coerce_params
 from scripts import momentum_gate as G
 from scripts import prereg
+from tests.panel_models import PANEL_MODELS
 
 ROOT = Path(__file__).resolve().parent.parent
 PREREG_TEXT = (ROOT / G.VALUE_ASOF_PREREG).read_text(encoding="utf-8")
@@ -288,6 +289,7 @@ def _build_kwargs(name: str) -> dict:
     plugin = get_plugin(name)
     with patch(f"{module}.load_data", return_value=({"E1": [object()]}, {}, {})), \
          patch(f"{module}.preload_macro", return_value={}), \
+         patch("plugins.macro_transformer._jax_env", return_value={}), \
          patch(f"{module}.build_snapshots", side_effect=fake_build), \
          patch("plugins.macro_snapshots.load_fill_sources", return_value={}), \
          patch("plugins.macro_snapshots.load_earnings_yields", return_value={("E1", "2021-03-31"): 0.1}), \
@@ -311,11 +313,8 @@ class TestProduction:
         src = importlib.util.find_spec("plugins.macro_snapshots").loader.get_source("plugins.macro_snapshots")
         assert "\nVALUE_ASOF = True\n" in src
 
-    @pytest.mark.parametrize("name", ["macro_gbdt", "macro_enet", "macro_transformer"])
-    def test_the_models_that_share_the_panel_pass_the_sources(self, name, monkeypatch):
-        if name == "macro_transformer":
-            import plugins.macro_transformer as mt
-            monkeypatch.setattr(mt, "_jax_env", lambda: {})
+    @pytest.mark.parametrize("name", PANEL_MODELS)
+    def test_the_models_that_share_the_panel_pass_the_sources(self, name):
         assert _build_kwargs(name)["value_sources"] is SOURCES
 
     def test_m1_does_not(self):

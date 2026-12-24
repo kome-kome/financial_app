@@ -20,6 +20,7 @@ import scripts.momentum_gate as G
 import scripts.run_daytime as rd
 from plugins import get_plugin
 from plugins.utils import coerce_params
+from tests.panel_models import PANEL_MODELS
 
 D = datetime.date
 
@@ -133,6 +134,7 @@ def _run_until_build(name: str, fin_by_co: dict) -> dict:
     module = f"plugins.{name}"
     with patch(f"{module}.load_data", return_value=({"A": [object()]}, fin_by_co, {})), \
          patch(f"{module}.preload_macro", return_value={}), \
+         patch("plugins.macro_transformer._jax_env", return_value={}), \
          patch(f"{module}.build_snapshots", side_effect=fake_build), \
          patch("plugins.macro_snapshots.load_fill_sources", return_value={}):
         with pytest.raises(_Stop):
@@ -155,15 +157,15 @@ class TestProduction:
     def test_filled_columns_are_model_features(self):
         assert set(ms.FIN_STRUCTURAL_COLUMNS) <= set(ms.M2_M6_DEFAULT_FIN_FEATURES)
 
-    @pytest.mark.parametrize("name", ["macro_gbdt", "macro_enet"])
-    def test_m2_and_m6_get_the_filled_financials_when_on(self, name, monkeypatch):
+    @pytest.mark.parametrize("name", PANEL_MODELS)
+    def test_panel_models_get_the_filled_financials_when_on(self, name, monkeypatch):
         monkeypatch.setattr(ms, "FIN_STRUCTURAL", True)
         fin = _fins_for_plugin()
         seen = _run_until_build(name, fin)
         assert seen["fin"]["BANK"][0].de_ratio == 2.0
         assert fin["BANK"][0].de_ratio is None, "load_data の財務を書き換えた"
 
-    @pytest.mark.parametrize("name", ["macro_gbdt", "macro_enet"])
+    @pytest.mark.parametrize("name", PANEL_MODELS)
     def test_off_leaves_the_blanks(self, name):
         seen = _run_until_build(name, _fins_for_plugin())
         assert seen["fin"]["BANK"][0].de_ratio is None
