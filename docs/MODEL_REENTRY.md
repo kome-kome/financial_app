@@ -19,7 +19,7 @@
 | M-3 ベイズ状態空間 | `macro_dlm` | 比較用 | 順位の当たり方が弱く、探索を続けるかも検討中（[#1374](https://github.com/kome-kome/financial_app/issues/1374)） | 月次の探索で選ばれた設定の上位 10 社超過が、4 か月続けて正になったとき |
 | M-7 時系列 Transformer | `macro_transformer` | 比較用 | 現職 2 本と差が無く、値動きの系列の上乗せも無かった（[ADR-0079](adr/0079-transformer-sequence-model-joins-as-comparison.md)） | 答えの出た OOF の期が 2026-11-30 の計測から 4 期増えたとき |
 | M-4 スタッキング | `macro_ensemble` | 退役 | 統合しても M-6 単体を上回らず、計算は基底 3 本分かかる（[ADR-0015](adr/0015-m4-ensemble-stacking.md)・[0044](adr/0044-retire-underperforming-models-by-hiding.md)） | 基底の構成が変わったとき（現職との順位相関が 0.7 未満の見習い・現職が加わるなど） |
-| M-5 ランク学習 | `macro_gbdt_rank` | 退役 | M-2 に劣後した（[ADR-0017](adr/0017-m5-learning-to-rank.md)・[0044](adr/0044-retire-underperforming-models-by-hiding.md)） | early_stopping の非対称（[MODELS.md](MODELS.md) §14.4）を直した後 |
+| M-5 ランク学習 | `macro_gbdt_rank` | 退役 | M-2 に劣後した（[ADR-0017](adr/0017-m5-learning-to-rank.md)・[0044](adr/0044-retire-underperforming-models-by-hiding.md)） | early_stopping の非対称（[MODELS.md](MODELS.md) §14.4）を直した後。2026-12-25 に直せるようにした（[#1582](https://github.com/kome-kome/financial_app/issues/1582)）ので、[#1581](https://github.com/kome-kome/financial_app/issues/1581) の成績表で 1 回だけ測り、その結果でこの欄を書き直す |
 
 売り専用の予測 S2（`sell_quantile_scores`）は M-6 と同じ学習の中で作る売りの鍵で、モデルの席には数えない。
 入れ替えるときは ADR-0076 の手続きに従う。

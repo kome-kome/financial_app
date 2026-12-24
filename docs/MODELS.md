@@ -1719,7 +1719,8 @@ M-1（線形 OLS+BIC）・M-2（非線形 XGBoost）・M-6（正則化線形 Ela
 > （値は §14.4「実測の結論」）。ADR-0017 の「上回らなければ MSE で十分を確定」に該当するため
 > `hidden=True` でサイドバーから外した。producer を持たないため下流の切断は不要。
 > **プラグイン・テスト・`model_comparison` の比較行（M-5）は残す**——再挑戦する価値が
-> あるとすれば、まず early_stopping の非対称（§14.4）を潰してから測り直すこと。
+> あるとすれば、まず early_stopping の非対称（§14.4）を潰してから測り直すこと。非対称は 2026-12-25 に
+> 潰せるようにした（`early_stopping_split`・#1582）。測り直しは #1581 の成績表で 1 回だけ行う。
 
 ### 14.1 概要
 
@@ -1731,13 +1732,13 @@ M-2 を無改変のベースラインとして残すため **新兄弟モデル�
 
 1. **月クエリグループの復元**: `walk_forward_cv_monthly` は学習月を月横断で flat 化し月境界を落とす。`pass_train_groups=True`（`utils.py`・#362 の後方互換な最小拡張）で各学習月のサンプル数配列を fit_predict へ渡し、`XGBRanker.fit(group=...)` の **各月=1クエリグループ**を復元する（既定 False では従来の2引数呼び出しで M-1/M-2/M-3 は不変）。
 2. **ラベル**: `rank:pairwise` は順序のみ使うため生の 52 週先対数リターンをそのまま渡す（負値可）。`rank:ndcg` は非負の段階的関連度を要求し 2^rel ゲインが発散するため、各クエリグループ内で `_NDCG_GRADES`（=16）段の分位グレード（0..K-1）へ変換する（順序は保存）。
-3. **学習**: early_stopping は使わず固定 `n_estimators` で学習する（ランカーの eval_set は group 付き検証が必要で walk-forward の1テスト月では成立しにくいため・初版は単純化）。
+3. **学習**: 既定は early_stopping を使わず固定 `n_estimators` で学習する（初版の単純化・退役の計測もこの形）。`early_stopping_split="months"`（#1582）を選ぶと、M-2 と同じ行数の決め方（`_tail_month_valid_rows`）で学習期間の末尾の月を丸ごと検証に回し、`ndcg@32` が伸びなくなったら止める。`rank:ndcg` のときだけ使える——`rank:pairwise` のラベルは負の値を含み、XGBoost が検証の指標を計算できないので、学習の前に `ValueError` にする。
 4. **評価**: 予測は**順位スコア**（リターン単位でない）。共有 `oof_backtest`（§9.11／§11.7 と同一指標・同一 honest 前提）に投入し、Spearman rank-IC・分位リターン・ロングショート spread・hit-rate を算出。`model_comparison` に M-5 として並び、M-2(MSE) と同一 fold・同一特徴量で純比較する。
 5. **producer なし**: 順位スコアはリターン単位でないため producer を持たない（`produced_output=False` / `read_producer_scores={}` / `_persist_producer` は no-op）。**OOF 比較専用**とし、「順位→分位期待リターン写像」を別途定義するまで買い候補にも売り候補にも使わない。
 
 ### 14.3 パラメータ
 
-M-2 のスキーマを継承（リスク-リターン幾何・財務/マクロ/モメンタム特徴量・XGB ハイパラ）＋ `objective`（select・`rank:pairwise` 既定 / `rank:ndcg`）。`coerce_params` の membership 検証で `reg:squarederror` 等は reject。`tuning_search_space` は M-2 から継承（XGB 7軸＋モメンタム2軸）。
+M-2 のスキーマを継承（リスク-リターン幾何・財務/マクロ/モメンタム特徴量・XGB ハイパラ）＋ `objective`（select・`rank:pairwise` 既定 / `rank:ndcg`）と `early_stopping_split`（select・`none` 既定 / `months`＝`rank:ndcg` のときだけ）。`coerce_params` の membership 検証で `reg:squarederror` 等は reject。`tuning_search_space` は M-2 から継承（XGB 7軸＋モメンタム2軸）。
 
 ### 14.4 仮定・限界
 
@@ -1749,11 +1750,13 @@ M-2 のスキーマを継承（リスク-リターン幾何・財務/マクロ/�
   おり、最下位分位リターンが 0.0145（M-2）→ 0.0520（M-5）と持ち上がる＝負ける銘柄を下に
   置けていない（売り側 spread も 0.0676→0.0302 と半減）。`sell_ranking` へ統合しなかった
   判断は結果的に正しかったことになる。
-- **比較に残る非対称（再挑戦するなら最初に潰すべき点）**: M-5 は early_stopping を使わず固定
-  `n_estimators` で学習する（ランカーの eval_set が group 付き検証を要するため・§14.2 の 3）。
+- **退役の計測に残っていた非対称**: 測ったときの M-5 は early_stopping を使わず固定
+  `n_estimators` で学習していた（ランカーの eval_set が group 付き検証を要するため・§14.2 の 3）。
   M-2 は early_stopping で実効木数が絞られるので、「同一 fold・同一特徴量」ではあっても
   **「同一の正則化」ではない**。上の差がこの非対称だけで説明できる可能性は排除できていない
   ＝「learning-to-rank が日本株で無効」ではなく「**この実装では**下回った」と読む。
+  いまは `rank:ndcg`＋`early_stopping_split="months"` で止め方を M-2 とそろえられる（#1582）。
+  **この組み合わせの成績はまだ測っていない**（#1581 で 1 回だけ測る）。
 
 ### 14.5 参考文献
 

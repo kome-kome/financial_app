@@ -257,9 +257,11 @@ producer は共有 `macro_beta`（`read_producer_scores` は `macro_snapshots.ge
 
 **M-5 マクロ×財務 ランク学習**（learning-to-rank・#362・ADR-0017）。M-2 の rank-IC 整合版。`heavy=True`・`hidden=True`（**退役**・#570/ADR-0044）。
 
-- **退役の根拠（2026-08-30 実測・ADR-0017 の実測節）**: rank-IC で M-2(MSE) に有意に劣後し（数値は [ADR-0017](adr/0017-m5-learning-to-rank.md) の実測節）、ADR-0017 の「上回らなければ MSE で十分」に該当。弱いのは下位分位（最下位分位リターンと売り側 spread）。**ただし early_stopping 不使用の固定木数で正則化が M-2 と非対称**なので「learning-to-rank が無効」ではなく「この実装では下回った」と読む（再挑戦は group 付き eval_set を組んでから）。producer が無いため下流の切断は不要で、サイドバーから外しただけ。
+- **退役の根拠（2026-08-30 実測・ADR-0017 の実測節）**: rank-IC で M-2(MSE) に有意に劣後し（数値は [ADR-0017](adr/0017-m5-learning-to-rank.md) の実測節）、ADR-0017 の「上回らなければ MSE で十分」に該当。弱いのは下位分位（最下位分位リターンと売り側 spread）。**ただし early_stopping 不使用の固定木数で正則化が M-2 と非対称**なので「learning-to-rank が無効」ではなく「この実装では下回った」と読む。非対称は `early_stopping_split="months"` で潰せるようにした（#1582・既定は `none`＝退役の計測と同じ。測り直しは #1581）。producer が無いため下流の切断は不要で、サイドバーから外しただけ。
 
 学習目的を MSE→XGBoost の learning-to-rank（`rank:pairwise` 既定・`rank:ndcg` 選択可）へ差し替え、各 test 月を1クエリグループとして期内順位を直接最適化。M-2 を無改変ベースラインとして残すため `MacroGbdtPlugin` を継承し `execute()` 本体を共有、4フック（`_objective`/`_make_cv_callback`/`_fit_final_model`/`_persist_producer`）＋`_model_type`/`params_schema` のみ override。`walk_forward_cv_monthly(pass_train_groups=True)` で月クエリグループ境界を `XGBRanker.fit(group=…)` へ受け渡す。ラベルは pairwise＝生リターン素通し／ndcg＝期内分位グレード（`_prep_rank_labels`・2^rel 発散回避）。
+
+**学習の止め方**（`early_stopping_split`・#1582）: `months` は末尾の月を丸ごと検証に回す（行数は M-2 の `_tail_month_valid_rows`、月ごとの分け方は `_split_tail_months`）。止める指標は `_RANK_EVAL_METRIC`（`ndcg@32`）。**`rank:pairwise` との組み合わせは学習関数を作る時点で `ValueError`**——XGBoost は負のラベルで検証の指標を計算できず、fit_predict の中で例外にすると `walk_forward_cv_monthly` がその fold を捨てて期が黙って減る。設定は M-2 の `execute` が `_make_cv_callback` の第3引数 `params` で渡す（M-5 は `execute` を上書きしない）。
 
 予測は順位スコア（リターン単位でない）ため **producer なし**（`produced_output=False`/`read_producer_scores={}`/永続化 no-op）・**OOF 比較専用**（買い候補にも売り候補にも使わない）。model_comparison に M-5 として並び M-2(MSE) と純比較。
 

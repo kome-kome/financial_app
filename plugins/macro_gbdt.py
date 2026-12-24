@@ -793,13 +793,14 @@ class MacroGbdtPlugin(AnalysisPlugin):
         """予測がリターンの単位を持つか（画面の並びの採点で μ̂ − λR を作れるか・#1042）。M-2 は持つ。"""
         return True
 
-    def _make_cv_callback(self, xgb_params: dict, best_iterations: list) -> tuple:
+    def _make_cv_callback(self, xgb_params: dict, best_iterations: list,
+                          params: dict | None = None) -> tuple:
         """walk-forward CV へ注入する (fit_predict, walk_forward追加kwargs) を返す。
 
         M-2 は XGBRegressor の early-stopping コールバック。検証集合の取り方は `_VALID_SPLIT`（#976）で、
         `months` のときだけ各学習月の行数が要るので `pass_train_groups=True` を返す（`rows` は追加 kwargs
         なし＝#976 の前と同一）。M-5 は XGBRanker コールバック＋`pass_train_groups=True`（月クエリグループ
-        境界の受渡）。"""
+        境界の受渡）。`params` は `execute` が受け取った設定で、読むのは M-5 だけ（学習の止め方・#1582）。"""
         extra = {"pass_train_groups": True} if _VALID_SPLIT == "months" else {}
         return _make_xgb_fit_predict(xgb_params, best_iterations, valid_split=_VALID_SPLIT), extra
 
@@ -915,7 +916,7 @@ class MacroGbdtPlugin(AnalysisPlugin):
 
         # ── XGBoost walk-forward CV ───────────────────────────────────────────
         best_iterations: list[int] = []
-        xgb_callback, wf_extra = self._make_cv_callback(xgb_params, best_iterations)
+        xgb_callback, wf_extra = self._make_cv_callback(xgb_params, best_iterations, params)
         if use_sector:
             # 業種 target encoding を per-fold（学習集合内）で付与するラッパー（リーク厳禁）。
             xgb_callback = _wrap_sector_target_encoding(xgb_callback)

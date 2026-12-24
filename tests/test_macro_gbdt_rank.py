@@ -11,16 +11,19 @@ M-2（macro_gbdt）の rank-IC 整合版。学習目的を MSE→learning-to-ran
               月クエリグループ学習し、oof_backtest で rank-IC を出す（DB 非依存・合成データ）
   5. compat : pass_train_groups=False（既定）は従来の 2 引数呼び出しで不変（M-2 回帰保護）
   6. smoke  : execute が model_type=xgboost_ranker を返し producer を永続化しない
+  7. 止め方 : early_stopping_split（#1582）。既定は不変・検証は月の境界・使えない組み合わせは学習の前に拒否
 """
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
 
+from plugins.macro_gbdt import _tail_month_valid_rows
 from plugins.macro_gbdt_rank import (
     MacroGbdtRankPlugin,
     _make_xgb_rank_fit_predict,
     _prep_rank_labels,
+    _split_tail_months,
     _NDCG_GRADES,
 )
 from plugins.utils import coerce_params, walk_forward_cv_monthly
@@ -284,3 +287,148 @@ class TestExecuteSmokeRank:
         oof = result["oof_backtest"]
         assert set(oof["rank_ic"].keys()) == {"mean", "std", "n"}
         assert oof["n_oof_samples"] > 0
+
+
+# ── 7. 学習の止め方（early_stopping_split・#1582）─────────────────────────────
+
+def _flat_train(groups, n_feat=4, seed=3):
+    """月ごとの行数が違う学習行（月の境界の取り違えが行数の差として見える）。"""
+    rng = np.random.default_rng(seed)
+    w = np.array([1.0, -0.7, 0.4, 0.0])[:n_feat]
+    rows = []
+    for g in groups:
+        for _ in range(g):
+            x = rng.normal(size=n_feat)
+            rows.append((x.tolist(), float(x @ w + rng.normal(scale=0.5))))
+    return rows
+
+
+class TestSplitTailMonths:
+    @pytest.mark.parametrize("groups", [[50, 60, 40, 55, 45, 30], [10, 10, 100], [100, 10, 10], [7, 9]])
+    def test_splits_on_month_boundary_like_m2(self, groups):
+        """検証の行数は M-2 と同じ関数の値で、月を割らない。"""
+        n = sum(groups)
+        fit, valid = _split_tail_months(groups, n)
+        assert fit + valid == groups
+        assert sum(valid) == _tail_month_valid_rows(groups, n)
+        assert fit and valid
+
+    def test_single_month_leaves_no_fit_rows(self):
+        assert _split_tail_months([40], 40) == ([], [40])
+
+
+class TestEarlyStoppingSplit:
+    groups = [50, 60, 40, 55, 45, 30]
+
+    def _run(self, groups=None, *, seed=3, **kw):
+        groups = groups or self.groups
+        params = dict(_XGB_PARAMS, **kw.pop("params", {}))
+        iters: list = []
+        fp = _make_xgb_rank_fit_predict(params, iters, **kw)
+        yhat, _y = fp(_flat_train(groups, seed=seed), _flat_train([25], seed=99), groups)
+        return yhat, iters
+
+    @pytest.mark.parametrize("objective", ["rank:pairwise", "rank:ndcg"])
+    def test_default_is_the_fixed_length_ranker(self, objective):
+        """既定の予測は、固定の本数で全学習月を使うランカーと一致する（#1582 の前の手順）。"""
+        import xgboost as xgb
+        train, test = _flat_train(self.groups), _flat_train([25], seed=99)
+        base = {k: v for k, v in _XGB_PARAMS.items() if k not in ("n_estimators", "early_stopping_rounds")}
+        ref = xgb.XGBRanker(**dict(base, objective=objective), n_estimators=60)
+        X = np.array([s[0] for s in train])
+        y = _prep_rank_labels(np.array([s[1] for s in train]), self.groups, objective)
+        ref.fit(X, y, group=self.groups, verbose=False)
+        yhat, iters = self._run(params={"objective": objective})
+        assert yhat == ref.predict(np.array([s[0] for s in test])).tolist()
+        assert iters == [60]
+
+    def test_months_fits_on_the_head_and_validates_on_the_tail(self):
+        """fit と検証の行・グループが月の境界で分かれ、検証の指標が明示したものになっている。"""
+        import xgboost as xgb
+        seen = {}
+        orig = xgb.XGBRanker.fit
+
+        def spy(self, X, y, **kw):
+            seen.update(n=len(X), group=list(kw["group"]), n_valid=len(kw["eval_set"][0][0]),
+                        eval_group=[list(g) for g in kw["eval_group"]], metric=self.eval_metric)
+            return orig(self, X, y, **kw)
+
+        with patch.object(xgb.XGBRanker, "fit", spy):
+            _yhat, iters = self._run(params={"objective": "rank:ndcg"}, early_stopping_split="months")
+        fit, valid = _split_tail_months(self.groups, sum(self.groups))
+        assert (seen["group"], seen["eval_group"]) == (fit, [valid])
+        assert (seen["n"], seen["n_valid"]) == (sum(fit), sum(valid))
+        assert seen["metric"] == "ndcg@32"
+        assert 1 <= iters[0] <= 60
+
+    def test_months_stops_early_and_records_the_number_of_trees(self):
+        """止まった回は、記録した本数＝予測に使う木の本数（0 始まりの番号のままだと 1 本ずれる）。"""
+        import xgboost as xgb
+        models = []
+        orig = xgb.XGBRanker.fit
+
+        def keep(self, *a, **kw):
+            models.append(self)
+            return orig(self, *a, **kw)
+
+        with patch.object(xgb.XGBRanker, "fit", keep):
+            yhat, iters = self._run(params={"objective": "rank:ndcg", "n_estimators": 400,
+                                            "early_stopping_rounds": 5}, early_stopping_split="months")
+        assert iters[0] < 400
+        X = np.array([s[0] for s in _flat_train([25], seed=99)])
+        assert yhat == models[0].predict(X, iteration_range=(0, iters[0])).tolist()
+
+    def test_single_training_month_falls_back_to_fixed_length(self):
+        _yhat, iters = self._run([60], params={"objective": "rank:ndcg"}, early_stopping_split="months")
+        assert iters == [60]
+
+    def test_pairwise_with_months_is_rejected_before_training(self):
+        """学習関数を作る時点で止める。中で落ちると walk-forward が fold を捨て、期が黙って減る。"""
+        with pytest.raises(ValueError, match="rank:ndcg"):
+            _make_xgb_rank_fit_predict(_XGB_PARAMS, [], early_stopping_split="months")
+
+    def test_unknown_split_is_rejected(self):
+        with pytest.raises(ValueError, match="early_stopping_split"):
+            _make_xgb_rank_fit_predict(_XGB_PARAMS, [], early_stopping_split="rows")
+
+    def test_no_fold_is_lost_in_walk_forward(self):
+        """`months` でも、既定と同じ期数の OOF が出る（例外で捨てられた fold が無い）。"""
+        folds = {}
+        for split in ("none", "months"):
+            cb = _make_xgb_rank_fit_predict(dict(_XGB_PARAMS, objective="rank:ndcg"), [],
+                                            early_stopping_split=split)
+            _f, resid = walk_forward_cv_monthly(
+                _synthetic_samples(), ["f0", "f1", "f2", "f3"], min_train_months=6, step_months=3,
+                return_residuals=True, fit_predict=cb, embargo_months=0, pass_train_groups=True)
+            folds[split] = {ym: len(v) for ym, v in resid.items()}
+        assert folds["none"] == folds["months"] and len(folds["none"]) == 3
+
+
+class TestEarlyStoppingParam(TestExecuteSmokeRank):
+    """設定が `execute` から学習関数まで届くか（DB モック）。"""
+
+    # 親のテストは親のクラスで回る。ここでは受け渡しだけを見る
+    test_execute_returns_ranker_model_type = None
+    test_execute_does_not_persist_producer = None
+    test_execute_oof_has_rank_ic = None
+
+    def _execute(self, **overrides):
+        db, prices_by_co, fin_by_co, companies = self._make_db()
+        with patch("plugins.macro_gbdt.load_data", return_value=(prices_by_co, fin_by_co, companies)), \
+             patch("plugins.macro_gbdt.preload_macro", return_value={}), \
+             patch("plugins.macro_gbdt.get_producer_scores", return_value={}):
+            return plugin.execute(self._make_params(use_macro=False, **overrides), db)
+
+    def test_default_is_none(self):
+        assert self._make_params()["early_stopping_split"] == "none"
+
+    def test_split_reaches_the_fit_predict(self):
+        import plugins.macro_gbdt_rank as mr
+        with patch.object(mr, "_make_xgb_rank_fit_predict", wraps=_make_xgb_rank_fit_predict) as spy:
+            self._execute(objective="rank:ndcg", early_stopping_split="months")
+        assert spy.call_args.kwargs == {"early_stopping_split": "months"}
+
+    def test_rejected_combination_fails_the_run(self):
+        """既定の目的関数のまま `months` を選ぶと、結果を返さずに失敗する。"""
+        with pytest.raises(ValueError, match="rank:ndcg"):
+            self._execute(early_stopping_split="months")
