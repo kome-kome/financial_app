@@ -51,10 +51,9 @@ from .macro_snapshots import (
     conformal_bucket_halfwidths,
     conformal_halfwidth_for,
     display_ordering_for,
+    r3_buckets,
+    r3_for,
     value_sources_for,
-)
-from .macro_risk_return import (
-    MacroRiskReturnPlugin as _M1,
 )
 
 # ── 経済符号の事前知識（monotone_constraints・Issue #366）───────────────────────
@@ -1012,15 +1011,14 @@ class MacroGbdtPlugin(AnalysisPlugin):
             "ols_baseline": _cv_summary(cv_folds_ols),
         }
 
-        # ── R3 バケット CV-RMSE（M-1 と同一ロジック・_M1 の staticmethod を共有）─
-        m1_inst = _M1()
-        r3_data = m1_inst._compute_r3_buckets(cv_residuals_xgb, sample_meta_by_ym)
+        # ── R3 バケット CV-RMSE（M-1・M-6・M-7 と同じ関数）─────────────────────
+        r3_data = r3_buckets(cv_residuals_xgb, sample_meta_by_ym)
 
         # ── コンフォーマル区間半幅 r1_prime（確実性軸・Issue #365）────────────────
         # XGBoost は OLS 予測SE を持たないため、無リーク OOF 残差 |resid| の τ 分位を
         # (業種×サイズ)/業種/global 粒度で集計し per-stock の区間半幅とする（分割コンフォーマル・
         # Lei et al. 2018）。r3_data と同一の残差・メタから算出
-        # （R3=√平均二乗残差=リスク軸／r1_prime=|resid| τ分位=確実性軸で役割は別）。
+        # （R3=√平均二乗残差=表示と足切り／r1_prime=|resid| τ分位=確実性軸で役割は別）。
         conformal_data = conformal_bucket_halfwidths(cv_residuals_xgb, sample_meta_by_ym)
 
         # ── 最終モデル（全データで学習）─────────────────────────────────────
@@ -1090,7 +1088,7 @@ class MacroGbdtPlugin(AnalysisPlugin):
             price_rows = prices_by_co.get(edinet_code, [])
             snap_date  = info["snap_date"]
             r2 = _realized_vol(price_rows, snap_date, weeks=52)
-            r3 = m1_inst._r3_for(info.get("industry"), info.get("size"), r3_data)
+            r3 = r3_for(info.get("industry"), info.get("size"), r3_data)
             # r1_prime = コンフォーマル区間半幅（確実性軸・Issue #365）。XGBoost は OLS 予測SE を
             # 持たないため OOF 残差の τ 分位で代替する。
             r1p = conformal_halfwidth_for(info.get("industry"), info.get("size"), conformal_data)

@@ -4,18 +4,26 @@ M-2（macro_gbdt）に確実性軸 r1_prime を与える分割コンフォーマ
   - conformal_bucket_halfwidths: OOF 残差 |resid| の τ 分位をバケット粒度で集計
   - conformal_halfwidth_for: bucket→sector→global フォールバック解決
   - oof_backtest の honest walk-forward 被覆診断（interval_coverage）
+
+R3 と共有する部分（サイズ三分位の境目）と、共通部の import の向きもここで縛る。
 """
+import ast
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 import pytest
 
+from plugins import list_plugins
 from plugins.macro_snapshots import (
     conformal_bucket_halfwidths,
     conformal_halfwidth_for,
     oof_backtest,
+    r3_buckets,
     CONFORMAL_TAU,
 )
+
+PLUGINS = Path(__file__).resolve().parents[1] / "plugins"
 
 
 def _resid(vals):
@@ -59,6 +67,48 @@ class TestBucketHalfwidths:
         meta = {"2020-01": [("X", 10)] * 30}
         d = conformal_bucket_halfwidths(res, meta)
         assert d["tau"] == CONFORMAL_TAU
+
+
+class TestSizeThresholdMonths:
+    def test_r3_and_r1_prime_draw_the_size_line_from_different_months(self):
+        """サイズ三分位の境目は、R3 が残差のある月だけ・r1_prime が全部の月から決める。
+
+        計算が 2 か所に複製されていたころは「同一」と書かれていて、違いに気づけなかった。そろえると画面の値が
+        変わるので、変えるときに分かって変えられるよう値で固定する。"""
+        meta = {"2020-01": [("X", 1.0), ("X", 2.0), ("X", 3.0)],     # 残差の無い月
+                "2020-02": [("X", 10.0), ("X", 20.0), ("X", 30.0)]}
+        res = {"2020-02": _resid([0.1, 0.2, 0.3])}
+        assert r3_buckets(res, meta)["thresholds"] == (20.0, 30.0)
+        assert conformal_bucket_halfwidths(res, meta)["thresholds"] == (3.0, 20.0)
+
+
+def _imported_names(path: Path) -> set[str]:
+    """ファイルが import しているモジュールと名前（相対 import・関数の中の import も拾う）。"""
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            found.update(a.name.rsplit(".", 1)[-1] for a in node.names)
+            if isinstance(node, ast.ImportFrom) and node.module:
+                found.add(node.module.rsplit(".", 1)[-1])
+    return found
+
+
+class TestImportDirection:
+    """計算を共有する向きは「モデル → macro_snapshots」だけ（ADR-0003 決定 3）。
+
+    本番の M-2・M-6 は R3 の計算のためだけに比較用の M-1 を import していて、M-1 を直す・外すと本番が一緒に
+    壊れる形だった。逆戻りしてもほかのテストは落ちないので、ここで照合する。M-4（退役）は M-1 を基底として
+    `get_plugin` で回すので当たらない。"""
+
+    def test_no_plugin_imports_m1(self):
+        users = [p.name for p in sorted(PLUGINS.glob("*.py")) if "macro_risk_return" in _imported_names(p)]
+        assert users == [], f"共有する計算は M-1 ではなく macro_snapshots.py へ置く: {users}"
+
+    def test_shared_module_imports_no_model(self):
+        # 予測モデル（M-1〜M-7）だけを見る。net_cash_analysis の式を借りるのは可（式の写しを作らないため）
+        models = {type(p).__module__.rsplit(".", 1)[-1] for p in list_plugins() if p.name.startswith("macro_")}
+        assert {"macro_risk_return", "macro_gbdt", "macro_enet"} <= models
+        assert _imported_names(PLUGINS / "macro_snapshots.py") & models == set()
 
 
 class TestOofCoverage:

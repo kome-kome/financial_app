@@ -764,13 +764,20 @@ class TestExecuteSmoke:
         """R1（確実性軸）= コンフォーマル区間半幅（Issue #365）。OLS 予測SE の代替。
 
         XGBoost は閉形式の予測SE を持たないため、OOF 残差 |resid| の τ 分位（区間半幅）で
-        r1 を埋める。非負・有限（None もフォールバック不能時は許容）であることを確認する。"""
+        r1 を埋める。非負・有限（None もフォールバック不能時は許容）であることを確認する。
+        同じ実行で、R3 が評価（oof_backtest）と同じ OOF 残差から作られていることも値で確かめる。"""
         db, prices_by_co, fin_by_co, companies = self._make_db()
         params = self._make_params(use_macro=False)
+        evaluated = {}
+
+        def _spy_oof(resid, **kw):
+            evaluated.update(resid)
+            return oof_backtest(resid, **kw)
 
         with patch("plugins.macro_gbdt.load_data", return_value=(prices_by_co, fin_by_co, companies)), \
              patch("plugins.macro_gbdt.preload_macro", return_value={}), \
-             patch("plugins.macro_gbdt.get_producer_scores", return_value={}):
+             patch("plugins.macro_gbdt.get_producer_scores", return_value={}), \
+             patch("plugins.macro_gbdt.oof_backtest", _spy_oof):
             result = plugin.execute(params, db)
 
         r1s = [item.get("r1") for item in result["results"]]
@@ -778,6 +785,13 @@ class TestExecuteSmoke:
         assert any(v is not None for v in r1s), "r1（コンフォーマル区間半幅）が全社 None"
         for v in r1s:
             assert v is None or (isinstance(v, float) and v >= 0.0), f"r1 が不正な区間半幅: {v}"
+
+        # この検体は 1 業種・同じ総資産＝全社が同じバケットなので、R3 は全残差の √平均二乗残差になる。
+        errs = [y - yhat for pairs in evaluated.values() for yhat, y in pairs]
+        expected = math.sqrt(sum(e * e for e in errs) / len(errs))
+        r3s = [item["r3"] for item in result["results"]]
+        assert expected > 1e-5 and len(r3s) == 4
+        assert r3s == pytest.approx([expected] * 4, abs=1e-6)
 
     def test_execute_with_partial_macro_nan(self):
         """マクロ一部欠損（NaN）でも execute が end-to-end（XGB CV・OLS baseline・最終fit

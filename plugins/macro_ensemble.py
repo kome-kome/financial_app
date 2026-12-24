@@ -51,6 +51,7 @@ from .macro_snapshots import (
     build_snapshots,
     oof_backtest,
     get_producer_scores,
+    r3_buckets,
     to_date_str,
     tradable_results,
     tradable_snapshot_asof,
@@ -464,7 +465,7 @@ class MacroEnsemblePlugin(AnalysisPlugin):
     def _current_mu_m1(self, ctx, prices_by_co) -> dict:
         """M-1 の最終 OLS を全データで学習し現在μ̂ {ec: mu_raw} を返す（DBテーブル無いため自前）。"""
         m1 = ctx["inst"]
-        r3_data = m1._compute_r3_buckets(ctx["resid"], ctx["meta"])  # r3 は結果に載るが μ̂ に非依存
+        r3_data = r3_buckets(ctx["resid"], ctx["meta"])             # r3 は結果に載るが μ̂ に非依存
         fit = m1._fit_final(ctx["s_sel"], ctx["n_sel"])             # (beta, win, norm, y_mu, y_sd, XtXinv, sigma2)
         items = m1._score_companies(ctx["cur"], ctx["sel_idx"], ctx["n_sel"], *fit,
                                     prices_by_co, r3_data)

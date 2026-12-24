@@ -48,12 +48,13 @@ from .macro_snapshots import (
     load_weekly_prices_chunked,
     oof_backtest,
     preload_macro,
+    r3_buckets,
+    r3_for,
     to_date_str,
     tradable_results,
     tradable_snapshot_asof,
     value_sources_for,
 )
-from .macro_risk_return import MacroRiskReturnPlugin as _M1
 from .utils import walk_forward_cv_monthly
 
 logger = logging.getLogger(__name__)
@@ -416,8 +417,7 @@ class MacroTransformerPlugin(AnalysisPlugin):
                     if codes_cur else [])
 
         # ── リスク軸（M-6 と同一ヘルパーを共有）────────────────────────────
-        m1_inst = _M1()
-        r3_data = m1_inst._compute_r3_buckets(cv_residuals, sample_meta_by_ym)
+        r3_data = r3_buckets(cv_residuals, sample_meta_by_ym)
         conformal_data = conformal_bucket_halfwidths(cv_residuals, sample_meta_by_ym)
         try:
             macro_beta_producer = get_producer_scores(db)
@@ -428,7 +428,7 @@ class MacroTransformerPlugin(AnalysisPlugin):
         for j, edinet_code in enumerate(codes_cur):
             _, info = current_snaps[edinet_code]
             r2 = _realized_vol(prices_by_co.get(edinet_code, []), info["snap_date"], weeks=52)
-            r3 = m1_inst._r3_for(info.get("industry"), info.get("size"), r3_data)
+            r3 = r3_for(info.get("industry"), info.get("size"), r3_data)
             r1p = conformal_halfwidth_for(info.get("industry"), info.get("size"), conformal_data)
             prod = macro_beta_producer.get(edinet_code)
             raw_items.append({

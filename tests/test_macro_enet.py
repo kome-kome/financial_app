@@ -781,7 +781,7 @@ class TestSizeNeutralInExecute:
 
         seen: dict = {}
         real_neutralize, real_oof = me.neutralize_size_by_ym, me.oof_backtest
-        real_conf = me.conformal_bucket_halfwidths
+        real_conf, real_r3 = me.conformal_bucket_halfwidths, me.r3_buckets
 
         def _spy_neutralize(resid, meta, logcap):
             out = real_neutralize(resid, meta, logcap)
@@ -797,14 +797,20 @@ class TestSizeNeutralInExecute:
             seen["conf_in"] = resid
             return real_conf(resid, meta, *a, **kw)
 
+        def _spy_r3(resid, meta):
+            seen["r3_in"] = resid
+            return real_r3(resid, meta)
+
         stack = ExitStack()
         stack.enter_context(patch("plugins.macro_enet.neutralize_size_by_ym", _spy_neutralize))
         stack.enter_context(patch("plugins.macro_enet.oof_backtest", _spy_oof))
         stack.enter_context(patch("plugins.macro_enet.conformal_bucket_halfwidths", _spy_conf))
+        stack.enter_context(patch("plugins.macro_enet.r3_buckets", _spy_r3))
         res, _ = _run_sized(_params(use_macro=False), spies=stack)
         assert seen["neutral"], "OOF が空（検体が CV を1回も回していない）"
         assert seen["oof_in"] is seen["neutral"]
         assert seen["conf_in"] is seen["neutral"]
+        assert seen["r3_in"] is seen["neutral"]
         assert res["size_neutral"]["oof_rows_without_cap"] == 0
         assert sum(len(v) for v in seen["neutral"].values()) == sum(len(v) for v in seen["raw"].values())
 

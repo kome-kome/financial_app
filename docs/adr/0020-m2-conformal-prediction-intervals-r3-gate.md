@@ -39,3 +39,12 @@ XGBoost は OLS のような閉形式の予測 SE を持たない。素朴な qu
 
 - Lei, J., G'Sell, M., Rinaldo, A., Tibshirani, R.J. & Wasserman, L. (2018). "Distribution-Free Predictive Inference for Regression." *JASA*, 113(523), 1094–1111. https://doi.org/10.1080/01621459.2017.1307116
 - Koenker, R. & Bassett, G. (1978). "Regression Quantiles." *Econometrica*, 46(1), 33–50. https://doi.org/10.2307/1913643
+
+## 追記（2026-12-24）: 三分位の計算は複製をやめ、R3 ごと共通部へ移した
+
+決定 1 の最後の項（三分位のロジックを `macro_snapshots` の中に複製する）を、次の形に替えた。
+
+- R3 の計算（`_compute_r3_buckets`・`_r3_for`・`_size_bucket`）を M-1 のクラスから `macro_snapshots.py` の関数（`r3_buckets`・`r3_for`・`_size_bucket`）へ移した。M-1・M-2・M-4・M-6・M-7 と `r1_prime` の計算が同じ関数を使う。
+- **理由**: 複製は M-1 への上向きの依存を避けるためだったが、R3 の本体は M-1 に残っていたので、本番の M-2・M-6 と比較用の M-7 が R3 のために M-1 を import していた（ADR-0003 決定 3 の「M-2→M-1 結合ゼロ」と逆）。M-1 を直す・外すと本番が一緒に壊れうる形だった。
+- **複製は「同一挙動」ではなかった**: サイズ三分位の境目を決める月が、R3 は残差のある月だけ、`r1_prime` は全部の月だった。値を変えないため、この違いは引数として残し、`tests/test_conformal.py` で値を固定した。そろえるかどうかは決めていない（そろえると画面の値が変わる。`r1_prime` も R3 も買い候補・売り候補の並びには使わない）。
+- **値は変わらない**: 旧実装と新実装に同じ乱数の検体 500 組を渡し、R3 と `r1_prime` の 104,320 個（値なし 20,320 個を含む）がすべて一致した。

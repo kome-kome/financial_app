@@ -13,6 +13,7 @@ from plugins.macro_risk_return import (
     _realized_vol,
     _macro_from_cache,
 )
+from plugins.macro_snapshots import _size_bucket, r3_buckets, r3_for
 from plugins.utils import coerce_params
 
 
@@ -456,18 +457,15 @@ class TestSelectMacroFeatures:
 
 class TestR3Buckets:
 
-    def setup_method(self):
-        self.plugin = MacroRiskReturnPlugin()
-
     def test_size_bucket(self):
         th = (50.0, 100.0)
-        assert self.plugin._size_bucket(10, th) == "S"
-        assert self.plugin._size_bucket(70, th) == "M"
-        assert self.plugin._size_bucket(150, th) == "L"
+        assert _size_bucket(10, th) == "S"
+        assert _size_bucket(70, th) == "M"
+        assert _size_bucket(150, th) == "L"
         # 欠損・閾値なし・非正は None
-        assert self.plugin._size_bucket(None, th) is None
-        assert self.plugin._size_bucket(10, None) is None
-        assert self.plugin._size_bucket(0, th) is None
+        assert _size_bucket(None, th) is None
+        assert _size_bucket(10, None) is None
+        assert _size_bucket(0, th) is None
 
     def test_bucket_rmse_by_sector_size(self):
         """セクター×サイズ三分位ごとに残差 RMSE が分離して算出される。"""
@@ -476,12 +474,12 @@ class TestR3Buckets:
             for _ in range(6):
                 residuals.append((0.0, err))   # (yhat, ytrue) → 残差 = err
                 metas.append(("A", size))
-        r3 = self.plugin._compute_r3_buckets({"2024-01": residuals}, {"2024-01": metas})
+        r3 = r3_buckets({"2024-01": residuals}, {"2024-01": metas})
 
         assert r3["thresholds"] == (50.0, 100.0)  # size 1→S / 50→M / 100→L
-        assert self.plugin._r3_for("A", 1.0, r3) == pytest.approx(0.1)
-        assert self.plugin._r3_for("A", 50.0, r3) == pytest.approx(0.2)
-        assert self.plugin._r3_for("A", 100.0, r3) == pytest.approx(0.3)
+        assert r3_for("A", 1.0, r3) == pytest.approx(0.1)
+        assert r3_for("A", 50.0, r3) == pytest.approx(0.2)
+        assert r3_for("A", 100.0, r3) == pytest.approx(0.3)
 
     def test_fallback_hierarchy(self):
         """小標本バケットは sector→global へフォールバックする。"""
@@ -490,17 +488,17 @@ class TestR3Buckets:
             residuals.append((0.0, 0.1)); metas.append(("A", 10.0))
         for _ in range(2):  # sector Z: バケットもセクターも標本不足（<5）
             residuals.append((0.0, 0.5)); metas.append(("Z", 10.0))
-        r3 = self.plugin._compute_r3_buckets({"2024-01": residuals}, {"2024-01": metas})
+        r3 = r3_buckets({"2024-01": residuals}, {"2024-01": metas})
 
-        assert self.plugin._r3_for("A", 10.0, r3) == pytest.approx(0.1)
+        assert r3_for("A", 10.0, r3) == pytest.approx(0.1)
         expected_global = math.sqrt((6 * 0.1 ** 2 + 2 * 0.5 ** 2) / 8)
-        assert self.plugin._r3_for("Z", 10.0, r3) == pytest.approx(expected_global)
+        assert r3_for("Z", 10.0, r3) == pytest.approx(expected_global)
 
     def test_no_residuals_returns_none(self):
         """残差ゼロ件なら R3 は None（global も空）。"""
-        r3 = self.plugin._compute_r3_buckets({}, {})
+        r3 = r3_buckets({}, {})
         assert r3["thresholds"] is None
-        assert self.plugin._r3_for("A", 10.0, r3) is None
+        assert r3_for("A", 10.0, r3) is None
 
 
 # ── execute（モック DB で統合確認）────────────────────────────────────────────
