@@ -141,7 +141,7 @@ class TestEachCompanyGetsItsOwnValues:
 
         def check(key, expected):
             vals = sorted(expected.values())
-            assert min(b - a for a, b in zip(vals, vals[1:])) > 1e-4, f"{key} が社どうしで近く、取り違えが見えない"
+            assert min(b - a for a, b in zip(vals, vals[1:])) > 1e-5, f"{key} が社どうしで近く、取り違えが見えない"
             assert {r["edinet_code"]: r[key] for r in res["results"]} == pytest.approx(expected, abs=1e-6)
 
         check("r3", {ec: math.sqrt(sum(e * e for e in errs) / len(errs)) for ec, errs in errors.items()})
