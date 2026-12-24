@@ -1400,9 +1400,8 @@ JOBS: dict[str, Job] = {
     "measure:model-scoreboard": Job(
         name="model_scoreboard",
         argv=("{python}", "-m", "scripts.model_scoreboard",
-              "--allow-full-pull", "--refresh-cache",
               "--prereg", "docs/prereg/model-scoreboard.md",
-              "--prereg-sha", "aeafd0fa1b9ef7bcc3580248a77b6914eff99b9cf1c278fe7078ad6501e5483c"),
+              "--prereg-sha", "344d900c36de92aa10c60258b432ae1d366b40ab7ce8590b70f97a48813e4d59"),
         why="M-1・M-4・M-5（学習の止め方を直した版）・M-7 を、単純な基準線・M-6 と同じ社・同じ期の rank-IC と上位10社超過で"
             "並べ、復帰の審査へ進めてよいモデルがあるかを見る（#1581・ADR-0092）。モデルの状態も買い方も変えない。凍結値が"
             "合わなければ exit 2、モデルの失敗・期や行の欠けは exit 3（判定しない）。結果は scripts/.cache/model_scoreboard.json。",

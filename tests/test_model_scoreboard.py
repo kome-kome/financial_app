@@ -258,6 +258,55 @@ class TestWiring:
         assert {k: m5[k] for k in m2} == m2 and set(m5) - set(m2) == {"objective", "early_stopping_split"}
 
 
+class TestLoadPanel:
+    class Db:
+        commits = 0
+
+        def commit(self):
+            self.commits += 1
+
+    @pytest.fixture
+    def loaded(self, monkeypatch):
+        import plugins.macro_snapshots as ms
+        seen: dict = {}
+        prices = {f"E{i}": [ms._WEEKLY_PX("2026-12-18", 100.0 + i, None)] for i in range(5)}
+
+        def load_data(db, with_volume=True):
+            seen["with_volume"] = with_volume
+            return prices, {"E0": []}, {"E0": object()}
+
+        def preload_macro(db, prices_by_co, names):
+            seen["prices"], seen["names"] = prices_by_co, names
+            return {"x": {}}
+        monkeypatch.setattr(ms, "load_data", load_data)
+        monkeypatch.setattr(ms, "preload_macro", preload_macro)
+        return prices, seen
+
+    def test_the_production_loader_is_used_as_is(self, loaded):
+        """日付は本番と同じ最後の営業日のまま渡す（月曜に直すと月末の週がずれ、M-7 の照合で止まる）。"""
+        prices, seen = loaded
+        db = self.Db()
+        got = X.load_panel(db)
+        assert got[0] is prices and seen["with_volume"] is False and db.commits == 1
+
+    def test_every_model_finds_its_macro_series(self, loaded):
+        from plugins import get_plugin
+        from plugins.macro_transformer import _m6_panel_args
+        X.load_panel(self.Db())
+        names = loaded[1]["names"]
+        need = {n for m in (X.M2, X.M6) for n in get_plugin(m).params_schema()["macro_features"]["default"]}
+        assert need | set(_m6_panel_args()["macro_names"]) <= set(names) and len(names) == len(set(names))
+
+    def test_smoke_keeps_the_first_companies(self, loaded):
+        assert list(X.load_panel(self.Db(), 2)[0]) == ["E0", "E1"] == list(loaded[1]["prices"])
+
+    def test_no_prices_stops(self, monkeypatch):
+        import plugins.macro_snapshots as ms
+        monkeypatch.setattr(ms, "load_data", lambda db, with_volume=True: ({}, {}, {}))
+        with pytest.raises(X.InputMissing):
+            X.load_panel(self.Db())
+
+
 # ── CLI ─────────────────────────────────────────────────────────────────────────
 
 ARGS = ["--prereg", X.PREREG, "--prereg-sha", SHA]
@@ -280,8 +329,7 @@ def _report(judged=True) -> dict:
 
 @pytest.fixture
 def _no_panel(monkeypatch):
-    import scripts.ensemble_base_bakeoff as eb
-    monkeypatch.setattr(eb, "_load_panel", lambda args: ({}, {}, {}, {}))
+    monkeypatch.setattr(X, "load_panel", lambda db, smoke_companies=None: ({}, {}, {}, {}))
 
 
 class TestCli:
@@ -346,5 +394,4 @@ class TestDaytimeJob:
     def test_job_argv_is_accepted_by_the_script(self):
         argv = self.JOB.argv
         assert argv[1:3] == ("-m", "scripts.model_scoreboard")
-        args = X.build_parser().parse_args(list(argv[3:]))
-        assert args.allow_full_pull and args.refresh_cache and not args.smoke
+        assert not X.build_parser().parse_args(list(argv[3:])).smoke

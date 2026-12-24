@@ -11,6 +11,9 @@
 
 ## 手続き
 
+- **パネル**: 本番のモデルと同じ読み込み（`load_panel` → `plugins.macro_snapshots.load_data`）。ほかの計測道具が使う
+  `ensemble_base_bakeoff._load_panel` は日付に週の月曜を入れるので、月末の週が本番と 1 週ずれる月があり、本番と同じ日付で
+  照合する M-7 が止まる
 - **共通域**: M-4（3 基底）の共通 (ym, 社) 域と test 月。M-1・M-6 の予測と M-4 の統合予測もこの 1 回から取る
 - **M-2・M-5・M-7**: 単体の手続きのまま回し、test 月だけを共通域へそろえる（`oof_rows_with_params`）。M-4 の中で回る M-2 は
   使わない——検証の取り方と単調制約が本番の M-2 と違い、同じ `execute` を通る M-5 と公平に比べられない
@@ -28,9 +31,8 @@ DB へは書かない（どの実行も `tuning_dry_run` の内側）。日中�
 終了コード: 0 = 完了 / 2 = 事前登録の不一致 / 3 = 入力がそろわない・共通の期が足りない（判定しない）。
 
 実行:
-    python -m scripts.model_scoreboard --allow-full-pull --refresh-cache \\
-        --prereg docs/prereg/model-scoreboard.md --prereg-sha <凍結値>
-    python -m scripts.model_scoreboard --smoke --allow-full-pull --prereg ... --prereg-sha ...
+    python -m scripts.model_scoreboard --prereg docs/prereg/model-scoreboard.md --prereg-sha <凍結値>
+    python -m scripts.model_scoreboard --smoke --prereg ... --prereg-sha ...
         # 動作確認。**成績は画面にも JSON にも出さない**（測る前に成績を見ないため）
 """
 from __future__ import annotations
@@ -188,6 +190,31 @@ def judge(preds: dict[str, dict], production: dict, y: dict, order: dict, flat: 
 
 # ── 実行 ────────────────────────────────────────────────────────────────────────
 
+def load_panel(db, smoke_companies: Optional[int] = None) -> tuple:
+    """全モデルが共有するパネル `(株価, 財務, 会社, マクロ)` を、本番のモデルと同じ読み込みで作る。
+
+    中間のキャッシュ（`scripts/.cache`）は通さない——世代の印が無く、古い断面を黙って返す。マクロは、パネルを作る
+    どのモデルが読む系列も入るように、既定の和集合を読む（足りない系列は欠測として黙って進む）。
+    """
+    from plugins import get_plugin
+    from plugins.macro_snapshots import load_data, preload_macro
+    from plugins.utils import coerce_params
+
+    prices, fin, companies = load_data(db, with_volume=False)
+    if not prices:
+        raise InputMissing("週次株価が無い")
+    if smoke_companies is not None:
+        prices = dict(list(prices.items())[:smoke_companies])
+    names: dict[str, None] = {}
+    for model in (M1, M2, M6):
+        p = coerce_params(get_plugin(model).params_schema(), {})
+        names.update(dict.fromkeys(p["macro_features"] if p["use_macro"] else []))
+    macro = preload_macro(db, prices, list(names)) if names else {}
+    db.commit()                    # 長い計算の間、読み取りのトランザクションを開いたままにしない
+    print(f"[scoreboard] パネル: 株価 {len(prices)} 社・財務 {len(fin)} 社・マクロ {len(names)} 系列", flush=True)
+    return prices, fin, companies, macro
+
+
 @contextmanager
 def capture_flat_m6(store: dict):
     """M-4 の M-6 のレグで、規模の中立化の**前**の予測を見て、見た期を `store["seen"]`、全社で同じ期を
@@ -331,9 +358,6 @@ def build_parser() -> argparse.ArgumentParser:
     prereg.add_arguments(ap)
     ap.add_argument("--smoke", action="store_true", help="企業を絞った動作確認（成績は出さない・判定しない）")
     ap.add_argument("--smoke-companies", type=int, default=120)
-    ap.add_argument("--allow-full-pull", action="store_true",
-                    help="週次株価キャッシュが無い場合に本番フル pull を許可する")
-    ap.add_argument("--refresh-cache", action="store_true", help="キャッシュを無視して再取得")
     ap.add_argument("--out", default=None, help="結果の JSON（既定は --smoke で別のファイル）")
     return ap
 
@@ -348,13 +372,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return prereg.EXIT_MISMATCH
 
     from database import SessionLocal
-    from scripts._cache import set_refresh
-    from scripts.ensemble_base_bakeoff import _load_panel
 
-    set_refresh(args.refresh_cache)
-    panel = _load_panel(args)
     db = SessionLocal()
     try:
+        panel = load_panel(db, args.smoke_companies if args.smoke else None)
         rep = run(panel, db, quiet=args.smoke)
     except InputMissing as e:
         print(f"[scoreboard] NG: {e}（判定しない）", file=sys.stderr)
