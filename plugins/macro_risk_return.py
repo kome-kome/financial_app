@@ -14,11 +14,10 @@ M-1 マクロ・リスク-リターン推奨プラグイン（Phase B）
              それらの交差項（全て無次元）
 
 共有ロジックは macro_snapshots.py に集約（ADR-0003 §3）。
-本モジュールは: BIC 特徴量選択・最終 OLS フィット・R3・スコアリング・プラグイン本体を保有。
+本モジュールは: BIC 特徴量選択・最終 OLS フィット・スコアリング・プラグイン本体を保有。
 """
 import math
 import statistics
-from collections import defaultdict
 from typing import Any
 
 import numpy as np
@@ -50,11 +49,11 @@ from .macro_snapshots import (
     oof_backtest,
     build_oof_meta,
     display_ordering_for,
+    r3_buckets,
+    r3_for,
     shared_cache_get_or_compute,
     tradable_results,
 )
-# R3（セクター×サイズ別 CV-RMSE）でバケットを採用する最小残差数。
-R3_MIN_BUCKET_N = 5
 
 
 def _pareto_frontier(
@@ -426,7 +425,7 @@ class MacroRiskReturnPlugin(AnalysisPlugin):
         }
 
         # --- R3: セクター×サイズ・バケット別の CV 残差 RMSE（モデル信頼性）---
-        r3_data = self._compute_r3_buckets(cv_residuals_by_ym, sample_meta_by_ym)
+        r3_data = r3_buckets(cv_residuals_by_ym, sample_meta_by_ym)
 
         # --- アウトオブサンプル検証（OOF）: 無リーク walk-forward 予測のモデル評価（ADR-0004）─
         # 既存「バックテスト」(/api/backtest) とは別概念。M-2/M-3 と同じ形（#272）。
@@ -591,78 +590,6 @@ class MacroRiskReturnPlugin(AnalysisPlugin):
 
         return beta, win_params, norm_params, y_mu, y_sd, XtX_inv, sigma2
 
-    # ── R3: セクター×サイズ・バケット別 CV-RMSE（モデル信頼性）──────────────────
-
-    @staticmethod
-    def _size_bucket(size: float | None, thresholds: tuple | None) -> str | None:
-        """総資産を S/M/L の三分位バケットへ割当てる。サイズ/閾値欠損は None。"""
-        if size is None or size <= 0 or thresholds is None:
-            return None
-        t1, t2 = thresholds
-        if size < t1:
-            return "S"
-        if size < t2:
-            return "M"
-        return "L"
-
-    def _compute_r3_buckets(self, residuals_by_ym: dict, meta_by_ym: dict) -> dict:
-        """walk-forward CV 残差を (sector, size三分位) バケットへ集計する。
-
-        返り値は二乗残差の累積 {(sector,bucket):[sse,n]} / {sector:[sse,n]} / [sse,n] と
-        三分位閾値。実 RMSE と粒度フォールバックは `_r3_for` が担う。
-        サイズ閾値は「残差を持つサンプル」の母集団から決め、現企業へも同閾値を適用する。
-        """
-        sizes = [
-            size
-            for ym in residuals_by_ym
-            for (_sector, size) in meta_by_ym.get(ym, [])
-            if size is not None and size > 0
-        ]
-        thresholds: tuple | None = None
-        if len(sizes) >= 3:
-            ss = sorted(sizes)
-            thresholds = (ss[len(ss) // 3], ss[2 * len(ss) // 3])
-
-        bucket: dict = defaultdict(lambda: [0.0, 0])
-        sector: dict = defaultdict(lambda: [0.0, 0])
-        glob = [0.0, 0]
-        for ym, resids in residuals_by_ym.items():
-            metas = meta_by_ym.get(ym, [])
-            for k, (yhat, ytrue) in enumerate(resids):
-                if k >= len(metas):
-                    break  # 添字対応が崩れた場合の安全策（通常は同長）
-                sec, size = metas[k]
-                e2 = (ytrue - yhat) ** 2
-                glob[0] += e2; glob[1] += 1
-                if sec:
-                    s = sector[sec]; s[0] += e2; s[1] += 1
-                    bkt = self._size_bucket(size, thresholds)
-                    if bkt is not None:
-                        b = bucket[(sec, bkt)]; b[0] += e2; b[1] += 1
-        return {
-            "bucket":     dict(bucket),
-            "sector":     dict(sector),
-            "global":     glob,
-            "thresholds": thresholds,
-        }
-
-    def _r3_for(self, sector: str | None, size: float | None, r3_data: dict) -> float | None:
-        """企業の (sector, size) から R3 = √(平均二乗残差) を返す。
-        (sector,bucket) → sector → global の順に、最小残差数を満たす最も細かい粒度を採用。"""
-        def _rmse(acc) -> float | None:
-            return math.sqrt(acc[0] / acc[1]) if (acc and acc[1] > 0) else None
-
-        bkt = self._size_bucket(size, r3_data.get("thresholds"))
-        if sector and bkt is not None:
-            acc = r3_data["bucket"].get((sector, bkt))
-            if acc and acc[1] >= R3_MIN_BUCKET_N:
-                return _rmse(acc)
-        if sector:
-            acc = r3_data["sector"].get(sector)
-            if acc and acc[1] >= R3_MIN_BUCKET_N:
-                return _rmse(acc)
-        return _rmse(r3_data.get("global"))
-
     # ── スコアリング ─────────────────────────────────────────────────────────
 
     def _score_companies(
@@ -708,7 +635,7 @@ class MacroRiskReturnPlugin(AnalysisPlugin):
             r2 = _realized_vol(price_rows, snap_date, weeks=52)
 
             # R3: セクター×サイズ・バケットの CV-RMSE（モデル信頼性・バケット解像度）
-            r3 = self._r3_for(info.get("industry"), info.get("size"), r3_data)
+            r3 = r3_for(info.get("industry"), info.get("size"), r3_data)
 
             raw_items.append({
                 "edinet_code":  edinet_code,

@@ -152,7 +152,7 @@ sink は **ContextVar**。`execute` のシグネチャは `(params, db)` に固�
 
 ## `plugins/macro_snapshots.py`
 
-M-1/M-2 共有スナップショット構築モジュール（ADR-0003 §3）。
+予測モデル（M-1〜M-7）の共通部（ADR-0003 決定 3・プラグインではない）。前半が読み込みと学習パネルの構築、後半（アウトオブサンプル検証の節から）が採点と信頼度。
 
 - **`_MACRO_MAP` 正本**（**#373 で ESRI 既収集の GDP 需要4項目＝民間消費/住宅投資/設備投資/公共投資を yoy で登録**＝追加収集ゼロ。四半期→月次 ffill のため週次変化が疎で M-3=DLM には不適・ADR-0012）。
 - **`FIN_BASE_OPTIONS`**（**#373 で accruals / delta_roe / delta_op_margin / z_roe_sec / z_op_margin_sec を追加＝1行追加で M-1/M-2 双方へ自動反映**）。
@@ -164,8 +164,9 @@ M-1/M-2 共有スナップショット構築モジュール（ADR-0003 §3）。
 - **`saved_mu_ranking`**（ADR-0088）: 保存済みの μ̂ を今買える社に絞って高い順に並べる＝画面の買い候補の並び。`/api/plugins/{name}/saved` と `sell_ranking.buy_candidates` が共有する（書き写すと、画面の買い候補と、売却から外す社がずれる）。
 - **`tradable_results`**（#806）: M 系（M-1/M-2/M-3/M-4/M-6）の `execute` が返す `results` を今買える社だけへ絞り、内訳 `untradable_excluded`（`delisted` / `stale` / `illiquid` / `pro_market` / `foreign_currency` / `fallback`）を返す。**永続化の後に掛ける**＝保存する μ̂ は全社のまま。判定は `database.non_tradable_breakdown`（`non_tradable_codes` に理由の札を付けるだけ）。全社が落ちたら全社を返して警告。画面は `analysis.js::_showUntradableNote` が結果本体の外に1行出す（本体は λ 変更で描き直されるため）。`tests/test_tradable_universe.py` の AST テストが5本の呼び出しを縛る。
 - **`oof_backtest`**（アウトオブサンプル検証ヘルパ・ADR-0004。`cost_bps` 往復コスト控除オプション＝Issue #316 で `long_short_spread_net` を併記、M-1/M-2/M-3 共通のため1関数で全モデルへ波及）。
+- **`r3_buckets` / `r3_for`**（R3）と **`conformal_bucket_halfwidths` / `conformal_halfwidth_for`**（`r1_prime`・ADR-0020）: どちらも OOF 残差を業種×サイズ三分位で集計し、バケット→業種→全体の順に使える粒度を採る。**サイズ三分位の境目を決める月が違う**（R3 は残差のある月だけ・`r1_prime` は全部の月）。
 
-M-2→M-1 結合ゼロ。
+予測モデルは M-1 を import しない（共有する計算はここに置く・ADR-0003 の「M-2→M-1 結合ゼロ」。`tests/test_conformal.py` が照合する）。
 
 **`shared_snapshot_cache()`**（`database.tuning_dry_run()` と対の `contextvars.ContextVar` パターン・ADR-0007 Update・Issue #298）: このコンテキスト内では `load_data`/`preload_macro`/`build_snapshots` の結果を小さい LRU（`_BoundedCache`・maxsize=8）でプロセス内キャッシュし、ハイパーパラメータに依存しない重複計算（DB全件ロード・スナップショット構築）を使い回す。コンテキスト未設定時（通常の `/api/plugins/{name}/run`）は常にフル計算。**利用者は2つ**——ハイパーパラメータ探索（候補間・#298/#304）と夜間スコア更新バッチ（モデル間・`nightly_scores.py`・#443。包まないとモデルを増やすたびに Supabase Egress が線形に増える）。#443 で `tuning_snapshot_cache` から改称（探索専用ではなくなったため）。
 
@@ -297,7 +298,7 @@ producer は共有 `macro_beta`（`read_producer_scores` は `macro_snapshots.ge
 - **自動実行**: 月次バッチ（`scripts/run_monthly.py` の `M7_STEP`・毎月1日・WSL2・#1342）が `scripts.refresh_producer --model macro_transformer` で作り直す（`HEAVY_AUTOMATION` は `local:scripts/run_monthly.py`・`PRODUCER_COVERAGE` は watched・鮮度は `max(macro_transformer_scores.created_at)`）。日中キューの `model:macro_transformer` は人が手で作り直すときの経路で、引数は月次と同じ（`tests/test_run_daytime.py` が照合）。事前登録の計測（#1316・2026-11-30）の判定は「比較用で据え置き」で、写し（`prediction_snapshots`）へは昇格するまで入れない
 - **所要（実測・2026-11-30・WSL2）**: M-7 の OOF 1 回は 14.9〜16.8 分（`measure:m7-transformer` の種 43・44）。画面のモデル比較は M-7 の分だけ約 15〜17 分伸びる見込み（画面では未計測）。`model:macro_transformer` の所要は `run_daytime.JOBS` の `measured_min` が唯一の源（2026-12-04 に実走から入れた）。月次の予算 `run_monthly.BUDGET_MIN[M7_STEP]` はこれとの余裕を `tests/test_run_monthly.py` が照合する
 
-依存先: `plugins/seq_transformer.py`, `plugins/weekly_sequences.py`, `plugins/macro_snapshots.py`, `plugins/macro_enet.py`（パネルの既定）, `plugins/macro_risk_return.py`（R3）
+依存先: `plugins/seq_transformer.py`, `plugins/weekly_sequences.py`, `plugins/macro_snapshots.py`, `plugins/macro_enet.py`（パネルの既定）
 
 ## `plugins/seq_transformer.py`
 

@@ -1,8 +1,14 @@
 """
-plugins/macro_snapshots.py — M-1/M-2 共有スナップショット構築モジュール（ADR-0003 §3）
+plugins/macro_snapshots.py — 予測モデル（M-1〜M-7）の共通部（ADR-0003 決定 3）
 
-M-1（macro_risk_return）と M-2（macro_gbdt）の共通面を集約し、M-2→M-1 の
-直接結合をゼロにする。utils.py の _MACRO_MAP 遅延 import 循環ハックも解消。
+プラグインではない（`plugin` を持たないので自動登録されない）。予測モデルがここを import し、ここはどの
+予測モデルも import しない。本番のモデルが比較用の M-1 を import すると M-1 の変更が本番に届くので、共有する計算は
+M-1 ではなくここに置く（向きは tests/test_conformal.py が照合する）。
+
+直す場所で、届くものが違う:
+  - 前半（アウトオブサンプル検証の節より前）＝読み込みと学習パネルの構築。直すと μ̂ が変わりうる
+  - 後半（その節から）＝採点と信頼度。その回の μ̂ は変わらないが、M-2・M-3 は探索が採点の値で設定を選ぶので、
+    次の探索から変わりうる
 
 正本として保有するもの:
   - FINANCIAL_LAG_DAYS / HORIZON_WEEKS
@@ -11,6 +17,7 @@ M-1（macro_risk_return）と M-2（macro_gbdt）の共通面を集約し、M-2�
   - スナップショット構築（build_snapshots / preload_macro / load_data）
   - リーク感応 helpers（_find_applicable_fin / _macro_from_cache / _realized_vol）
   - producer スコア（producer_scores / get_producer_scores）
+  - 採点（oof_backtest）と信頼度（r3_buckets / conformal_bucket_halfwidths）
 """
 import bisect
 import contextvars
@@ -1652,7 +1659,7 @@ def neutralize_size_by_ym(resid_by_ym: dict, meta_by_ym: dict,
     """OOF の残差 {ym: [(yhat, y), ...]} の予測を、月ごとに `neutralize_size` で補正する（#995）。
 
     `meta_by_ym` は `build_oof_meta` の形（[0] が edinet_code）、`logcap` は `log_market_cap_by_ym` の形。
-    **行は落とさず並びも保つ**（`_compute_r3_buckets`・`conformal_bucket_halfwidths` は残差と
+    **行は落とさず並びも保つ**（`r3_buckets`・`conformal_bucket_halfwidths` は残差と
     `sample_meta_by_ym` を index で突合する）。実現値は触らない。戻り値は `(補正後の残差, x の無い行数の合計)`。
     """
     out: dict[str, list] = {}
@@ -1737,7 +1744,7 @@ def _momentum(closes: list, dates: list, snap_idx: int, long_months: int) -> flo
     return math.log(short_cands[-1][1] / long_cands[-1][1])
 
 
-# ── スナップショット構築（M-1/M-2 共通。build_interactions=False で M-2 用）──
+# ── スナップショット構築（M-3 以外の予測モデルと macro_beta・factor premia が共有）──
 
 def build_snapshots(
     prices_by_co: dict,
@@ -1758,10 +1765,10 @@ def build_snapshots(
     return_no_future_rows: bool = False,
     value_sources: dict | None = None,
 ) -> tuple:
-    """M-1/M-2 共有スナップショット構築。
+    """月末ごとのスナップショット（学習パネル）と現在の断面を構築する。
 
     build_interactions=True（M-1 既定）: fin×macro 交差項を生成。
-    build_interactions=False（M-2）: 交差項なし＝同一母集団を保証しつつ特徴量を削減。
+    build_interactions=False（M-1 以外）: 交差項なし＝同一母集団を保証しつつ特徴量を削減。
 
     macro_nan_ok=False（既定・M-1）: マクロ特徴量が1つでも欠損したらスナップショットを破棄。
     macro_nan_ok=True（M-2 専用）: マクロ欠損を float('nan') として保持し企業を残す。
@@ -2158,7 +2165,7 @@ def get_producer_scores(db: Any, macro_snapshot: dict | None = None) -> dict:
 # ── アウトオブサンプル検証（OOF）: 無リーク walk-forward 予測のモデル評価（ADR-0004）──
 # 既存「バックテスト」(/api/backtest・preset/as-of ポートフォリオ模擬) とは別概念。
 # こちらは「μ̂ が将来リターンを順序付けるか」を OOF 予測のみで評価する（再学習・追加価格取得なし）。
-# M-2（macro_gbdt）が使用。M-1 も同じ residuals を持つため後付け可能（共有ヘルパ・ADR-0004 §6）。
+# 全モデルが同じ関数で採点する（ADR-0004 §6）。
 
 def _avg_ranks(vals: list) -> list:
     """同順位を平均順位に割り当てた順位列（1始まり）を返す。"""
@@ -2229,7 +2236,7 @@ def build_oof_meta(stock_ids_by_ym: dict | None, sample_meta_by_ym: dict, yms) -
     """oof_backtest 用の {ym: [(stock_id, industry), ...]} を残差と同順で組む（Issue #368）。
 
     build_snapshots は samples_by_ym / sample_meta_by_ym / stock_ids_by_ym を同一サンプル順で
-    返し、walk_forward_cv_monthly の残差もその順序を保存する（_compute_r3_buckets や
+    返し、walk_forward_cv_monthly の残差もその順序を保存する（r3_buckets や
     macro_ensemble._align が依拠する既存契約）。よって index で 1:1 突合できる。
       sample_meta_by_ym[ym][j] = (industry, size)（build_snapshots 出力）。
       stock_ids_by_ym[ym][j]  = edinet_code（return_stock_ids=True 時・None 可＝ターンオーバー無効）。
@@ -2246,38 +2253,93 @@ def build_oof_meta(stock_ids_by_ym: dict | None, sample_meta_by_ym: dict, yms) -
     return meta
 
 
-# ── コンフォーマル予測区間（Issue #365・分割コンフォーマル）──────────────────
-# XGBoost（M-2）は OLS のような閉形式の予測 SE を持たない。代わりに無リーク
-# walk-forward OOF 残差の絶対値の τ 分位を区間半幅（r1_prime）とする分割コンフォーマル
-# （Lei et al. 2018, JASA DOI:10.1080/01621459.2017.1307116）で確実性軸を与える。
-# marginal 版（全銘柄一定半幅）では銘柄ごとの確実性の差が出ないため、既存 R3 バケット
-# （業種×サイズ三分位）条件付きで per-stock 化する（Koenker & Bassett 1978 の分位の
-# ノンパラ近似・ADR-0020）。バケット→業種→global の順に最小標本数を満たす最も細かい粒度を
-# 採用（_compute_r3_buckets / _r3_for と同一フォールバック規約）。
-CONFORMAL_TAU = 0.9          # 既定被覆水準（|resid| の 0.9 分位＝片側 90% を半幅とする）
-CONFORMAL_MIN_BUCKET = 20    # τ=0.9 分位が安定する最小 |resid| 標本数（未満は下位粒度へ）
+# ── 信頼度（R3 と r1_prime）: 予測の外れ方を業種×サイズごとに集計する ──────────────
+# どちらも無リーク walk-forward OOF 残差から作る。リスクの軸ではない（CONTEXT.md「結果リスクと信頼度の分離」）。
+#   R3       … √平均二乗残差。分析画面の表示と足切りゲートに使う（保存しない）
+#   r1_prime … |残差| の τ 分位＝分割コンフォーマルの区間半幅。producer の表へ保存する
+# バケット（業種×サイズ三分位）→業種→global の順に、最小標本数を満たす最も細かい粒度を採用する。
+#
+# **サイズ三分位の境目を決める月は 2 つで違う**: R3 は残差のある月（walk-forward のテスト月）の社だけ、
+# r1_prime は `meta_by_ym` の全部の月の社。そのため同じ社が違うバケットに入ることがある
+# （複製だったころは「同一」と書かれていた・ADR-0020 の 2026-12-24 追記）。
+R3_MIN_BUCKET_N = 5          # R3 でその粒度を採用する最小残差数（未満は下位粒度へ）
 
 
-def _conformal_size_thresholds(meta_by_ym: dict) -> tuple | None:
-    """meta_by_ym の (sector, size) から size 三分位閾値 (t1,t2) を返す。
-
-    ADR-0003 の階層（macro_snapshots が基盤・M-1/M-2 がその上）を保つため、
-    macro_risk_return._compute_r3_buckets と同一の三分位ロジックを本モジュール内に複製する
-    （M-1 への上向き依存を作らない）。"""
-    sizes = [size for ym in meta_by_ym for (_sec, size) in meta_by_ym.get(ym, [])
-             if size is not None and size > 0]
+def _size_thresholds(meta_by_ym: dict, yms) -> tuple | None:
+    """`yms` の月の (sector, size) から size 三分位閾値 (t1,t2) を返す（値が3つ未満なら None）。"""
+    sizes = sorted(size for ym in yms for (_sector, size) in meta_by_ym.get(ym, [])
+                   if size is not None and size > 0)
     if len(sizes) < 3:
         return None
-    ss = sorted(sizes)
-    return (ss[len(ss) // 3], ss[2 * len(ss) // 3])
+    return (sizes[len(sizes) // 3], sizes[2 * len(sizes) // 3])
 
 
-def _conformal_size_bucket(size, thresholds) -> str | None:
-    """総資産を S/M/L の三分位バケットへ（_M1._size_bucket と同一・欠損は None）。"""
+def _size_bucket(size: float | None, thresholds: tuple | None) -> str | None:
+    """総資産を S/M/L の三分位バケットへ割当てる。サイズ/閾値欠損は None。"""
     if size is None or size <= 0 or thresholds is None:
         return None
     t1, t2 = thresholds
     return "S" if size < t1 else ("M" if size < t2 else "L")
+
+
+def r3_buckets(residuals_by_ym: dict, meta_by_ym: dict) -> dict:
+    """OOF 残差を (sector, size三分位) バケットへ集計する（引数の形は `conformal_bucket_halfwidths` と同じ）。
+
+    返り値は二乗残差の累積 {(sector,bucket):[sse,n]} / {sector:[sse,n]} / [sse,n] と
+    三分位閾値。実 RMSE と粒度フォールバックは `r3_for` が担う。
+    サイズ閾値は「残差を持つサンプル」の母集団から決め、現企業へも同閾値を適用する。
+    """
+    thresholds = _size_thresholds(meta_by_ym, residuals_by_ym)
+    bucket: dict = defaultdict(lambda: [0.0, 0])
+    sector: dict = defaultdict(lambda: [0.0, 0])
+    glob = [0.0, 0]
+    for ym, resids in residuals_by_ym.items():
+        metas = meta_by_ym.get(ym, [])
+        for k, (yhat, ytrue) in enumerate(resids):
+            if k >= len(metas):
+                break  # 添字対応が崩れた場合の安全策（通常は同長）
+            sec, size = metas[k]
+            e2 = (ytrue - yhat) ** 2
+            glob[0] += e2; glob[1] += 1
+            if sec:
+                s = sector[sec]; s[0] += e2; s[1] += 1
+                bkt = _size_bucket(size, thresholds)
+                if bkt is not None:
+                    b = bucket[(sec, bkt)]; b[0] += e2; b[1] += 1
+    return {
+        "bucket":     dict(bucket),
+        "sector":     dict(sector),
+        "global":     glob,
+        "thresholds": thresholds,
+    }
+
+
+def r3_for(sector: str | None, size: float | None, r3_data: dict) -> float | None:
+    """企業の (sector, size) から R3 = √(平均二乗残差) を返す。
+    (sector,bucket) → sector → global の順に、最小残差数を満たす最も細かい粒度を採用。"""
+    def _rmse(acc) -> float | None:
+        return math.sqrt(acc[0] / acc[1]) if (acc and acc[1] > 0) else None
+
+    bkt = _size_bucket(size, r3_data.get("thresholds"))
+    if sector and bkt is not None:
+        acc = r3_data["bucket"].get((sector, bkt))
+        if acc and acc[1] >= R3_MIN_BUCKET_N:
+            return _rmse(acc)
+    if sector:
+        acc = r3_data["sector"].get(sector)
+        if acc and acc[1] >= R3_MIN_BUCKET_N:
+            return _rmse(acc)
+    return _rmse(r3_data.get("global"))
+
+
+# ── コンフォーマル予測区間（r1_prime・Issue #365・分割コンフォーマル）────────────
+# XGBoost（M-2）は OLS のような閉形式の予測 SE を持たない。代わりに無リーク
+# walk-forward OOF 残差の絶対値の τ 分位を区間半幅（r1_prime）とする分割コンフォーマル
+# （Lei et al. 2018, JASA DOI:10.1080/01621459.2017.1307116）で確実性軸を与える。
+# marginal 版（全銘柄一定半幅）では銘柄ごとの確実性の差が出ないため、業種×サイズ三分位の
+# バケット条件付きで per-stock 化する（Koenker & Bassett 1978 の分位のノンパラ近似・ADR-0020）。
+CONFORMAL_TAU = 0.9          # 既定被覆水準（|resid| の 0.9 分位＝片側 90% を半幅とする）
+CONFORMAL_MIN_BUCKET = 20    # τ=0.9 分位が安定する最小 |resid| 標本数（未満は下位粒度へ）
 
 
 def conformal_bucket_halfwidths(residuals_by_ym: dict, meta_by_ym: dict,
@@ -2290,7 +2352,7 @@ def conformal_bucket_halfwidths(residuals_by_ym: dict, meta_by_ym: dict,
     返り値: {"bucket":{(sec,bkt):hw}, "sector":{sec:hw}, "global":hw|None,
              "thresholds":(t1,t2)|None, "tau":tau}。半幅は該当粒度の標本数 >= min_bucket の
     ときのみ格納（未満は conformal_halfwidth_for が下位粒度へフォールバック）。"""
-    thresholds = _conformal_size_thresholds(meta_by_ym)
+    thresholds = _size_thresholds(meta_by_ym, meta_by_ym)   # 全部の月（R3 は残差のある月だけ）
     bkt_abs: dict = defaultdict(list)
     sec_abs: dict = defaultdict(list)
     glob_abs: list = []
@@ -2304,7 +2366,7 @@ def conformal_bucket_halfwidths(residuals_by_ym: dict, meta_by_ym: dict,
             glob_abs.append(ae)
             if sec:
                 sec_abs[sec].append(ae)
-                b = _conformal_size_bucket(size, thresholds)
+                b = _size_bucket(size, thresholds)
                 if b is not None:
                     bkt_abs[(sec, b)].append(ae)
 
@@ -2324,7 +2386,7 @@ def conformal_halfwidth_for(sector, size, data: dict) -> float | None:
     """企業の (sector, size) から r1_prime（区間半幅）を返す。bucket→sector→global フォールバック。"""
     if not data:
         return None
-    bkt = _conformal_size_bucket(size, data.get("thresholds"))
+    bkt = _size_bucket(size, data.get("thresholds"))
     if sector and bkt is not None:
         hw = data["bucket"].get((sector, bkt))
         if hw is not None:
