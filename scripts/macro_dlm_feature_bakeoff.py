@@ -77,7 +77,7 @@ PRESETS: dict[str, list[str]] = {
 N_TESTS = 2
 ALPHA = 0.05 / N_TESTS
 
-# 週次株価キャッシュ（close だけの `weekly_prices_close` とは別物）。M-3 の既定価格行動系
+# 週次株価キャッシュ（close だけの `weekly_prices_close_v2` とは別物）。M-3 の既定価格行動系
 # 特徴量 px_volz が volume_sum を要求するため、3列すべてを持つキーを別に張る。
 _PX_CACHE_KEY = "weekly_prices_full_v1"
 _CO_CACHE_KEY = "bakeoff_companies_v2"   # candidate_bakeoff と共有（素 tuple で保存）

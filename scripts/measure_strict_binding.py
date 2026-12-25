@@ -23,7 +23,7 @@ HY_OAS/IG_OAS の ICE ライセンス truncate で踏み、既定を非ICE代替
     ADR-0016 と同じ手順（既定から外す＋非truncate代替を入れる）を検討する。
 
 データは `scripts/_cache.py` 経由のローカル pickle を使う（Issue #355・本番 Egress ゼロ）。
-週次株価キャッシュ（`weekly_prices_close`）が無い場合は既定で 97 万行 pull を拒否する
+週次株価キャッシュ（`weekly_prices_close_v2`）が無い場合は既定で 97 万行 pull を拒否する
 （`--allow-full-pull` で明示解除）。本番書込なし・読取専用。
 
 実行: `python -m scripts.measure_strict_binding`（`-m` 必須・[[feedback_scripts_dir_needs_module_invocation]]）

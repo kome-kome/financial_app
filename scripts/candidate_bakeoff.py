@@ -13,7 +13,7 @@ M-2 既定 config は `MacroGbdtPlugin.params_schema()` を `coerce_params({})` 
 ＝ここで出る xgb_m2 の値は本番 M-2 の OOF と直接比較できる。
 
 **低 Egress 設計**（[[feedback_verification_fullloads_exhaust_egress]]）:
-重い stock_price_weekly（約97万行）は `scripts/.cache/weekly_prices_close.pkl`（Issue #355）を
+重い stock_price_weekly は `scripts/.cache/weekly_prices_close_v2.pkl`（Issue #355・#1586）を
 再利用し pull しない。小さい financial_metrics / companies / macro_data のみ本番から1回 pull し、
 その1回のロードで全候補を評価する（候補を増やしても Egress は増えない）。
 
@@ -94,45 +94,39 @@ _FIN_CACHE_KEYS: dict[str, str] = {
     "with_ttm": "bakeoff_fin_metrics_with_ttm_v1",
 }
 _CO_CACHE_KEY = "bakeoff_companies_v2"
+# 週次株価。2026-12 までの `weekly_prices_close` は日付に週の月曜を入れていた（#1586）ので、名前を変えて読まない。
+_PX_CACHE_KEY = "weekly_prices_close_v2"
 
 
 def _load_prices(allow_full_pull: bool) -> dict:
-    """weekly_prices_close キャッシュを build_snapshots が食える形へ変換して返す。"""
+    """週次株価 `{edinet_code: [_WEEKLY_PX, ...]}`（日付の昇順）を、本番と同じ読み込みで作って返す。
+
+    **日付は週の最後の営業日**（`load_weekly_prices_chunked`・#1586）。月末の週は日付の月で決まる
+    （`month_end_indices`）ので、週の月曜を入れると、月をまたぐ週が前の月に入って本番と 1 週ずれる。ここで SQL を
+    書き直さない。出来高は読まない（`px_volz` を頼むと、全部欠測にせず ValueError で止まる）。
+    """
     def _pull_full():
         if not allow_full_pull:
             raise SystemExit(
-                "weekly_prices_close キャッシュがありません。97万行の pull はストールしやすいため"
+                f"{_PX_CACHE_KEY} キャッシュがありません。全件の pull はストールしやすいため"
                 "既定で拒否します。--allow-full-pull を付けて実行すると、キャッシュを作って"
                 "以後は再利用します。")
-        from database import StockPriceWeekly
         db = SessionLocal()
         try:
-            out: dict[str, list] = defaultdict(list)
-            for ec, ws, cl in (db.query(StockPriceWeekly.edinet_code,
-                                        StockPriceWeekly.week_start,
-                                        StockPriceWeekly.close_last).all()):
-                out[ec].append((ws, cl))
+            prices = ms.load_weekly_prices_chunked(db, with_volume=False)
             # SELECT だけでもトランザクションは開く。pooler(Supavisor) 経由では close() 後も
             # セッションが再利用待ちで残り、"idle in transaction" のまま読取ロックを掴み続けて
             # `ALTER TABLE companies ...`（init_db の冪等マイグレーション）を
             # AccessExclusiveLock 待ちで statement_timeout(2min) まで殺す（#411 で実害・
             # Render 起動と収集ワークフローが同時に詰まった）。読み終えたら必ず閉じる。
             db.commit()
-            import pandas as pd
-            return {ec: pd.DataFrame(rows, columns=["week_start", "close_last"])
-                          .sort_values("week_start")
-                    for ec, rows in out.items()}
+            # pickle には素の tuple だけを載せる（出来高の番兵は pickle を通すと同一性が壊れるので、読んだ後に付け直す）
+            return {ec: [(r.trade_date, r.close_last) for r in rows] for ec, rows in prices.items()}
         finally:
             db.close()
 
-    px_df = cached("weekly_prices_close", _pull_full)
-    prices_by_co: dict[str, list] = {}
-    for ec, df in px_df.items():
-        rows = [ms._WEEKLY_PX(str(ws), float(cl), None)
-                for ws, cl in zip(df["week_start"].tolist(), df["close_last"].tolist())]
-        rows.sort(key=lambda r: r.trade_date)
-        prices_by_co[ec] = rows
-    return prices_by_co
+    return {ec: [ms._WEEKLY_PX(day, close, ms._VOLUME_NOT_LOADED) for day, close in rows]
+            for ec, rows in cached(_PX_CACHE_KEY, _pull_full).items()}
 
 
 def _thin(samples_by_ym: dict, meta_by_ym: dict, ids_by_ym: dict, stride: int) -> tuple:

@@ -3,19 +3,26 @@
 本番の M-2 / M-6 は `build_snapshots` の前に、空欄の 0 埋めと per → E/P の差し替え（`apply_fin_fill`）と、割安の 4 列を
 各月末の株価で計算する材料（`value_sources_for`・ADR-0089）を通す。計測がこれを通さないと、**本番では測っていない
 パネルで採否を決める**——しかも例外は出ず、もっともらしい数字が返る。M-1 の構成は本番どおり元の値のまま。
+
+株価の日付も同じ（#1586）。月末の週は日付の月で決まるので、本番の「週の最後の営業日」の代わりに週の月曜を入れると、
+月をまたぐ週が前の月に入り、月末の週が本番と 1 週ずれる。
 """
 import sys
 from collections import namedtuple
+from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pandas as pd
 import pytest
 
 import plugins.macro_snapshots as ms
 import scripts.candidate_bakeoff as CB
 import scripts.macro_feature_bakeoff as MFB
 import scripts.measure_strict_binding as MSB
+from database import Company, StockPriceWeekly
 from plugins.macro_snapshots import ValueSource
+from scripts import _cache
 
 RAW = {"E1": [SimpleNamespace(period_end="2021-03-31", per=12.5)]}      # 本番の前処理の前
 FILLED = {"E1": [SimpleNamespace(period_end="2021-03-31", per=0.08)]}   # 前処理の後（per は E/P）
@@ -84,6 +91,57 @@ class TestProductionFinInputs:
             fin2, _n2, in2 = ms.production_fin_inputs(db, fin)
         assert fin1 is fin2 and fin1 is not fin
         assert in1["value_sources"] is in2["value_sources"] and in1["value_sources"] is not None
+
+
+class TestPricePanelDates:
+    """計測の株価は、本番と同じ日付（週の最後の営業日）で月末の週を選ぶ（#1586）。"""
+
+    FIRST_FRIDAY = date(2025, 8, 1)
+    N_WEEKS = 30
+
+    @pytest.fixture(autouse=True)
+    def world(self, db, make_weekly, monkeypatch, tmp_path):
+        monkeypatch.setattr(_cache, "_CACHE_DIR", tmp_path / "cache")
+        monkeypatch.setattr(_cache, "_stats", {"hits": 0, "misses": 0, "produced_bytes": 0})
+        monkeypatch.setattr(CB, "SessionLocal", lambda: db)
+        _cache.set_refresh(False)
+        for j, ec in enumerate(("E00001", "E00002")):
+            db.add(Company(edinet_code=ec, name=ec, sec_code=str(1001 + j)))
+            for i in range(self.N_WEEKS):
+                day = (self.FIRST_FRIDAY + timedelta(weeks=i)).isoformat()
+                db.add(make_weekly(edinet_code=ec, trade_date=day, close_last=100.0 * (j + 1) + i))
+        db.commit()
+        yield
+        _cache.set_refresh(False)
+
+    @staticmethod
+    def _month_ends(rows):
+        return [(rows[i].trade_date, rows[i].close_last) for i in ms.month_end_indices([r.trade_date for r in rows])]
+
+    def test_month_end_weeks_match_production(self, db):
+        want = {ec: self._month_ends(rows)
+                for ec, rows in ms.load_weekly_prices_chunked(db, with_volume=False).items()}
+        got = {ec: self._month_ends(rows) for ec, rows in CB._load_prices(True).items()}
+        assert got == want and len(want) == 2
+        # 標本が空振りしていないこと: 月曜の日付で選ぶと、違う週の終値になる
+        mondays = [SimpleNamespace(trade_date=ws, close_last=c) for ws, c in
+                   db.query(StockPriceWeekly.week_start, StockPriceWeekly.close_last)
+                   .filter_by(edinet_code="E00001").order_by(StockPriceWeekly.week_start)]
+        assert [c for _d, c in self._month_ends(mondays)] != [c for _d, c in want["E00001"]]
+
+    def test_the_cache_round_trip_keeps_the_rows(self):
+        first = CB._load_prices(True)
+        again = CB._load_prices(False)              # 2 回目は DB を引かない（引けば SystemExit）
+        assert again == first
+        # 出来高は読んでいない。空欄に見せると、出来高の列が例外なく全部欠測になる（#446）
+        assert all(r.volume_sum is ms._VOLUME_NOT_LOADED for rows in again.values() for r in rows)
+
+    def test_a_cache_with_monday_dates_is_not_read(self):
+        """2026-12 までのキャッシュ（日付が月曜）が残っていても、黙って読まずに作り直しを求める。"""
+        old = {"E00001": pd.DataFrame({"week_start": ["2025-07-28"], "close_last": [1.0]})}
+        _cache.cached("weekly_prices_close", lambda: old)
+        with pytest.raises(SystemExit):
+            CB._load_prices(False)
 
 
 class TestCandidateBakeoff:
