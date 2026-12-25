@@ -522,23 +522,8 @@ JOBS: dict[str, Job] = {
         measured_min=16.1,
         parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
     ),
-    # 昇格ゲートで棄却したマクロ 7 列のうち、ニュース・閲覧数の 5 列を M-2 / M-6 の既定から外すか（#1573）。判定の規則は事前登録
-    # （docs/prereg/macro-drop.md）に凍結した。配信の止まった鉱工業指数 2 列は結果によらず外す。本番の既定を切り替えたら、
-    # 分母 `macro_all` が本番でなくなり組み立てで止まるので退役させる。
-    "gate:macro-drop": Job(
-        name="gate_macro_drop",
-        argv=("{python}", "-m", "scripts.momentum_gate", "--macro-drop",
-              "--stride", "1", "--allow-full-pull", "--refresh-cache",
-              "--prereg", "docs/prereg/macro-drop.md",
-              "--prereg-sha", "d09907e887c5c16c63c8429e4d54e477f0670eccfec6a32bdf96a8c990c309c5"),
-        why="M-2 / M-6 のマクロ 53 列（macro_all＝今の本番）と、配信の止まった鉱工業指数 2 列を外した形（drop_iip）と、棄却した"
-            "7 列を外した形（drop_iip_attn）を比べる（#1573）。判定は事前登録の規則（EWC・drop_iip_attn − drop_iip で、rank-IC の"
-            "低下が 0.01 以内かつ有意な悪化が無ければ 5 列も外す。予測が全社で同じ期は 0 として数える）。行が3条件で違うときと"
-            "列が外れていないときは非0で止まり、凍結値が合わなければ exit 2。",
-        # 見積り。同じ 3 条件 × 2 モデルの `gate:fin-drop` の実測（2026-11-09・80.4 分）を借りた。
-        measured_min=80.4,
-        parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
-    ),
+    # 昇格ゲートで棄却したマクロ 7 列を M-2 / M-6 の既定から外すかを測った `gate:macro-drop`（#1573・2026-12-25・75.7 分）は、
+    # 判定が drop で本番を切り替えた（ADR-0028 の 2026-12-25 の追記）ので退役した。分母の `macro_all` はもう本番ではない。
     "gate:valid-split": Job(
         name="gate_valid_split",
         argv=("{python}", "-m", "scripts.momentum_gate", "--valid-split",

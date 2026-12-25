@@ -193,18 +193,21 @@ class TestFreshnessCheck:
         assert r["future"][0]["code"] == "JP10Y_FRED"
         assert r["n_critical_bad"] == 1
 
-    def test_stopped_series_are_rejected_for_m1_and_excluded_together(self):
-        """配信停止が確定した系列は「M-1 の既定からの棄却」と「鮮度判定の除外」を同期させる（#451）。
+    def test_stopped_series_are_rejected_and_excluded_together(self):
+        """配信停止が確定した系列は「昇格ゲートの棄却」と「鮮度判定の除外」を同期させる（#451）。
 
-        除外だけだと固定値のまま M-1 の入力になり、棄却だけだと stale に出続ける。M-2・M-6 の既定は選択肢の
-        全部で、この棄却が効かない（外すかは #1573）。読んでいる間はレポートに出す＝下の 2 つのテスト。
+        除外だけだと固定値のままモデルの入力になり、棄却だけだと stale に出続ける。
         """
-        from plugins.macro_snapshots import (
-            DEFAULT_MACRO_FEATURES, _GATE_REJECTED_FEATURES,
-        )
+        from plugins.macro_snapshots import _GATE_REJECTED_FEATURES
         assert {"JP_IIP", "JP_IIP_INVENTORY"} <= set(mh.EXCLUDED_SERIES)
         assert {"macro_jp_iip_yoy", "macro_jp_iip_inventory_yoy"} <= _GATE_REJECTED_FEATURES
-        assert "macro_jp_iip_yoy" not in DEFAULT_MACRO_FEATURES
+
+    def test_no_model_reads_an_excluded_series_by_default(self):
+        """棄却が M-1 の既定にしか効かない間、本番の M-2・M-6 は止まった鉱工業指数を読み続けていた（#1573）。
+
+        また読むようになったときにレポートへ出すことは、下の 2 つのテストが見る。
+        """
+        assert not mh.critical_series_codes() & set(mh.EXCLUDED_SERIES)
 
     def test_an_excluded_series_a_model_reads_is_not_called_healthy(self, db, monkeypatch):
         """除外した系列は不良に数えないが、モデルが読んでいる間は「すべて健全」と言い切らない。
@@ -309,8 +312,8 @@ class TestFreshnessCheck:
     def test_every_series_a_model_reads_by_default_is_critical(self, name):
         """モデルの既定が読む系列は、すべて critical。
 
-        M-1 と M-3 の既定だけを見ていた間、M-1 の既定からは外れたが本番の M-2・M-6 は読む 9 系列（社債スプレッド・
-        鉱工業指数・ニュース・閲覧数）が止まっても、夜間の点検は成功し「すべて健全」と出ていた。
+        M-1 と M-3 の既定だけを見ていた間、M-1 の既定からは外れたが本番の M-2・M-6 は読んでいた 9 系列（社債スプレッド・
+        鉱工業指数・ニュース・閲覧数。後の 7 系列は #1573 で外した）が止まっても、夜間の点検は成功し「すべて健全」と出ていた。
         """
         from plugins import get_plugin
         from plugins.macro_dlm import _DLM_MACRO_MAP

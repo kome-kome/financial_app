@@ -14,7 +14,8 @@ M-1 ではなくここに置く（向きは tests/test_conformal.py が照合す
 正本として保有するもの:
   - FINANCIAL_LAG_DAYS / HORIZON_WEEKS
   - FIN_BASE_OPTIONS / DEFAULT_FIN_FEATURES
-  - _MACRO_MAP / MACRO_FEATURE_NAMES / MACRO_FEATURE_OPTIONS / DEFAULT_MACRO_FEATURES
+  - _MACRO_MAP / MACRO_FEATURE_NAMES / MACRO_FEATURE_OPTIONS / DEFAULT_MACRO_FEATURES（M-1）/
+    M2_M6_DEFAULT_MACRO_FEATURES（M-2・M-6）
   - スナップショット構築（build_snapshots / preload_macro / load_data）
   - リーク感応 helpers（_find_applicable_fin / _macro_from_cache / _realized_vol）
   - producer スコア（producer_scores / get_producer_scores）
@@ -329,8 +330,9 @@ _PENDING_EVAL_FEATURES: set[str] = set()
 # 昇格ゲートを実測した結果 **有意な改善が無かった**特徴量の枠（未実測の保留枠とは区別する）。
 # 選択肢としては残し、既定からは外す。再判定するなら
 # `python -m scripts.macro_feature_bakeoff --features <カンマ区切り>`。
-# **この 3 つの枠が効くのは M-1 の既定（`DEFAULT_MACRO_FEATURES`）だけ**。M-2・M-6 の既定は選択肢の全部なので、
-# 枠に入れても、選択肢へ足した時点で本番の入力になる（どうするかは #1573）。
+# **保留と棄却の枠は、M-1（`DEFAULT_MACRO_FEATURES`）と M-2・M-6（`M2_M6_DEFAULT_MACRO_FEATURES`）の両方の既定に
+# 効く**（#1573。それまでは M-1 だけで、棄却した 7 列を本番の M-2・M-6 が読み続けていた）。履歴の短い系列の枠
+# （`_STRICT_TRUNCATED_FEATURES`）だけは M-1 専用（欠けた値のある行を捨てるのは M-1 だけ）。
 #
 # #406（ADR-0024）の GDELT / Wikimedia 5系列: `--preset attention` の実測（3,979社・43ヶ月・
 # 57,955サンプル・9 fold・honest embargo=12）で4検定すべて非有意——M-2 rank-IC −0.0060
@@ -381,7 +383,8 @@ _GATE_REJECTED_FEATURES: set[str] = {
 # 「残す根拠」を要求する形になるため、スクリプトの `keep as option only` という verdict 文字列を
 # 既定からの除外と読み替えてはならない。**既定を減らす向きの変更も、増やす向きと同じく
 # 補正後 α を通る実測を要する**（#358 の「全選択肢を既定 ON・過剰選択は BIC/正則化が抑える」
-# 方針を、検出力の低い非有意結果で崩さないため）。
+# 方針を、検出力の低い非有意結果で崩さないため）。例外は、**昇格ゲートで棄却済みの系列**が既定に残っていたとき:
+# 「悪くならない」の幅を測る前に固定して確かめれば外せる（ADR-0028 の 2026-12-25 の追記・#1573）。
 #
 # **M-2 の点差に関する注意（Issue #457）**: leave-out 用法では base と with_cand で特徴量の
 # **列順**が変わる（抜いた6本が末尾へ回る）。XGBoost は `random_state=42` 固定でも列順に依存
@@ -392,6 +395,13 @@ DEFAULT_MACRO_FEATURES = [o["value"] for o in MACRO_FEATURE_OPTIONS
                           if o["value"] not in _STRICT_TRUNCATED_FEATURES
                           and o["value"] not in _PENDING_EVAL_FEATURES
                           and o["value"] not in _GATE_REJECTED_FEATURES]
+
+# M-2 / M-6 の既定のマクロ特徴量（#1573。M-4・M-5・M-7 と S2 も、この 2 つの既定を借りる）。上の M-1 の既定と違うのは、
+# 履歴の短い社債スプレッド 2 列を残すこと（M-2・M-6 は欠けた値のある行を捨てないので、外す理由が無い）。
+# 並びは選択肢の順のまま（M-2 は列順に依存する・#457）。
+M2_M6_DEFAULT_MACRO_FEATURES = [o["value"] for o in MACRO_FEATURE_OPTIONS
+                                if o["value"] not in _PENDING_EVAL_FEATURES
+                                and o["value"] not in _GATE_REJECTED_FEATURES]
 
 
 # ── 価格行動系特徴量定義（Issue #317・#364 で M-2/M-3 共有化）────────────────────

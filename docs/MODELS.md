@@ -885,9 +885,9 @@ IFRS には完全に対応する科目がないため、「非流動その他金
 >
 > - **マクロを使うか（`use_macro`）の既定は OFF**（#615）。OFF の間は、マクロも交差項も作らない。上の表のマクロの行は、ON にしたときの選択肢である（M-2・M-6 は既定で ON）
 > - **モメンタムは、`use_macro` とは別の `use_momentum`（既定 OFF）で切り替える**（§9.4・§9.8）。モメンタムには過去の株価の履歴が要り、使える行が減りうるので、マクロとは別に選べるようにしてある
-> - **系列の顔ぶれと本数は、ここへ書き写さない**（黙って古くなる）。正本は `plugins/macro_snapshots.py` の `_MACRO_MAP` で、画面の選択肢は `MACRO_FEATURE_OPTIONS`、既定は `DEFAULT_MACRO_FEATURES`
-> - **既定は、選択肢から 3 つの枠を引いたもの**: 履歴が短く学習の期間を縮める `_STRICT_TRUNCATED_FEATURES`、まだ測っていない `_PENDING_EVAL_FEATURES`、測って改善が無かった `_GATE_REJECTED_FEATURES`。どの枠の系列も、画面からは選べる（`tests/test_macro_features.py`）
-> - **新しい系列を既定へ入れるのは、昇格ゲートを通った後だけ**（`python -m scripts.macro_feature_bakeoff`・[ADR-0023](adr/0023-policy-uncertainty-epu-macro-channel.md)）。既定から外すときも、同じ強さの実測が要る（理由は `DEFAULT_MACRO_FEATURES` の上の注釈）
+> - **系列の顔ぶれと本数は、ここへ書き写さない**（黙って古くなる）。正本は `plugins/macro_snapshots.py` の `_MACRO_MAP` で、画面の選択肢は `MACRO_FEATURE_OPTIONS`、M-1 の既定は `DEFAULT_MACRO_FEATURES`、M-2・M-6 の既定は `M2_M6_DEFAULT_MACRO_FEATURES`
+> - **既定は、選択肢から 3 つの枠を引いたもの**: 履歴が短く学習の期間を縮める `_STRICT_TRUNCATED_FEATURES`、まだ測っていない `_PENDING_EVAL_FEATURES`、測って改善が無かった `_GATE_REJECTED_FEATURES`。M-2・M-6 が引くのは後の 2 つだけで、履歴の短い系列は残す（欠けた値のある行を捨てないため・#1573）。どの枠の系列も、画面からは選べる（`tests/test_macro_features.py`）
+> - **新しい系列を既定へ入れるのは、昇格ゲートを通った後だけ**（`python -m scripts.macro_feature_bakeoff`・[ADR-0023](adr/0023-policy-uncertainty-epu-macro-channel.md)）。既定から外すときも、同じ強さの実測が要る（理由は `DEFAULT_MACRO_FEATURES` の上の注釈。棄却済みの系列だけは例外・§15.4）
 > - **似た動きの系列を、手で間引かない**（#358）。M-1 では BIC による選択（§9.3）が、重なる系列と関係の無い系列を落とす
 > - **公表が遅れる系列は、収集の側で日付を後ろへずらして先読みを防ぐ**（[GOTCHAS.md](GOTCHAS.md)「マクロ指標」）
 >
@@ -1155,7 +1155,7 @@ M-1（§9）の**非線形兄弟**。同一の目的変数（52週先対数リ�
 M-1 から**交差項（`fin×macro`）を除いた**同一セット。BIC/LASSO の事前選択なし（木の暗黙選択に委ねる）。
 
 - 財務ベース（`fin_features` multiselect）: M-1 と同一選択肢。**既定は営業利益系 5 列と `da_intensity` を除いた全選択肢**（§11.3.4・#1145。M-6 も同じ）
-- マクロ（`macro_features` multiselect）: M-1 と同一選択肢（`use_macro=True/False` で制御）。**既定は M-2 が ON・M-1 が OFF**（#615。選択肢の顔ぶれは同じで、既定だけ割れている）
+- マクロ（`macro_features` multiselect）: M-1 と同一選択肢（`use_macro=True/False` で制御）。**既定は M-2 が ON・M-1 が OFF**（#615。選択肢の顔ぶれは同じで、既定だけ割れている）。**既定の系列は、選択肢から保留の枠と棄却の枠を引いたもの**（`M2_M6_DEFAULT_MACRO_FEATURES`・#1573。M-6 も同じ）。2026-12-25 までは選択肢の全部で、昇格ゲートで棄却した 7 列（鉱工業指数・ニュース・閲覧数）も読んでいた
 - モメンタム（`use_momentum`、既定 OFF）: M-1 と同一。**M-2/M-6 で ON/OFF を honest OOF 実測した結果、共通 (ym,ec) 域では4検定すべて補正後 α を通らず符号も負のため既定 OFF を維持**（`python -m scripts.momentum_gate`・ADR-0045）。**窓（`momentum_window`）も 2026-09-04 に [3,6,12,18,24] を実測して棄却**——M-2 は共通域で全窓が基準以下、窓24 は **−0.0264（p=0.001）で有意に悪化**した（[ADR-0050](adr/0050-hyperparameter-search-must-align-populations.md)）
 - **価格行動系（`price_features` multiselect、既定 OFF・Issue #364）**: M-3（§13）と**共有**する銘柄固有の遅行特徴量（週次実現ボラ `px_rvol`・出来高z-score `px_volz`・52週高値乖離 `px_high52dev`・4週リバーサル `px_rev4w`）。定義の正本は `macro_snapshots.build_price_features`（M-2/M-3 共有）。実現ボラ・出来高z・リバーサルは**非線形/閾値効果が強く GBDT の得意領域**。各スナップショット `snap_idx` 時点の既知値（未来を覗かない・`px_high52dev` の52週 warmup 分は nan → XGBoost がネイティブ処理）を momentum の直後に追加する。**追加収集ゼロ・追加 Egress ゼロ**（`volume_sum` は `StockPriceWeekly` 由来で取得済）。px_* は全て無次元→木で単調不変・次元整合 OK。`use_momentum` と同様に**M-2 側でゲート**し M-1 の OLS 特徴を汚さない。**既定 OFF は保守設定**で、OOF 前後比較（rank-IC / long-short spread / hit-rate）と個別 ablation で有効性を確認してから DEFAULT_PRICE_FEATURES を既定化する（「検証→全選択化」パターン）。参考: Jegadeesh & Titman 1993。
 
@@ -1820,7 +1820,9 @@ ADR-0021 のときは補正なしの「有意」を出し、α/8 は人が手で
 「残す根拠」を要求する形になるため、`scripts/macro_feature_bakeoff.py` が出す
 `keep as option only` を既定からの除外と読み替えてはならない。**除外にも補正後 α を通る実測を
 要する**（#358 の「全選択肢を既定 ON・過剰選択は BIC/正則化が抑える」方針を、検出力の低い
-非有意結果で崩さないため）。同様に、**棄却の理由は「符号が負」ではなく「補正後 α を通らない
+非有意結果で崩さないため）。**例外は、ゲートで棄却済みの系列が既定に残っていたとき**で、
+「悪くならない」の幅と検定を測る前に固定して確かめれば外せる（#1573・ADR-0028 の 2026-12-25 の追記。
+M-2・M-6 の既定から 7 列をこの規則で外した）。同様に、**棄却の理由は「符号が負」ではなく「補正後 α を通らない
 こと」に置く**——データ世代が変われば符号構成は入れ替わる（#451 の鉱工業指数が実例）。
 
 **世代をまたぐ絶対値比較の注意**: #447 の `lag_days` 是正（月次7系列の先読み除去）で、既定

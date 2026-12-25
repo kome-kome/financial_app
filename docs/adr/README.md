@@ -29,11 +29,11 @@
 | [0021](0021-sibling-model-candidate-menu.md) | 兄弟モデル候補メニュー（`fit_predict` 注入の探索枠）→ ElasticNet を **M-6** へ昇格 | #372 | accepted（2026-07-26） |
 | [0022](0022-short-side-oof-metric-and-default-mu-source.md) | 売り側 OOF 指標（`short_side_spread` 等）の新設と既定 `mu_source` の M-6 化 | #402 | accepted（2026-07-30） |
 | [0023](0023-policy-uncertainty-epu-macro-channel.md) | 政策不確実性（EPU）2系列を FRED から収集しマクロチャネルへ追加・既定昇格 | #404 | accepted（2026-07-31） |
-| [0024](0024-news-tone-attention-macro-channel.md) | ニューストーン／関心度（GDELT・Wikimedia）を**マクロ集約**5系列で追加（銘柄別は容量不可）。昇格ゲートは不通過＝選択肢のみ（月次 M-2/M-6・週次 M-3 とも非有意＝#409 の追記節） | #406, #409 | accepted（2026-07-31） |
+| [0024](0024-news-tone-attention-macro-channel.md) | ニューストーン／関心度（GDELT・Wikimedia）を**マクロ集約**5系列で追加（銘柄別は容量不可）。昇格ゲートは不通過＝選択肢のみ（月次 M-2/M-6・週次 M-3 とも非有意＝#409 の追記節。M-2/M-6 の既定から実際に外したのは 2026-12-25＝ADR-0028 の追記） | #406, #409, #1573 | accepted（2026-07-31） |
 | [0025](0025-training-window-history-backfill.md) | 学習窓をデータ履歴の延伸で広げる（週次株価7年＋財務2018〜＋過去株価紐付け）。47→71ヶ月・fold 10→18 期。M-1 の rank-IC はコロナ期を含めると 0.198→0.113 へ低下＝旧値は短窓の点推定だった | #411 | accepted（2026-08-01） |
 | [0026](0026-representative-asof-and-price-freshness.md) | 代表 as-of は中央値（max 禁止・最古と古い銘柄数を併記）／株価鮮度は p50 判定で 5・10 営業日の黄赤・実行はブロックしない | #417, #416 | accepted（2026-08-03） |
 | [0027](0027-structural-nulls-in-sector-ols-population.md) | sector_ols の構造的 NULL（業種に概念が無い列・無配の `dps`）を欠測と分けて扱う。業種単位の列ドロップ＋無配 0 埋めでカバレッジ 74.4→93.4% | #434 | accepted（2026-08-03） |
-| [0028](0028-freshness-limits-from-measured-release-lag.md) | 鮮度ゲートの許容遅延は実配信ラグの実測で与え `lag_days` から導出しない。`freq` 既定の較正は**停止していない系列のみ**で行う（`JP_IIP` 停止中の 96 日で `monthly=130` を較正していた） | #451, #447 | accepted（2026-08-04） |
+| [0028](0028-freshness-limits-from-measured-release-lag.md) | 鮮度ゲートの許容遅延は実配信ラグの実測で与え `lag_days` から導出しない。`freq` 既定の較正は**停止していない系列のみ**で行う（`JP_IIP` 停止中の 96 日で `monthly=130` を較正していた）。2026-12-25 追記: 昇格ゲートで棄却済みの列は「悪くならない」を事前登録の規則で確かめれば既定から外せる＝M-2/M-6 の既定から 7 列を外した | #451, #447, #1573 | accepted（2026-08-04） |
 | [0029](0029-m3-jp10y-daily-mof-source.md) | **M-3 の `dlm_jp10y` を財務省の日次 JGB 金利へ差し替え、実測に従って既定から外す** | #458 | accepted（2026-08-07） |
 
 | [0030](0030-buy-side-mu-wiring-default-off.md) | **買い推奨へ μ̂（期待リターン）を opt-in で結線し、既定は OFF に据える** | #423 | accepted（2026-08-08） |

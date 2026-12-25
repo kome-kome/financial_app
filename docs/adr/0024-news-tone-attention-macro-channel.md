@@ -73,7 +73,8 @@ GDELT・Wikimedia Pageviews はどちらも無料・認証不要で日次の該�
    **4検定すべて非有意**（下の実測節）。よって選択肢としては残しつつ `DEFAULT_MACRO_FEATURES`
    からは外す。実測前の保留枠 `_PENDING_EVAL_FEATURES` と、実測して棄却された枠
    `_GATE_REJECTED_FEATURES` は**別の集合として区別する**（後から「未評価なのか評価済みで
-   落ちたのか」を取り違えないため）。
+   落ちたのか」を取り違えないため）。M-2・M-6 の既定にはこの決定が効いておらず、2026-12-25 に
+   外した（#1573・[ADR-0028](0028-freshness-limits-from-measured-release-lag.md) の追記）。
 
 5. **昇格ゲートのランナーを一般化する**。`scripts/epu_feature_bakeoff.py` を
    `scripts/macro_feature_bakeoff.py` へ改名し、候補を `--preset`（`PRESETS`）／`--features` で
