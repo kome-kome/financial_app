@@ -1,7 +1,8 @@
 """棄却したマクロ列を M-2 / M-6 の入力から外すモード（`--macro-drop`・#1573）。
 
 昇格ゲートの棄却が M-1 の既定にしか効いておらず、本番の M-2・M-6 は 7 列を読み続けていた。配信の止まった鉱工業指数 2 列は
-結果によらず外し、ニュース・閲覧数の 5 列を外すかを事前登録（`docs/prereg/macro-drop.md`）の規則で決める。
+結果によらず外し、ニュース・閲覧数の 5 列を外すかを事前登録（`docs/prereg/macro-drop.md`）の規則で決めた。2026-12-25 の
+判定は `drop` で、本番の既定から 7 列とも外した（`TestProductionDefault`）。組み立ての検査は、分母を測った時点の 53 列に戻して見る。
 危ないのは**もっともらしい別のものを比べる**形:
   - 列が外れていない・巻き添えで別の列まで消えている・行まで動いている
   - 外す列がもともと空で、外しても何も変わらない
@@ -15,9 +16,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from plugins import get_plugin
 from plugins.macro_snapshots import (
-    _GATE_REJECTED_FEATURES, M2_M6_DEFAULT_FIN_FEATURES, MACRO_FEATURE_OPTIONS,
+    _GATE_REJECTED_FEATURES, _PENDING_EVAL_FEATURES, _STRICT_TRUNCATED_FEATURES, DEFAULT_MACRO_FEATURES,
+    M2_M6_DEFAULT_FIN_FEATURES, MACRO_FEATURE_OPTIONS,
 )
+from plugins.utils import coerce_params
 from scripts import momentum_gate as G
 from scripts import prereg
 
@@ -26,13 +30,55 @@ PREREG_TEXT = (ROOT / G.MACRO_DROP_PREREG).read_text(encoding="utf-8")
 FROZEN = prereg.recorded_sha(PREREG_TEXT)
 BASE, REFERENCE, CANDIDATE = "macro_all", "drop_iip", "drop_iip_attn"
 IIP, ATTN = list(G.MACRO_DROP_IIP_COLS), list(G.MACRO_DROP_ATTN_COLS)
+ALL_53 = [o["value"] for o in MACRO_FEATURE_OPTIONS]
 
 
+def _default(plugin: str) -> list[str]:
+    return coerce_params(get_plugin(plugin).params_schema(), {})["macro_features"]
+
+
+class TestProductionDefault:
+    """#1573 の採用: M-2 / M-6 の既定から、棄却した 7 列を外す（選択肢には残す・M-1 は変えない）。"""
+
+    @pytest.mark.parametrize("plugin", ["macro_gbdt", "macro_enet"])
+    def test_the_seven_leave_the_default_and_nothing_else_does(self, plugin):
+        """並びも選択肢の順のまま（M-2 は列順に依存する・#457）。"""
+        assert _default(plugin) == [f for f in ALL_53 if f not in IIP + ATTN]
+
+    @pytest.mark.parametrize("plugin", ["macro_gbdt", "macro_enet"])
+    def test_columns_stay_selectable(self, plugin):
+        options = {o["value"] for o in get_plugin(plugin).params_schema()["macro_features"]["options"]}
+        assert set(IIP + ATTN) <= options
+
+    @pytest.mark.parametrize("plugin", ["macro_gbdt", "macro_enet", "macro_risk_return"])
+    def test_no_default_reads_an_unmeasured_or_rejected_column(self, plugin):
+        """保留の枠へ足した列も、どのモデルの既定にも入らない（以前は選択肢へ足した時点で M-2・M-6 の入力になった）。"""
+        assert not set(_default(plugin)) & (_PENDING_EVAL_FEATURES | _GATE_REJECTED_FEATURES)
+
+    def test_only_m1_leaves_out_the_short_credit_spreads(self):
+        """履歴の短い社債スプレッドは棄却していない。欠けた値のある行を捨てる M-1 だけが外す。"""
+        assert _default("macro_risk_return") == DEFAULT_MACRO_FEATURES
+        for plugin in ("macro_gbdt", "macro_enet"):
+            assert set(_default(plugin)) - set(DEFAULT_MACRO_FEATURES) == _STRICT_TRUNCATED_FEATURES
+
+    def test_mode_stops_once_adopted(self):
+        """本番の既定が既に外した側なので、そのまま回すと 3 条件が同じ列になる。"""
+        with pytest.raises(ValueError, match="外し済み"):
+            G.build_conditions(macro_drop=True)
+
+
+@pytest.fixture
+def before_adoption(monkeypatch):
+    """組み立ての検査だけを見るため、分母を採用前の 53 列に戻す。"""
+    monkeypatch.setattr(G, "macro_names_for", lambda kind: list(ALL_53))
+
+
+@pytest.mark.usefixtures("before_adoption")
 class TestConditions:
     def test_three_conditions_and_only_the_dropped_columns_differ(self):
         conds = G.build_conditions(macro_drop=True)
         assert list(conds) == [BASE, REFERENCE, CANDIDATE] == list(G.MACRO_DROP_CONDS)
-        assert conds[BASE] == G.Cond(False, G.MOM_WINDOW)                 # 本番の構成
+        assert conds[BASE] == G.Cond(False, G.MOM_WINDOW)                 # ほかの軸は本番の構成
         assert conds[REFERENCE] == conds[BASE]._replace(macro_drop=tuple(IIP))
         assert conds[CANDIDATE] == conds[BASE]._replace(macro_drop=tuple(IIP + ATTN))
         assert len({G.panel_cond(c) for c in conds.values()}) == 3        # パネルは条件ごとに作る
@@ -41,10 +87,6 @@ class TestConditions:
     def test_the_two_groups_are_exactly_the_gate_rejected_features(self):
         assert set(IIP) | set(ATTN) == _GATE_REJECTED_FEATURES and not set(IIP) & set(ATTN)
         assert len(IIP) == 2 and len(ATTN) == 5
-
-    def test_production_reads_every_option_today(self):
-        """分母が「今の本番の 53 列」であること。本番の既定を変えたら、このモードは下のとおり止まる。"""
-        assert G.macro_names_for("gbdt") == [o["value"] for o in MACRO_FEATURE_OPTIONS]
 
     def test_names_do_not_collide_with_the_other_modes(self):
         """分母は名前で引く（`base_of`）。他のモードの分母と同じ名前を使うと、黙って別の条件が分母になる。"""
@@ -129,6 +171,7 @@ class TestReach:
         assert len(problems) == 1 and problems[0].startswith(ATTN[0])
 
 
+@pytest.mark.usefixtures("before_adoption")
 class TestWiring:
     def test_build_drops_only_the_macro_columns_and_keeps_the_order(self, monkeypatch):
         seen = {}
@@ -263,6 +306,11 @@ class TestPrereg:
             G.prereg_stamp_for(self._args(**kw))
         assert e.value.code == prereg.EXIT_MISMATCH
         assert "[prereg] NG" in capsys.readouterr().err
+
+    def test_the_recorded_result_is_the_adopted_one(self):
+        """測った結果（追記節）と、本番の既定が食い違っていない。"""
+        _, appendix = prereg.split_document(PREREG_TEXT)
+        assert "未実施" not in appendix and "判定は `drop`" in appendix
 
     def test_the_numbers_and_names_in_the_document_match_the_code(self):
         body, _ = prereg.split_document(PREREG_TEXT)

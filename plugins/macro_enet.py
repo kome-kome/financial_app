@@ -69,6 +69,7 @@ from .model_candidates import (
 from .macro_snapshots import (
     FIN_BASE_OPTIONS,
     M2_M6_DEFAULT_FIN_FEATURES,
+    M2_M6_DEFAULT_MACRO_FEATURES,
     LABEL_HORIZON_MONTHS,
     MACRO_FEATURE_OPTIONS,
     PRICE_FEATURE_OPTIONS,
@@ -194,7 +195,7 @@ class MacroEnetPlugin(AnalysisPlugin):
                 "type": "multiselect",
                 "label": "マクロ特徴量",
                 "options": MACRO_FEATURE_OPTIONS,
-                "default": [o["value"] for o in MACRO_FEATURE_OPTIONS],
+                "default": list(M2_M6_DEFAULT_MACRO_FEATURES),   # 昇格ゲートで棄却した系列を外す（#1573）
             },
             "use_momentum": {
                 "type": "checkbox",

@@ -538,19 +538,19 @@ rank-IC・売り側spread・上位10社超過は月内で完結するので、�
 
 ## 棄却したマクロ列を M-2 / M-6 の入力から外すモード（`--macro-drop`・#1573）
 
-昇格ゲートで棄却した 7 列（`plugins.macro_snapshots._GATE_REJECTED_FEATURES`）は、外れたのが M-1 の既定だけで、本番の
-M-2・M-6 は今も読んでいる。そのうち鉱工業指数 2 列は配信が止まっているので、計測の結果によらず外す（2026-12-24 のユーザー
-判断）。残るニュース・閲覧数の 5 列を外すかを、3 条件で比べて決める:
+昇格ゲートで棄却した 7 列（`plugins.macro_snapshots._GATE_REJECTED_FEATURES`）は、M-1 の既定からだけ外れ、本番の
+M-2・M-6 は読み続けていた。**2026-12-25 に測って判定は `drop`、本番の既定から 7 列とも外した**ので、このモードは
+`build_conditions` が止める（同じ列どうしの比較になるため）。鉱工業指数 2 列は配信が止まっているので計測の結果によらず外すと
+先に決めてあり（2026-12-24 のユーザー判断）、ニュース・閲覧数の 5 列を外すかを、3 条件で比べて決めた:
 
     python -m scripts.momentum_gate --macro-drop --prereg docs/prereg/macro-drop.md --prereg-sha <凍結値>
 
-`macro_all`（53 列＝今の本番・表の分母）／`drop_iip`（鉱工業指数を外す・51 列）／`drop_iip_attn`（7 列とも外す・46 列）。
+`macro_all`（53 列＝測った時点の本番・表の分母）／`drop_iip`（鉱工業指数を外す・51 列）／`drop_iip_attn`（7 列とも外す・46 列）。
 **採否は `drop_iip_attn` − `drop_iip` を事前登録の規則（`macro_drop_decision`・EWC・ADR-0084）で読む**——鉱工業指数は必ず
-外すので、外した後どうしを比べないと 2 列分の影響が混ざる。今の本番との差と、下の検定の表・verdict の行は参考。
+外すので、外した後どうしを比べないと 2 列分の影響が混ざる。`macro_all` との差と、下の検定の表・verdict の行は参考。
 予測が全社で同じ期は 0 として数える（`flat_prediction_periods`・#1421 と同じ）。M-2 と M-6 は必ず両方測る（採否をそろえる）。
 マクロ列の空欄は行を落とさない（`macro_nan_ok=True`）ので、**3 条件の行はちょうど同じ**になるはず。違う・列が想定と違う・
 外す列が分母で空か 1 つの値しか取らないときは、CV の前に止まる（`macro_drop_reach_problems`）。
-日中キューの名前は `gate:macro-drop`。
 
 ## 規模で中立化した順位を比べるモード（`--size-neutral`・#970）
 
@@ -801,7 +801,7 @@ class Cond(NamedTuple):
     earnings_yield: bool = _M2M6_EARNINGS_YIELD
     # 財務特徴量から外す列（#1145）。本番は `()`。M-2 / M-6 のパネルにだけ効く（`_build`）
     fin_drop: tuple[str, ...] = ()
-    # マクロ特徴量から外す列（#1573）。本番は `()`。M-2 / M-6 のパネルにだけ効く（`_build`）
+    # 本番のマクロ特徴量から、さらに外す列（#1573）。本番は `()`。M-2 / M-6 のパネルにだけ効く（`_build`）
     macro_drop: tuple[str, ...] = ()
     # 割安の 4 列を各月末の株価で計算するか（#1420）。既定は本番の構成（`plugins.macro_snapshots.VALUE_ASOF`・ADR-0089 で
     # True）＝どのモードでも M-2 / M-6 は本番の財務で回る。M-2 / M-6 のパネルにだけ効く（`_build`）
@@ -1017,10 +1017,11 @@ MACRO_DEMEAN_PREREG = "docs/prereg/macro-demean.md"
 MACRO_DEMEAN_MIN_IC_DIFF = -0.01
 MACRO_DEMEAN_ALPHA = 0.05
 
-# 棄却したマクロ列を M-2 / M-6 の入力から外すモード（`--macro-drop`・#1573）。条件名は {名前: 外す列}。**表の分母は今の本番**
-# （`macro_all`・53 列）だが、**採否は `drop_iip_attn` − `drop_iip` で決める**（鉱工業指数 2 列は配信が止まっていて、結果に
+# 棄却したマクロ列を M-2 / M-6 の入力から外すモード（`--macro-drop`・#1573）。条件名は {名前: 外す列}。**表の分母は測った時点の
+# 本番**（`macro_all`・53 列）だが、**採否は `drop_iip_attn` − `drop_iip` で決める**（鉱工業指数 2 列は配信が止まっていて、結果に
 # よらず外すため）。**条件は事前登録（`docs/prereg/macro-drop.md`）したこの3つに固定する**。2 つの組を合わせると
-# `_GATE_REJECTED_FEATURES` にちょうど一致する（テストが照合）。本番の既定から外した後は `build_conditions` が止める。
+# `_GATE_REJECTED_FEATURES` にちょうど一致する（テストが照合）。本番の既定から外した（2026-12-25）ので、今は
+# `build_conditions` が止める。
 MACRO_DROP_IIP_COLS: tuple[str, ...] = ("macro_jp_iip_yoy", "macro_jp_iip_inventory_yoy")
 MACRO_DROP_ATTN_COLS: tuple[str, ...] = ("macro_jp_news_tone_zscore", "macro_jp_news_econ_tone_zscore",
                                          "macro_jp_news_econ_vol_zscore", "macro_jp_wiki_market_attn_zscore",
@@ -1501,7 +1502,7 @@ def base_of(conds: dict[str, Cond], default_max_features: int | None = None) -> 
     割安の指標の作り直しのモードの分母は**測った時点の本番**（決算期末の株価のまま `fixed`・#1420）。今の本番は `asof`
     （ADR-0089）。この軸は行を動かさない。
     マクロ列の置き換えのモードの分母も**本番の構成**（財務＋マクロ・素の目的変数 `macro_raw`・#1421）。
-    マクロ列を外すモードの表の分母も**本番の構成**（53 列の `macro_all`・#1573）。採否だけは `drop_iip` と比べる
+    マクロ列を外すモードの表の分母は**測った時点の本番**（53 列の `macro_all`・#1573）。採否だけは `drop_iip` と比べる
     （`macro_drop_decision`）。この軸は行を動かさない。
     規模の中立化のモードの分母も**本番の構成**（予測そのまま `raw`）。この軸もパネルを動かさない。
     リスク軸モードの分母も**本番の構成**だが、モデルごとに違う（M-1 は `r2`・M-6 は `mu_only`）ので
@@ -1674,7 +1675,7 @@ _AXIS_VERDICTS: dict[str, tuple[str, str]] = {
     "macro_demean": ("MACRO DEMEAN AXIS [M-6 only; judged by docs/prereg/macro-demean.md]",
                      "dropping macro features (with or without the month-demeaned target) did not beat the "
                      "production configuration (macro features, raw target)"),
-    # 行は3条件で同一。表の分母は今の本番で、採否は `drop_iip` との差を事前登録の規則で読む（#1573）。
+    # 行は3条件で同一。表の分母は測った時点の本番で、採否は `drop_iip` との差を事前登録の規則で読む（#1573）。
     "macro_drop": ("MACRO DROP AXIS [same rows on all sides; judged by docs/prereg/macro-drop.md]",
                    "dropping the gate-rejected macro features did not beat the production 53 columns"),
     # 共通域は埋める前から財務が揃っていた行（split 側 ⊂ linked 側・準備会社の行を除く）。戻った新会社は raw で読む（#1465）。
@@ -3046,7 +3047,7 @@ def macro_drop_decision(common_results: dict, flat_periods: dict[str, list[str]]
       2. 検定が出ない組（共通の期が 15 未満）があれば `undecidable`（差なしとは書かない・5 列は残す）
       3. それ以外は `drop`（5 列も外す）
 
-    `reference`（各条件 − 今の本番 `macro_all`）は参考で、判定に使わない。**規則を変えるなら文書を凍結し直す**。
+    `reference`（各条件 − 測った時点の本番 `macro_all`）は参考で、判定に使わない。**規則を変えるなら文書を凍結し直す**。
     """
     def _series(cond, model, key):
         name = f"{cond}|{model}"
@@ -3574,7 +3575,7 @@ def main() -> None:
                          f"モデルは {','.join(MACRO_DEMEAN_MODELS)} だけ。--prereg {MACRO_DEMEAN_PREREG} と --prereg-sha が必須。"
                          "他モードと併用不可")
     ap.add_argument("--macro-drop", dest="macro_drop", action="store_true",
-                    help="棄却したマクロ列を外すモード（今の本番の macro_all と、鉱工業指数 2 列を外した drop_iip と、棄却した 7 列を"
+                    help="棄却したマクロ列を外すモード（測った時点の本番の macro_all と、鉱工業指数 2 列を外した drop_iip と、棄却した 7 列を"
                          f"外した drop_iip_attn を比べる・#1573）。行は3条件で同一。モデルは {','.join(MACRO_DROP_MODELS)} の両方。"
                          f"--prereg {MACRO_DROP_PREREG} と --prereg-sha が必須。他モードと併用不可")
     ap.add_argument("--valid-split", dest="valid_split", action="store_true",
@@ -4552,7 +4553,7 @@ def main() -> None:
               f"worse: {', '.join(prereg_decision['worse']) or '-'} / "
               f"cannot judge: {', '.join(prereg_decision['undecidable_tests']) or '-'})", flush=True)
     if mode == "macro_drop":
-        # 事前登録の判定（EWC・比べる元は `drop_iip`）と、参考（判定に使わない）の今の本番との差・上位10社超過（#1573）。
+        # 事前登録の判定（EWC・比べる元は `drop_iip`）と、参考（判定に使わない）の `macro_all` との差・上位10社超過（#1573）。
         prereg_decision = macro_drop_decision(common_results, flat_periods, models)
         print("\n=== periods where every company gets the same prediction (counted as 0 below) === "
               + " ".join(f"{name}={len(yms)}" for name, yms in prereg_decision["flat_periods"].items()), flush=True)

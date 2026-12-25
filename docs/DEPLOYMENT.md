@@ -814,8 +814,8 @@ ADR-0006 §Decision-1 が定める CPI チャネル。
 >
 > 対応: 昇格ゲート実測（3,981社・67ヶ月・91,482サンプル・17 fold）で**4検定すべて非有意**
 > （M-2 rank-IC −0.0027 / M-2 spread −0.0008 / M-6 rank-IC +0.0001 / M-6 spread −0.0017）
-> だったため棄却（`_GATE_REJECTED_FEATURES`。効いているのは M-1 の既定だけで、本番の M-2・M-6 は今も
-> 最後の値を読む・外すかは #1573）、鮮度判定は `macro_health.EXCLUDED_SERIES` へ退避。**収集は継続**（e-Stat がいずれ更新すれば貯まる）。
+> だったため棄却（`_GATE_REJECTED_FEATURES`。M-1 に加え、本番の M-2・M-6 の既定からも 2026-12-25 に
+> 外した・#1573）、鮮度判定は `macro_health.EXCLUDED_SERIES` へ退避。**収集は継続**（e-Stat がいずれ更新すれば貯まる）。
 > 代替の経産省直接CSVは、効いていない特徴量に ESRI 級の工数を投じる根拠が無いため実装しない。
 > OECD SDMX も代替にならない（`DSD_STES@DF_INDSERV` に在庫指数が無く、生産も最新 2026-04 で
 > lag ≒96日＝`lag_days=60` のまま差し替えると新たな先読みを作る）。
