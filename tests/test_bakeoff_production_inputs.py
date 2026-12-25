@@ -7,6 +7,7 @@
 株価の日付も同じ（#1586）。月末の週は日付の月で決まるので、本番の「週の最後の営業日」の代わりに週の月曜を入れると、
 月をまたぐ週が前の月に入り、月末の週が本番と 1 週ずれる。
 """
+import json
 import sys
 from collections import namedtuple
 from datetime import date, timedelta
@@ -21,7 +22,9 @@ import scripts.candidate_bakeoff as CB
 import scripts.macro_feature_bakeoff as MFB
 import scripts.measure_strict_binding as MSB
 from database import Company, StockPriceWeekly
+from plugins import get_plugin
 from plugins.macro_snapshots import ValueSource
+from plugins.utils import coerce_params
 from scripts import _cache
 
 RAW = {"E1": [SimpleNamespace(period_end="2021-03-31", per=12.5)]}      # 本番の前処理の前
@@ -166,6 +169,62 @@ class TestMacroFeatureBakeoff:
         with pytest.raises(_Stop):
             MFB.main()
         assert calls == [{"fin": FILLED, "value_sources": SOURCES, "m1": False}]
+
+
+class TestMacroFeatureBakeoffBase:
+    """候補を足す前の「今の列」は、測るモデルの本番の既定にそろえる（#1587）。
+
+    M-2・M-6 の比較は M-2・M-6 の既定、学習の行が減らないかの確認は M-1 の既定。M-1 の既定は履歴の短い社債スプレッドを
+    外しているので、取り違えると、本番に既にある情報が候補の効果に数えられる。
+    """
+
+    OOF = {"rank_ic": {"mean": 0.1}, "short_side_spread": 0.1, "rank_ic_by_period": {},
+           "short_side_spread_by_period": {}}
+
+    @pytest.fixture
+    def run(self, monkeypatch, fake_inputs, tmp_path):
+        """`main()` を通しで動かし、`({"strict"|"models": [base の列, with_cand の列]}, 出力の JSON)` を返す。"""
+        def _run(*features):
+            seen = {"strict": [], "models": []}
+
+            def fake_build(prices, fin, companies, macro_cache, fin_features, macro_names, *a, **kw):
+                seen["models" if kw["macro_nan_ok"] else "strict"].append(list(macro_names))
+                return {"2021-01": [1]}, {}, {}, ["x"], {}
+            monkeypatch.setattr(sys, "argv", ["macro_feature_bakeoff", "--features", ",".join(features)])
+            monkeypatch.setattr(MFB, "_OUT_DIR", tmp_path)
+            monkeypatch.setattr(MFB, "SessionLocal", MagicMock)
+            monkeypatch.setattr(MFB, "_load_prices", lambda allow: {"E1": []})
+            monkeypatch.setattr(MFB, "_load_financials", lambda db: (RAW, {}))
+            monkeypatch.setattr(MFB, "_macro_cache", lambda db, prices, names: {})
+            monkeypatch.setattr(MFB, "build_snapshots", fake_build)
+            monkeypatch.setattr(MFB, "run_one", lambda *a, **kw: {"oof": self.OOF, "n_folds": 1, "elapsed_sec": 0.0})
+            MFB.main()
+            return seen, json.loads((tmp_path / "macro_feature_bakeoff_custom.json").read_text(encoding="utf-8"))
+        return _run
+
+    @staticmethod
+    def _default(model):
+        return coerce_params(get_plugin(model).params_schema(), {})["macro_features"]
+
+    def test_a_new_series_is_added_to_the_production_columns(self, run):
+        cand = "macro_jp_iip_yoy"                        # どのモデルの既定にも無い
+        seen, _out = run(cand)
+        m2, m6, m1 = (self._default(m) for m in ("macro_gbdt", "macro_enet", "macro_risk_return"))
+        assert m2 == m6 != m1 and cand not in m2 + m1
+        assert seen["models"] == [m2, m2 + [cand]]       # 列も並びも本番の既定（M-2 は並びでも動く・#457）
+        assert seen["strict"] == [m1, m1 + [cand]]
+
+    @pytest.mark.parametrize("cand, in_m1", [("macro_hy_oas_zscore", False), ("macro_topix_yoy", True)])
+    def test_leaving_out_a_default_series_keeps_the_production_order(self, run, cand, in_m1):
+        seen, _out = run(cand)
+        m2, m1 = self._default("macro_gbdt"), self._default("macro_risk_return")
+        assert cand in m2 and (cand in m1) == in_m1
+        assert seen["models"] == [[f for f in m2 if f != cand], m2]
+        assert seen["strict"] == ([[f for f in m1 if f != cand], m1] if in_m1 else [m1, m1 + [cand]])
+
+    def test_the_output_names_the_defaults_it_compared_against(self, run):
+        _seen, out = run("macro_jp_iip_yoy")
+        assert out["base_defaults"] == {"models": "M2_M6_DEFAULT_MACRO_FEATURES", "strict": "DEFAULT_MACRO_FEATURES"}
 
 
 class TestMeasureStrictBinding:
