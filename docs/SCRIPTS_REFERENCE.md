@@ -251,7 +251,7 @@ ADR-0055 決定7 の直接証拠（#685）。係数表と**同じ入力・同じ
 
 ## `scripts/candidate_bakeoff.py`
 
-兄弟モデル候補の OOF 横並び実測（#372・ADR-0021）。M-2 既定 config（`params_schema` を `coerce_params({})`＝`model_comparison` と同一）でスナップショットを**1回だけ**構築し、`plugins/model_candidates.py` の全候補＋基準線（XGBoost/素OLS）を同一 fold・同一特徴量で `walk_forward_cv_monthly(embargo_months=12)`→`oof_backtest` に通す。`model_stats.paired_ic_significance`（ADR-0018）で各候補と M-2 の rank-IC 差を定常ブートストラップ検定し昇格可否を判定。価格は既存 `weekly_prices_close` キャッシュ、financial_metrics/companies/macro も軽量 namedtuple で `scripts/.cache` へ保存（2回目以降 Egress ゼロ）。`--smoke`/`--stride`/`--pca`/`--json`。本番書込なし・手動実行パネルは本番の M-2 / M-6 と同じ財務の前処理（本番のモデルと同じ関数 `macro_snapshots.production_fin_inputs`・空欄の 0 埋め・per → E/P・割安の 4 列を各月末の株価で計算）を通して作る（#1460。通さないと本番では測っていないパネルで採否を決める）。
+兄弟モデル候補の OOF 横並び実測（#372・ADR-0021）。M-2 既定 config（`params_schema` を `coerce_params({})`＝`model_comparison` と同一）でスナップショットを**1回だけ**構築し、`plugins/model_candidates.py` の全候補＋基準線（XGBoost/素OLS）を同一 fold・同一特徴量で `walk_forward_cv_monthly(embargo_months=12)`→`oof_backtest` に通す。`model_stats.paired_ic_significance`（ADR-0018）で各候補と M-2 の rank-IC 差を定常ブートストラップ検定し昇格可否を判定。価格は本番と同じ読み込み（`load_weekly_prices_chunked`・日付は週の最後の営業日・#1586）を `weekly_prices_close_v2` にキャッシュし、financial_metrics/companies/macro も軽量 namedtuple で `scripts/.cache` へ保存（2回目以降 Egress ゼロ）。`--smoke`/`--stride`/`--pca`/`--json`。本番書込なし・手動実行パネルは本番の M-2 / M-6 と同じ財務の前処理（本番のモデルと同じ関数 `macro_snapshots.production_fin_inputs`・空欄の 0 埋め・per → E/P・割安の 4 列を各月末の株価で計算）を通して作る（#1460。通さないと本番では測っていないパネルで採否を決める）。
 
 種別: 検証（実験） ／ 依存先: plugins/model_candidates.py, plugins/macro_snapshots.py, model_stats.py, scripts/_cache.py
 
@@ -303,7 +303,7 @@ M-4 の**基底構成**（M-1+M-2 vs M-1+M-2+M-6）の OOF 横並び実測（#39
 
 ## `scripts/macro_dlm_feature_bakeoff.py`
 
-`scripts/macro_feature_bakeoff.py` の **M-3（週次 DLM）版**昇格ゲート（#409）。月次スナップショット判定では日次系列のスパイクが落ちるため、同じ作法（ADR-0023）を週次の M-3 へ適用する。`plugins/macro_dlm.py` の `DEFAULT_MACRO_FEATURES` から候補を除いた base と base+候補で `execute` を2回走らせ（`tuning_objective_only()`＋`tuning_dry_run()` で全社スコアリング省略・producer 非汚染）、買い側 rank-IC・売り側 short_side_spread の2検定を Bonferroni α=0.025 で判定。M-3 に strict 母集団の概念は無いため、代わりに OOF サンプル数（非正水準ガードによる週落ち）と実行時間（状態次元 +N のコスト）を base/with_cand で比較する。週次株価は volume 込みキャッシュ `weekly_prices_full_v1`（`weekly_prices_close` とは別キー・px_volz が volume を要求するため）。本番書込なし・手動実行
+`scripts/macro_feature_bakeoff.py` の **M-3（週次 DLM）版**昇格ゲート（#409）。月次スナップショット判定では日次系列のスパイクが落ちるため、同じ作法（ADR-0023）を週次の M-3 へ適用する。`plugins/macro_dlm.py` の `DEFAULT_MACRO_FEATURES` から候補を除いた base と base+候補で `execute` を2回走らせ（`tuning_objective_only()`＋`tuning_dry_run()` で全社スコアリング省略・producer 非汚染）、買い側 rank-IC・売り側 short_side_spread の2検定を Bonferroni α=0.025 で判定。M-3 に strict 母集団の概念は無いため、代わりに OOF サンプル数（非正水準ガードによる週落ち）と実行時間（状態次元 +N のコスト）を base/with_cand で比較する。週次株価は volume 込みキャッシュ `weekly_prices_full_v1`（`weekly_prices_close_v2` とは別キー・px_volz が volume を要求するため）。本番書込なし・手動実行
 
 種別: 検証（実験） ／ 依存先: plugins/macro_dlm.py, plugins/macro_snapshots.py, model_stats.py, scripts/_cache.py
 
@@ -423,7 +423,7 @@ M-4 の**基底構成**（M-1+M-2 vs M-1+M-2+M-6）の OOF 横並び実測（#39
 
 **M-1〜M-7（M-3 を除く）と単純な基準線を、同じ社・同じ期・同じ指標で 1 回だけ並べる**（#1581・#1583・事前登録 `docs/prereg/model-scoreboard.md`・[ADR-0092](adr/0092-a-new-yardstick-reopens-every-model-once.md)）: `python -m scripts.model_scoreboard --prereg docs/prereg/model-scoreboard.md --prereg-sha <凍結値> [--smoke] [--smoke-companies N] [--out <json>]`。日中枠 `measure:model-scoreboard`（並走に敏感・単独で積む・M-7 が jax を使うので WSL2）。結果は `scripts/.cache/model_scoreboard.json`。
 
-- **パネルは本番と同じ読み込み**（`load_panel` → `macro_snapshots.load_data`・日付は週の最後の営業日）。`ensemble_base_bakeoff._load_panel` は日付に週の月曜を入れるので、月末の週が本番と 1 週ずれる月があり（400 社で社×月の 52%・2026-12-25）、本番と同じ日付で照合する M-7 が止まる。`_load_panel` を使う過去の計測とは値が一致しない
+- **パネルは本番と同じ読み込み**（`load_panel` → `macro_snapshots.load_data`・日付は週の最後の営業日）。中間のキャッシュ（`scripts/.cache`）は通さない。2026-12 までの計測は日付が週の月曜のパネルで測ったので、値が一致しない（#1586・[GOTCHAS.md](GOTCHAS.md)「分析・計算の実装メモ」）
 - 共通域・M-1・M-6・M-4 の統合予測は M-4 の 1 回の実行から取る（`stacked_predictions` は同じ関数で作り直し、その回の M-4 自身の rank-IC と一致しなければ止まる）。M-2・M-5・M-7 は単体の手続きのまま回して test 月だけをそろえる（`oof_portfolio_replay.oof_rows_with_params`）。**M-4 の中で回る M-2 は使わない**——検証の取り方と単調制約が本番の M-2 と違い、M-5 と公平に比べられない
 - 判定（`decide`）: rank-IC と上位10社超過の**両方**の期平均で、単純な基準線と M-6 の**両方**を上回れば「再挑戦してよい」。検定はしない（強さは ADR-0083 の関門で見る）。EWC の p は参考
 - 予測が全社で同じ期は 0 と数える（#1421）。M-6 は規模の中立化の前の予測で見る（`capture_flat_m6`）
