@@ -263,7 +263,7 @@ M-4 の**基底構成**（M-1+M-2 vs M-1+M-2+M-6）の OOF 横並び実測（#39
 
 ## `scripts/macro_feature_bakeoff.py`
 
-新規マクロ系列を `DEFAULT_MACRO_FEATURES` へ昇格すべきかの OOF 実測（昇格ゲート・ADR-0023 で定式化・#404 の EPU 専用スクリプトを #406 で一般化）。同一モデル・同一 fold のまま `build_snapshots` の `macro_names` だけを差し替えた2条件（base / with_cand）をM-2・M-6 × 買い側 rank-IC・売り側 short_side_spread の4検定で比較し Bonferroni α=0.0125 で判定する。strict（`macro_nan_ok=False`）母集団が縮むかも実測（#381 の律速チェック）。候補は `--preset`（`PRESETS`＝`epu` / `attention`）か `--features`。データは `scripts/_cache.py` 経由（Egress ゼロ）・本番書込なし・手動実行パネルは `macro_snapshots.production_fin_inputs` で本番の M-2 / M-6 と同じ財務の前処理を通す（#1460）。
+新規マクロ系列をモデルの既定のマクロ特徴量へ昇格すべきかの OOF 実測（昇格ゲート・ADR-0023 で定式化・#404 の EPU 専用スクリプトを #406 で一般化）。同一モデル・同一 fold のまま `build_snapshots` の `macro_names` だけを差し替えた2条件（base / with_cand）をM-2・M-6 × 買い側 rank-IC・売り側 short_side_spread の4検定で比較し Bonferroni α=0.0125 で判定する。strict（`macro_nan_ok=False`）母集団が縮むかも実測（#381 の律速チェック）。**base の列は測るモデルの本番の既定**: 4 検定は `M2_M6_DEFAULT_MACRO_FEATURES`、strict は M-1 の `DEFAULT_MACRO_FEATURES`（#1587。使った既定の名前は結果の JSON の `base_defaults` に残る。それより前の判定は、どちらも M-1 の既定が基準）。候補は `--preset`（`PRESETS`＝`epu` / `attention`）か `--features`。データは `scripts/_cache.py` 経由（Egress ゼロ）・本番書込なし・手動実行パネルは `macro_snapshots.production_fin_inputs` で本番の M-2 / M-6 と同じ財務の前処理を通す（#1460）。
 
 種別: 検証（実験） ／ 依存先: plugins/macro_snapshots.py, scripts/candidate_bakeoff.py, model_stats.py, scripts/_cache.py
 
