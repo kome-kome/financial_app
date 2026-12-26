@@ -112,10 +112,8 @@ class TestReach:
     def test_main_wires_the_flag_the_checks_and_the_decision(self):
         """渡し忘れても例外は出ない（別のモードの条件で回り、数値はもっともらしく出る）。"""
         src = inspect.getsource(G.main)
-        assert src.count("macro_demean=args.macro_demean") == 2           # build_conditions / mode_of
         assert 'mode in ("demean_target", "macro_demean")' in src
         assert "macro_demean_reach_problems(feats_by_cond, macro_names_for(" in src
-        assert "default_models = MACRO_DEMEAN_MODELS" in src
 
 
 class TestBetweenMonthShare:

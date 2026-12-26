@@ -315,7 +315,6 @@ class TestMainWiring:
         assert "fin_src = fin_srcs[fin_source_key(c, kind)]" in src
         assert "kind, args, prices_by_co, fin_src, companies," in src
         assert "load_fill_sources(db)" in src
-        assert "fin_fill=args.fin_fill" in src
         assert "fin_fill_reach_problems(" in src
 
     def test_the_sources_are_read_before_the_cpu_work(self):

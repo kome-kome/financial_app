@@ -1,7 +1,8 @@
 """`scripts.momentum_gate` の測り方ごとに、`main` が組み立てるものを丸ごと縛る。
 
 測り方（`--macro`・`--fin-fill` など）は 1 つの表 `momentum_gate.MODES` にまとめてある。表の行を足す・直すときに、
-**ほかの測り方の条件・モデル・分母・有意水準・出力名が動いていない**ことをここで確かめる。下の期待値は、表にまとめる前の
+**ほかの測り方の条件・モデル・分母・有意水準・出力名が動いていない**ことをここで確かめる。引数を渡し忘れると、例外は出ずに
+別の条件で回って、もっともらしい数字だけが残る。下の期待値は、表にまとめる前の
 コードで `main` を DB に触る直前まで動かして写したもの（2026-12-27）。
 
 `main` のソースに文字列があるかを見る形にしないのは、配線を書き換えると、正しいままでも落ち、誤っていても通るため。
@@ -142,9 +143,25 @@ def test_what_main_builds_with_the_columns_still_in(run_main, argv, mode, models
     _check(run_main(argv), mode, models, base, n_tests, suffix, conds)
 
 
-def test_every_mode_is_covered():
-    """測り方を足したら、上の期待値にも 1 行足す。"""
-    assert {row[1] for row in MODES + ADOPTED_MODES} == set(G.MODE_SUFFIX)
+class TestTable:
+    def test_every_mode_is_covered(self):
+        """測り方を足したら、上の期待値にも 1 行足す。判定文が無いと、モメンタムの昇格判定の文で出力される（#615）。"""
+        assert {row[1] for row in MODES + ADOPTED_MODES} == set(G.MODES)
+        assert set(G._AXIS_VERDICTS) == set(G.MODES) - {"default"}
+
+    def test_condition_names_tell_the_modes_apart(self):
+        """`base_of` は条件の名前の組で測り方を見分ける。組が同じ測り方が 2 つあると、別の分母を拾う（#1466）。"""
+        names = [frozenset(m.conds) for m in G.MODES.values() if m.conds]
+        assert len(names) == len(set(names))
+
+    def test_the_base_is_one_of_its_conditions(self):
+        assert all(m.base in m.conds for m in G.MODES.values() if m.conds)
+
+    def test_an_unknown_mode_is_an_error(self):
+        """名前の打ち間違いが、黙って既定の 2 条件にならない。"""
+        for build in (G.build_conditions, G.mode_of):
+            with pytest.raises(TypeError, match="fin_fil"):
+                build(fin_fil=True)
 
 
 class TestRefusals:
