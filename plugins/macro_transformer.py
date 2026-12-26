@@ -33,6 +33,7 @@ import numpy as np
 from . import progress
 from .base import AnalysisPlugin
 from .macro_snapshots import (
+    cv_summary,
     FIN_BASE_OPTIONS,
     LABEL_HORIZON_MONTHS,
     M2_M6_DEFAULT_FIN_FEATURES,
@@ -49,7 +50,8 @@ from .macro_snapshots import (
     production_fin_inputs,
     r3_buckets,
     r3_for,
-    save_scores,
+    save_raw_items,
+    with_r_macro,
     to_date_str,
     tradable_results,
     tradable_snapshot_asof,
@@ -233,25 +235,13 @@ class MacroTransformerPlugin(AnalysisPlugin):
 
     # ── producer（M-6 と同一契約）────────────────────────────────────────
     def produced_output(self, db: Any) -> bool:
-        try:
-            from database import get_macro_transformer_scores
-            return bool(get_macro_transformer_scores(db))
-        except Exception:
-            return False
+        from database import get_macro_transformer_scores
+        return bool(get_macro_transformer_scores(db))
 
     def read_producer_scores(self, db: Any, macro_snapshot: dict | None = None) -> dict:
         """M-1/M-2/M-6 と同一形 {edinet_code: {mu, r_macro, r1_prime}}。"""
         from database import get_macro_transformer_producer
-        prods = get_macro_transformer_producer(db)
-        if not prods:
-            return {}
-        r_macro_src = get_producer_scores(db, macro_snapshot)
-        out: dict = {}
-        for ec, rec in prods.items():
-            prod = r_macro_src.get(ec) or {}
-            out[ec] = {"mu": float(rec["mu"]), "r_macro": prod.get("r_macro"),
-                       "r1_prime": rec.get("r1_prime")}
-        return out
+        return with_r_macro(db, get_macro_transformer_producer(db), macro_snapshot)
 
     @staticmethod
     def _config(params: dict, n_static: int):
@@ -371,20 +361,10 @@ class MacroTransformerPlugin(AnalysisPlugin):
             "seed":          seed,
         }
 
-        def _cv_summary(folds):
-            if not folds:
-                return {"folds": [], "mean_r2": None, "mean_rmse": None, "n_folds": 0}
-            return {
-                "folds":     folds,
-                "mean_r2":   round(statistics.mean(f["r2"] for f in folds), 4),
-                "mean_rmse": round(statistics.mean(f["rmse"] for f in folds), 4),
-                "n_folds":   len(folds),
-            }
-
         from database import is_tuning_objective_only
         if is_tuning_objective_only():
             return {
-                "cv_metrics":        {"transformer": _cv_summary(cv_folds)},
+                "cv_metrics":        {"transformer": cv_summary(cv_folds)},
                 "selected_features": fin_features,
                 "cv_diagnostics":    cv_diag,
                 "sequence":          seq_info,
@@ -458,7 +438,7 @@ class MacroTransformerPlugin(AnalysisPlugin):
         return {
             "asof":              _asof,
             "persist_error":     persist_error,   # 保存できなかった理由（`save_scores`）
-            "cv_metrics":        {"transformer": _cv_summary(cv_folds)},
+            "cv_metrics":        {"transformer": cv_summary(cv_folds)},
             "selected_features": fin_features,
             "cv_diagnostics":    cv_diag,
             "final_model":       {"epochs": final.epochs, "d_model": cfg.d_model,
@@ -485,9 +465,7 @@ class MacroTransformerPlugin(AnalysisPlugin):
     def _persist_producer(db: Any, raw_items: list, asof: dict) -> str | None:
         """producer μ̂ を macro_transformer_scores へ全置換し、失敗したらその理由を返す（成功は None・`save_scores`）。"""
         from database import replace_macro_transformer_scores
-        rows = [{"edinet_code": it["edinet_code"], "mu": it["mu_raw"], "r1_prime": it.get("r1")}
-                for it in raw_items]
-        return save_scores(db, replace_macro_transformer_scores, rows, asof, "M-7 の予測")[1]
+        return save_raw_items(db, replace_macro_transformer_scores, raw_items, asof, "M-7 の予測")
 
 
 plugin = MacroTransformerPlugin()
