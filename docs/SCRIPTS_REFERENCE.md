@@ -445,7 +445,7 @@ M-4 の**基底構成**（M-1+M-2 vs M-1+M-2+M-6）の OOF 横並び実測（#39
 
 ## `scripts/measure_stale_macro_impact.py`
 
-**FRED が止まっていた入力と今の入力で、各月末の M-6 / M-2 の上位10社がどれだけ入れ替わっていたかを測る**（#1334・#1338・親 #1333・発端 #1331）: `python -m scripts.measure_stale_macro_impact [--model macro_enet|macro_gbdt] [--before <控えの CSV>] [--months 2026-08,...] [--top-k 10] [--inputs-only]`。各月末について、株価を月末までで切った入力でモデルを 2 回回す。now は今の DB、stale はマクロの読み込み結果のうち FRED の系列（`collector_prices.FRED_SERIES`）だけを控えの CSV（#1331 の取り直しの前の `macro_data`）の値に置き換えたもの。出すのは上位の入れ替わり数・上位の和集合と全社の順位相関（Spearman）・全社に共通の期待リターンのずれ（中央値）・入れ替わった社の順位と μ̂。
+**FRED が止まっていた入力と今の入力で、各月末の M-6 / M-2 の上位10社がどれだけ入れ替わっていたかを測る**（#1334・#1338・親 #1333・発端 #1331）: `python -m scripts.measure_stale_macro_impact [--model macro_enet|macro_gbdt] [--before <控えの CSV>] [--months 2026-08,...] [--top-k 10] [--inputs-only]`。各月末について、株価を月末までで切った入力でモデルを 2 回回す。now は今の DB、stale はマクロの読み込み結果のうち FRED の系列（`collector_macro.FRED_SERIES`）だけを控えの CSV（#1331 の取り直しの前の `macro_data`）の値に置き換えたもの。出すのは上位の入れ替わり数・上位の和集合と全社の順位相関（Spearman）・全社に共通の期待リターンのずれ（中央値）・入れ替わった社の順位と μ̂。
 
 - **設定は本番と同じ**: M-6（`macro_enet`・既定）は `params_schema()` の既定（本番も既定）。M-2（`macro_gbdt`）は探索の 1 位（`plugin_tuned_params`）を `model_comparison._production_config` で読む（射影込み・書き写さない）。**M-2 の本番の設定が無ければ既定へ倒れずに終了コード 3**（既定の M-2 は本番の M-2 ではない）。表は最新の 1 行だけなので、過去の月末にも今の本番の設定を使い、`tuned_at`・`panel_changed` を結果に残す。どちらを本番の設定で回すかは `model_comparison.PRODUCTION_VARIANTS` に従う
 - **M-6 では順位がほぼ動かない見込み**: 線形で、マクロは同じ日付なら全社に同じ定数として足される。動くのは過去の値の改定による係数と、最終週の日付が違う社だけ。M-2（木のモデル・本番で実際に買っている側）はマクロと財務の組み合わせで枝が分かれるので、順位が動きうる
@@ -454,7 +454,7 @@ M-4 の**基底構成**（M-1+M-2 vs M-1+M-2+M-6）の OOF 横並び実測（#39
 - `--inputs-only` はモデルを回さず、本番の設定が読めるか（`tuned_at`）と、FRED の各系列の控えと今の DB の最終日、各月末までで値が食い違う点の数を出す（読み取りだけ・1〜2 分）。重い計算の前に入力を確かめる
 - 日中枠 `measure:stale-macro-impact`（M-6・実測 73.1 分）と `measure:stale-macro-impact-m2`（M-2・実測 48.7 分・いずれも 2026-12-04）。どちらも並走に敏感・4 か月 × 2 条件＋対照・積むのは親 #1333。結果は `scripts/.cache/stale_macro_impact_<モデル>_<YYYYMMDD>.json`（控えの sha256・モデルの設定を含む）
 
-種別: 検証（計測） ／ 依存先: plugins/macro_enet.py、plugins/macro_gbdt.py、model_comparison.py（`_production_config`・`PRODUCTION_VARIANTS`）、plugins/macro_snapshots.py（`load_data`・`preload_macro`・`_macro_from_cache`）、plugins/__init__.py（`execute_plugin`）、collector_prices.py（`FRED_SERIES`）、database.py（`tuning_dry_run`） ／ テスト: tests/test_measure_stale_macro_impact.py
+種別: 検証（計測） ／ 依存先: plugins/macro_enet.py、plugins/macro_gbdt.py、model_comparison.py（`_production_config`・`PRODUCTION_VARIANTS`）、plugins/macro_snapshots.py（`load_data`・`preload_macro`・`_macro_from_cache`）、plugins/__init__.py（`execute_plugin`）、collector_macro.py（`FRED_SERIES`）、database.py（`tuning_dry_run`） ／ テスト: tests/test_measure_stale_macro_impact.py
 
 ## `scripts/refresh_producer.py`
 
@@ -578,7 +578,7 @@ NUTS 軌道長（`max_tree_depth`）× `target_accept` の格子ドライバ（I
 
 **地方取引所の単独上場を Yahoo から取れるようにする一度きりの解決スクリプト**（`python -m scripts.resolve_price_suffix`・#555）。株価を1件も持たない社を `.S`（札証）/`.F`（福証）でプローブし、採用できたサフィックスを `companies.yahoo_suffix` へ永続化する。**毎晩 `.S`/`.F` も叩く方式にはしない**——取れない社 × 2サフィックス ≒ 5〜6分/晩の新しい無駄になり #475 で削った 4.2分/晩 を上回るため。採用は `exchangeName ∈ {SAP, FKA}` **かつ** `currency=JPY` **かつ出来高>0 のバーが1本以上**の AND のみ（`.F` は Frankfurt と衝突し、`377A.F`/`6461.F` は HTTP200 で254バー返すが `exchangeName=FRA`＝別会社。**件数だけ見ていると別会社の株価を書き込む**）。**バー数の下限は設けない**（低流動銘柄を落とさないため）が、**約定の証拠は要る**（2024 年に廃止済みの `1734.S` が `SAP`/`JPY`/実名＋出来高0の1本を返して誤採用され、幽霊株価が財務行へ入った・#769）。棄却は `reject_bucket` が `mismatch > empty > not_found` の優先順で畳み分ける＝「銘柄は実在するがバーが0本」（`231A.F` は `exchangeName=FKA` を返しつつ1年窓で0バー）を「Yahoo が知らない」と混ぜない。既定はドライラン・`--apply` で書込・`--backfill-weekly` で採用社だけ5年遡及（解決しただけでは daily 保持窓183日＝約26週しか付かず `z_momentum` の52週に届かない）。再開は `yahoo_suffix IS NULL` 条件だけで成立し状態ファイルを持たない。**`--reprobe` は株価を持つ解決済みの社も対象にし、確定した棄却では接尾辞を外す**（株価ゼロ限定だと解決済みの社に永久に届かず、夜間の「解決済みなのに空」が鳴り続けた。株価を持つ未解決の社は入れない＝重複上場が `.F` へ切り替わる。429・5xx 等の一時失敗の社は判定不能として触らない・#769）。**棄却理由は `companies.yahoo_probe_bucket` へ永続化する（#560）**——分類は #555 からあったが printf されて消えており「取引所は分かっているのに絞り込めない」状態だった。`--bucket` で対象をバケットへ絞れる。月次バッチ（`price_suffix` ステップ）は #560 では `--bucket empty` の数社（予算3分）だけを回していたが、#841 で窓に余裕ができたので絞らずに未解決の全バケット（2026-10-08 時点 419社・予算20分）を回す——夜間の7日に1回の再取得は `.T` しか叩かないので、Yahoo が後から札証/福証で載せ始めた社を拾えるのはここだけ。採用時はバケットを NULL へ戻す（解決済みに棄却理由が残らない）
 
-種別: ユーティリティ ／ 依存先: collector_prices, collector_utils, database
+種別: ユーティリティ ／ 依存先: collector_prices, collector_yahoo, collector_utils, database
 
 ## `scripts/fix_naive_jst_timestamps.py`
 

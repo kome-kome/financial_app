@@ -14,7 +14,7 @@ from datetime import date
 from unittest.mock import AsyncMock, MagicMock, patch
 
 
-from collector_prices import (
+from collector_macro import (
     MOF_ERA_BASE,
     MOF_SERIES,
     fetch_mof_jgb_csv,
@@ -99,7 +99,7 @@ class TestFetch:
         return session
 
     def test_full_and_current_use_different_urls(self):
-        from collector_prices import MOF_JGB_ALL_URL, MOF_JGB_CURRENT_URL
+        from collector_macro import MOF_JGB_ALL_URL, MOF_JGB_CURRENT_URL
         s = self._session()
         asyncio.run(fetch_mof_jgb_csv(s, column=10, full=True))
         assert s.get.call_args[0][0] == MOF_JGB_ALL_URL
@@ -119,7 +119,7 @@ class TestCollectIntegration:
     """collect_macro_data への組み込み（全期間版⇔当月版の切替・lag シフト）。"""
 
     def test_full_csv_when_db_has_no_rows_then_current_csv(self, db):
-        from collector_prices import collect_macro_data
+        from collector_macro import collect_macro_data
         from database import MacroData
 
         calls = []
@@ -128,7 +128,7 @@ class TestCollectIntegration:
             calls.append(full)
             return parse_mof_jgb_csv(_CSV, column)
 
-        with patch("collector_prices.fetch_mof_jgb_csv", side_effect=_fake_fetch):
+        with patch("collector_macro.fetch_mof_jgb_csv", side_effect=_fake_fetch):
             asyncio.run(collect_macro_data(db, years_back=1, only=["JP10Y_MOF"]))
             # 1回目: DB が空 → 全期間版。当月分は全期間版に無いので当月版も続けて取る。
             assert calls == [True, False]

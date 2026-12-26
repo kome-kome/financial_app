@@ -6,7 +6,9 @@
   - collector_utils.py      : 共通設定定数・ロガー
   - collector_master.py     : 企業/業種マスタ収集（EDINET コードリスト / JPX 業種）
   - collector_financials.py : XBRL 財務収集・パース・CF / PL-BS 補完・再解析
-  - collector_prices.py     : 株価（J-Quants / Yahoo）・マクロ指標収集
+  - collector_yahoo.py      : Yahoo の chart API からの取得（株価とマクロが共有）
+  - collector_prices.py     : 株価（J-Quants / Yahoo）・市場データの反映
+  - collector_macro.py      : マクロ指標収集
   - collector_disclosures.py: 会社予想開示（J-Quants /fins/summary・Issue #322）
   - collector_interim.py    : 半期(H1)財務収集（EDINET 半期/旧四半期Q2・Issue #219②）
 
@@ -17,7 +19,9 @@ import asyncio
 from collector_utils import *            # 設定定数・log
 from collector_master import *           # 企業/業種マスタ
 from collector_financials import *       # 財務収集・パース・補完
-from collector_prices import *           # 株価・マクロ
+from collector_yahoo import *            # Yahoo の取得
+from collector_prices import *           # 株価
+from collector_macro import *            # マクロ指標
 from collector_disclosures import *      # 会社予想開示
 from collector_interim import run_interim_collection  # 半期(H1)財務収集
 
@@ -32,10 +36,10 @@ from collector_financials import _detect_xbrl_columns as _detect_xbrl_columns
 from collector_prices import _nearest_price as _nearest_price
 from collector_prices import _jquants_fetch_date as _jquants_fetch_date
 from collector_prices import _jquants_fetch_code as _jquants_fetch_code
-from collector_prices import _esri_candidate_urls as _esri_candidate_urls
-from collector_prices import _parse_esri_gdp_csv as _parse_esri_gdp_csv
-from collector_prices import _esri_apply_lag as _esri_apply_lag
-from collector_prices import _parse_imf_weo_sheet as _parse_imf_weo_sheet
+from collector_macro import _esri_candidate_urls as _esri_candidate_urls
+from collector_macro import _parse_esri_gdp_csv as _parse_esri_gdp_csv
+from collector_macro import _esri_apply_lag as _esri_apply_lag
+from collector_macro import _parse_imf_weo_sheet as _parse_imf_weo_sheet
 from database import SessionLocal
 
 

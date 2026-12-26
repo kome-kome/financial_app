@@ -54,7 +54,7 @@ FREQ_PERIOD_DAYS: dict[str, int] = {
 }
 
 # ── 系列個別の許容遅延（`stale_days`）──────────────────────────────────────
-# 系列定義（collector_prices.py）が `stale_days` を持つときは freq 既定より優先する。
+# 系列定義（collector_macro.py）が `stale_days` を持つときは freq 既定より優先する。
 # **こちらが検知の本命**で、freq 既定は指定の無い系列を拾う保険（ADR-0028）。
 #
 # 用途は `lag_days` で trade_date を後ろへシフトしている系列。シフト分だけ last が
@@ -105,13 +105,13 @@ EXCLUDED_SERIES: dict[str, str] = {
 }
 
 
-# 認証なしで常に収集するグループ（`collector_prices` の同名の系列定義）。
+# 認証なしで常に収集するグループ（`collector_macro` の同名の系列定義）。
 _ALWAYS_GROUPS: tuple[str, ...] = (
     "MACRO_SERIES", "BOJ_SERIES", "OECD_SERIES", "ESRI_SERIES",
     "IMF_SERIES", "GDELT_SERIES", "WIKIMEDIA_SERIES", "MOF_SERIES",
 )
 
-# API キーで開閉する収集グループ → `collector_prices` のキー属性名（#1331）。
+# API キーで開閉する収集グループ → `collector_macro` のキー属性名（#1331）。
 # **唯一の対応表**。`expected_series()`（点検する系列）と `unkeyed_series()`（キーが無くて
 # 点検できない系列）がここを共有する——別々に持つと片方だけ直す事故が起きる。
 #
@@ -128,15 +128,15 @@ KEY_GATED_GROUPS: dict[str, str] = {
 }
 
 
-def _key_is_set(cp, group_name: str) -> bool:
+def _key_is_set(cm, group_name: str) -> bool:
     """そのグループの API キーがあるか（呼んだ時点の値を読む＝テストの差し替えが効く）。"""
-    return bool(getattr(cp, KEY_GATED_GROUPS[group_name], ""))
+    return bool(getattr(cm, KEY_GATED_GROUPS[group_name], ""))
 
 
-def _series_entries(cp, group_name: str) -> list[dict]:
+def _series_entries(cm, group_name: str) -> list[dict]:
     default_freq = _GROUP_DEFAULT_FREQ[group_name]
     out: list[dict] = []
-    for s in getattr(cp, group_name):
+    for s in getattr(cm, group_name):
         out.append({
             "code":  s["code"],
             "name":  s.get("name", s["code"]),
@@ -145,7 +145,7 @@ def _series_entries(cp, group_name: str) -> list[dict]:
             "stale_days": s.get("stale_days"),
             # 観測基準日（期首/期末/収集日）。`lag_days` はここへ加算されるので、
             # anchor が違う群の lag_days を横並びで比べてはいけない（#447）。
-            "anchor": cp.SERIES_ANCHOR[group_name],
+            "anchor": cm.SERIES_ANCHOR[group_name],
             "group": group_name,
         })
     return out
@@ -154,17 +154,17 @@ def _series_entries(cp, group_name: str) -> list[dict]:
 def expected_series() -> list[dict]:
     """収集対象の全系列を {code, name, freq, stale_days, anchor, group} の一覧で返す。
 
-    系列定義（collector_prices.py）が唯一の情報源。ここに列挙を二重管理しない。
+    系列定義（collector_macro.py）が唯一の情報源。ここに列挙を二重管理しない。
     API キー未設定でスキップされるグループ（`KEY_GATED_GROUPS`）は収集自体が走らないため
     対象から外す（未設定環境で毎回 stale 扱いになるのを防ぐ）。外した系列は
     `unkeyed_series()` が返す（黙って消さない・#1331）。
     """
-    import collector_prices as cp
+    import collector_macro as cm
 
-    groups = list(_ALWAYS_GROUPS) + [g for g in KEY_GATED_GROUPS if _key_is_set(cp, g)]
+    groups = list(_ALWAYS_GROUPS) + [g for g in KEY_GATED_GROUPS if _key_is_set(cm, g)]
     out: list[dict] = []
     for group_name in groups:
-        out += _series_entries(cp, group_name)
+        out += _series_entries(cm, group_name)
     return out
 
 
@@ -173,12 +173,12 @@ def unkeyed_series() -> list[dict]:
 
     要素は `expected_series()` と同じ形に、足りないキーの名前 `key` を足したもの（#1331）。
     """
-    import collector_prices as cp
+    import collector_macro as cm
 
     out: list[dict] = []
     for group_name, key in KEY_GATED_GROUPS.items():
-        if not _key_is_set(cp, group_name):
-            out += [{**e, "key": key} for e in _series_entries(cp, group_name)]
+        if not _key_is_set(cm, group_name):
+            out += [{**e, "key": key} for e in _series_entries(cm, group_name)]
     return out
 
 

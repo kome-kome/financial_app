@@ -696,7 +696,7 @@ class TestYahooHttpErrorStats:
         return _httpx.HTTPStatusError(f"status {code}", request=resp.request, response=resp)
 
     def _count(self, exc):
-        from collector_prices import fetch_yahoo_chart, yahoo_http_stats
+        from collector_yahoo import fetch_yahoo_chart, yahoo_http_stats
 
         with yahoo_http_stats() as stats:
             rows, meta = self._run(fetch_yahoo_chart(
@@ -722,7 +722,7 @@ class TestYahooHttpErrorStats:
         assert stats == {"429": 0, "5xx": 0, "4xx": 1, "404": 0, "other": 0}
 
     def test_format_carries_the_404_breakdown(self):
-        from collector_prices import format_yahoo_http_stats
+        from collector_yahoo import format_yahoo_http_stats
 
         line = format_yahoo_http_stats({"429": 0, "5xx": 0, "4xx": 320, "404": 318, "other": 0})
         assert line == "HTTP失敗 429=0 5xx=0 4xx=320（うち404=318） その他=0"
@@ -734,7 +734,7 @@ class TestYahooHttpErrorStats:
 
     def test_counting_is_off_outside_the_context(self):
         """with の外では数えない＝他の呼び出し元（macro / backfill）に副作用を持たせない。"""
-        from collector_prices import fetch_yahoo_chart
+        from collector_yahoo import fetch_yahoo_chart
 
         # 例外を出さずに完走すること（カウンタが None でも落ちない）
         rows, meta = self._run(fetch_yahoo_chart(

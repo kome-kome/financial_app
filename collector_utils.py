@@ -1,6 +1,6 @@
 """collector パッケージ共通の設定定数・ロガー。
 
-収集系モジュール（collector_prices / collector_financials / collector_master）が
+収集系モジュール（collector_prices / collector_macro / collector_financials / collector_master）が
 共有する設定値とロガーを集約する。ドメイン固有の定数は各モジュール側に置く。
 """
 import asyncio

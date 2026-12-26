@@ -42,6 +42,8 @@
 | [`collector_utils.py`](#collector_utilspy) | バックエンド |
 | [`collector_master.py`](#collector_masterpy) | バックエンド |
 | [`collector_prices.py`](#collector_pricespy) | バックエンド |
+| [`collector_macro.py`](#collector_macropy) | バックエンド |
+| [`collector_yahoo.py`](#collector_yahoopy) | バックエンド |
 | [`tuning_cycle.py`](#tuning_cyclepy) | ユーティリティ |
 | [`sector_gap_asof.py`](#sector_gap_asofpy) | バックエンド |
 | [`collector_disclosures.py`](#collector_disclosurespy) | バックエンド |
@@ -338,9 +340,9 @@ DBテーブル定義・upsert。主要テーブル（Company / FinancialRecord /
 
 ## `collector_prices.py`
 
-**株価（Yahoo / J-Quants）・市場データの反映・マクロ指標の収集**。株価は夜間バッチ（`_pipeline_incremental.py`）で、Yahoo の欠損補完 → J-Quants の追い付き（公式値への置き換え）の順に入る。
+**株価（Yahoo / J-Quants）の収集と、市場データの反映・段差の検出と修復**。株価は夜間バッチ（`_pipeline_incremental.py`）で、Yahoo の欠損補完 → J-Quants の追い付き（公式値への置き換え）の順に入る。
 
-守ること（株価）:
+守ること:
 
 - **株価・PER・PBR・時価総額を財務の行へ書く経路を増やさない**。`update_market_data_from_history` にまとめてあり（#428）、画面の収集・CLI の `--market`・株価の修復も同じ関数を呼ぶ。別の経路は、手動の全件収集で空欄の株価を埋める `backfill_historical_stock_prices_yahoo` だけ
 - **過去の通期の行も、保存値が材料と合わなければ同じ関数が直す**（`_refresh_stale_market_values`・#1429・[GOTCHAS.md](GOTCHAS.md)「過去の通期の行に残る、古い株価と古い指標」）。半期の行は触らない
@@ -354,18 +356,39 @@ DBテーブル定義・upsert。主要テーブル（Company / FinancialRecord /
 - **分割の段差の修復は、まず検出だけで回す**（`collector.py --repair-price-breaks`・#465）。書くのは `--persist` を付けたときで、`PRICE_BREAK_MAX_REPAIR` 社を超えたら中止する
 - **分割の補正係数 F と、公式イベント・スピンオフの判定をここへ置かない**。企業イベント台帳 `corporate_actions.py` が持つ（[ADR-0062](adr/0062-corporate-action-knowledge-lives-in-one-ledger.md)）
 
-守ること（マクロ指標）:
+テストは `tests/test_collector_prices.py`・`tests/test_stock_price_collection.py`・`tests/test_cf_and_yahoo.py`・`tests/test_collector_sync.py`・`tests/test_price_scale_breaks.py`・`tests/test_yahoo_scale_guard.py`。
+
+株価とマクロを1つのファイルに置いていた頃の経緯は [MODULE_REFERENCE_HISTORY.md](archive/MODULE_REFERENCE_HISTORY.md#collector_pricespy) へ移した。
+
+種別: バックエンド ／ 依存先: J-Quants, collector_yahoo, collector_utils, corporate_actions
+
+## `collector_macro.py`
+
+**マクロ指標（為替・金利・指数・コモディティ・物価・GDP・ニュース）の収集**。取得元ごとの系列の表・取得関数・`macro_data` への保存（`collect_macro_data`）を持つ。株価の収集には依存しない（2026-12-27 に `collector_prices.py` から分けた）。
+
+守ること:
 
 - **系列の一覧と本数を文書へ書き写さない**。正本は `SERIES_ANCHOR` に並ぶ系列の表で、`all_macro_series()` がまとめて返す。取得元の事情や、採らなかった系列の理由は、それぞれの表の注釈にある
 - **系列の群を足したら `SERIES_ANCHOR` へ 1 行足す**（`test_every_series_group_declares_anchor` が縛る）
 - **公表が遅れる系列は、`lag_days` で `trade_date` を後ろへずらす**（先読みを防ぐ・[GOTCHAS.md](GOTCHAS.md)「マクロ指標」）。起点の日が群ごとに違うので、`lag_days` の数字を群をまたいで比べない
 - **ニュースと閲覧数は、マクロに集約した系列だけを集める**。銘柄別の日次は年 370 MB になり、無料枠に入らない（[ADR-0024](adr/0024-news-tone-attention-macro-channel.md)）
 
-テストは `tests/test_collector_prices.py`・`tests/test_stock_price_collection.py`・`tests/test_cf_and_yahoo.py`・`tests/test_collector_sync.py`・`tests/test_price_scale_breaks.py`・`tests/test_yahoo_scale_guard.py`・`tests/test_collect_macro.py`・`tests/test_collect_mof_jgb.py`。
+テストは `tests/test_collect_macro.py`・`tests/test_collect_mof_jgb.py`・`tests/test_macro_health.py`。
 
-系列ごとの取得元の一覧と経緯は [MODULE_REFERENCE_HISTORY.md](archive/MODULE_REFERENCE_HISTORY.md#collector_pricespy) へ移した。
+系列ごとの取得元の一覧と経緯は [MODULE_REFERENCE_HISTORY.md](archive/MODULE_REFERENCE_HISTORY.md#collector_pricespy) にある。
 
-種別: バックエンド ／ 依存先: J-Quants, Yahoo, FRED, 日銀API, OECD API, ESRI, IMF API, e-Stat, collector_utils, corporate_actions
+種別: バックエンド ／ 依存先: Yahoo（collector_yahoo）, FRED, 日銀API, OECD API, ESRI, IMF API, e-Stat, GDELT, Wikimedia, 財務省, collector_utils, database.py
+
+## `collector_yahoo.py`
+
+Yahoo の chart API から足を取る。株価（`collector_prices.py`）・マクロ（`collector_macro.py`）・接尾辞の解決（`scripts/resolve_price_suffix.py`）が共有し、DB には触らない。
+
+- **HTTP の失敗はどれも空（`([], {})`）へ畳む**。絞られた合図は、`yahoo_http_stats()` で囲んで種類別に数える（#556）
+- **東証以外の銘柄は、取引所と通貨を確かめてから採る**（`_meta_matches`・`.F` は Frankfurt と衝突する・#555）
+
+テストは `tests/test_cf_and_yahoo.py`・`tests/test_price_suffix.py`。
+
+種別: バックエンド ／ 依存先: Yahoo, collector_utils
 
 ## `tuning_cycle.py`
 
@@ -577,9 +600,9 @@ ADR-0050・#604）は、いずれも「重い推論/探索バッチが結果だ�
 
 ## `macro_health.py`
 
-マクロ系列の鮮度判定（Issue #420）。`collector_prices` の系列定義（`MACRO_SERIES` ほか9グループ）から収集対象を生成し、`macro_data` の系列別 `max(trade_date)` を許容遅延と突き合わせて `stale` / `missing` / `future` を返す。許容遅延は2階建て（ADR-0028）＝**系列個別の `stale_days` が本命**、`FREQ_STALE_DAYS`（daily 14 / monthly 105 / quarterly 210 日等）は指定の無い系列を拾う粗い網。`future` は `trade_date` が基準日より先＝`lag_days` が実配信ラグを超えた状態で、数日は warn・観測周期超過で CRITICAL（#447）。`critical_series_codes()` は、登録済みのモデル（退役した `hidden` と、マクロを既定で使わないものは除く）の既定の `macro_features` から逆引きする。**モデルや系列を書き並べない**——M-1 と M-3 の既定だけを見ていた間は、本番の M-2・M-6 だけが読む 9 系列が止まっても「すべて健全」と出ていた。除外は `EXCLUDED_SERIES`（理由必須・レポートには必ず出す。モデルが読んでいる系列なら、レポートの最後の行と朝の画面にも出す）
+マクロ系列の鮮度判定（Issue #420）。`collector_macro` の系列定義（`MACRO_SERIES` ほか9グループ）から収集対象を生成し、`macro_data` の系列別 `max(trade_date)` を許容遅延と突き合わせて `stale` / `missing` / `future` を返す。許容遅延は2階建て（ADR-0028）＝**系列個別の `stale_days` が本命**、`FREQ_STALE_DAYS`（daily 14 / monthly 105 / quarterly 210 日等）は指定の無い系列を拾う粗い網。`future` は `trade_date` が基準日より先＝`lag_days` が実配信ラグを超えた状態で、数日は warn・観測周期超過で CRITICAL（#447）。`critical_series_codes()` は、登録済みのモデル（退役した `hidden` と、マクロを既定で使わないものは除く）の既定の `macro_features` から逆引きする。**モデルや系列を書き並べない**——M-1 と M-3 の既定だけを見ていた間は、本番の M-2・M-6 だけが読む 9 系列が止まっても「すべて健全」と出ていた。除外は `EXCLUDED_SERIES`（理由必須・レポートには必ず出す。モデルが読んでいる系列なら、レポートの最後の行と朝の画面にも出す）
 
-種別: 収集 / GitHub Actions ／ 依存先: database.py, collector_prices.py, plugins/（登録済みのモデル全部）
+種別: 収集 / GitHub Actions ／ 依存先: database.py, collector_macro.py, plugins/（登録済みのモデル全部）
 
 ## `recommend_factor_premia.py`
 

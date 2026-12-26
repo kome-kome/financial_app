@@ -14,11 +14,12 @@ model: haiku
 | ファイル | 役割 |
 |---|---|
 | `database.py` | テーブル定義・`upsert_financial({bs,pl,cf,derived,val,nonfin})`・派生指標（成長率・Zスコア等）を都度算出する `financial_metrics` VIEW の定義 |
-| `collector.py` | CLI エントリ＋後方互換再エクスポート（実体は下記6分割） |
+| `collector.py` | CLI エントリ＋後方互換再エクスポート（実体は下記8分割） |
 | `collector_utils.py` | 収集系共通定数・ロガー |
 | `collector_master.py` | 企業/業種マスタ収集 |
 | `collector_financials.py` | XBRL財務収集・パース・CF/PL-BS補完。`build_xbrl_map()` で XBRL_MAP 逆引き生成 |
-| `collector_prices.py` | 株価・市場・マクロ収集 |
+| `collector_prices.py` | 株価・市場データの収集と反映 |
+| `collector_macro.py` / `collector_yahoo.py` | マクロ系列の定義と収集 / Yahoo の取得（株価とマクロが共有） |
 | `collector_disclosures.py` | 会社予想（ガイダンス）開示収集。予想の中身は分析に使っていないが収集は止めない（株数の J-Quants 経路と TTM の会計基準判定が読む） |
 | `collector_interim.py` | 半期(H1)財務収集 |
 | `api.py` | FastAPI アプリ本体（HTML 配信・認証/CORS ミドルウェア）。REST ルートの実体は `routers/` |

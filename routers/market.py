@@ -35,7 +35,7 @@ from database import (
     annual_month_pairs, annual_period_months, is_short_period,
     FOREIGN_CURRENCY_REPORTERS, foreign_currency_codes,
 )
-from collector_prices import all_macro_series
+from collector_macro import all_macro_series
 
 router = APIRouter()
 log = logging.getLogger(__name__)

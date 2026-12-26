@@ -71,7 +71,7 @@ import httpx
 from sqlalchemy import text
 
 import database as D
-from collector_prices import fetch_yahoo_chart, yahoo_http_stats
+from collector_yahoo import fetch_yahoo_chart, yahoo_http_stats
 from collector_utils import (
     YAHOO_LOCAL_EXCHANGES, YAHOO_EXPECT_CURRENCY, YAHOO_STOCK_RATE_SLEEP,
     PRICE_COMMIT_BATCH, YAHOO_BACKFILL_PROGRESS_BATCH,

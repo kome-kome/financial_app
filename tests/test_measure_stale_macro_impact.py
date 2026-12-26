@@ -23,7 +23,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-import collector_prices  # noqa: E402
+import collector_macro  # noqa: E402
 import database  # noqa: E402
 from scripts import measure_stale_macro_impact as X  # noqa: E402
 from scripts import run_daytime as rd  # noqa: E402
@@ -35,7 +35,7 @@ FRED = ("BAA_SPREAD", "US_EPU", "HY_OAS")
 
 class TestInputs:
     def test_fred_codes_come_from_the_collector(self):
-        assert X.fred_codes() == tuple(s["code"] for s in collector_prices.FRED_SERIES)
+        assert X.fred_codes() == tuple(s["code"] for s in collector_macro.FRED_SERIES)
         assert {"BAA_SPREAD", "US_EPU", "JP_UNEMP"} <= set(X.fred_codes())
 
     def test_load_before_csv_keeps_only_the_wanted_series_and_skips_blank_close(self, tmp_path):

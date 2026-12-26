@@ -67,11 +67,12 @@
 | `ttm_composite.py` | TTM 行（直近12か月）の合成（ADR-0051）。夜間に `ttm_financial_records` を全置換し、`financial_metrics_with_ttm` VIEW が通期と並べる（規則は設計制約）。**純関数ブロックは database・scripts を import しない**。詳細は [MODULE_REFERENCE.md](docs/MODULE_REFERENCE.md#ttm_compositepy) |
 | `sector_gap_asof.py` | **時点再現の gap_ratio**（ADR-0057）。学習パネル（`build_period_panel`）とバックテストの開始日（`gaps_on`・#1248）が使う。**`regression_results` へ書かない／株価は `financial_records.stock_price` を読まず月末の週次終値×F／回帰の設定は `NIGHTLY_PARAMS` を借りる／ridge の α は LOO で選ぶ（KFold へ戻さない・ADR-0058）**。詳細は [MODULE_REFERENCE.md](docs/MODULE_REFERENCE.md#sector_gap_asofpy) |
 | `sysmem.py` | 常駐メモリ／物理メモリ／CPU 実測の**唯一の源**。**ctypes を書き写さない／psutil は入れない／測るのはプロセスツリーの合計**（単体 pid は静かに誤る）。詳細は [MODULE_REFERENCE.md](docs/MODULE_REFERENCE.md#sysmempy) |
-| `collector.py` | オーケストレータ＋後方互換の再エクスポート層＋CLI（実体は下記6分割） |
+| `collector.py` | オーケストレータ＋後方互換の再エクスポート層＋CLI（実体は下記8分割） |
 | `collector_utils.py` | 収集系共通の設定定数・ロガー。**`EDINET_BASE` は `api.edinet-fsa.go.jp`**（旧 `disclosure.` へ戻さない）。**例外文字列は `redact_secrets()` で API キーを消す**／**「走ったが全部失敗した」を失敗として現す**。詳細は [GOTCHAS.md](docs/GOTCHAS.md) |
 | `collector_master.py` | 企業/業種マスタ収集（EDINET コードリスト・JPX 業種）。**JPX の Excel URL は一覧ページから解決する**（定数へ書き戻さない）／**xlsx 経路は数値コードを `int` で返す**（`float` だけ見ない）。詳細は [GOTCHAS.md](docs/GOTCHAS.md) |
 | `collector_financials.py` | XBRL 財務収集・パース・CF/PL-BS 補完・全件収集 |
-| `collector_prices.py` | 株価（Yahoo/J-Quants）・市場データ更新・マクロ収集 |
+| `collector_prices.py` | 株価（Yahoo/J-Quants）・市場データ更新・段差の検出と修復 |
+| `collector_macro.py` / `collector_yahoo.py` | マクロ系列の定義と収集 / Yahoo の取得（株価とマクロが共有） |
 | `collector_interim.py` | 半期(H1)財務収集（period_type='H1'）。**H1 判定は DEI `Q2`/`HY` の両方**（新式は `HY` を名乗る）。詳細は [GOTCHAS.md](docs/GOTCHAS.md) |
 | `collector_disclosures.py` | 会社予想（ガイダンス）開示収集（J-Quants `/fins/summary`→`statement_disclosure`）。**予想の中身は順位や点数に使わないが収集は止めない**（買う前の確認 `buy_checks.py` の表示・株数の J-Quants 経路・TTM の会計基準判定が読む）。詳細は [MODULE_REFERENCE.md](docs/MODULE_REFERENCE.md#collector_disclosurespy) |
 | `api.py` | FastAPI アプリ本体（HTMLページ配信・認証/CORSミドルウェア・`/api/system/info`・`/heartbeat`）。REST ルート実体は `routers/` へ委譲（`/health` も `routers/auth.py`） |

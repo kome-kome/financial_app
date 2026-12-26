@@ -19,8 +19,9 @@ from collector import (
     fill_recent_stock_price_gap_yahoo,
 )
 from collector_financials import reporting_currency_log_line, reporting_currency_mismatches
+from collector_yahoo import format_yahoo_http_stats
 from collector_prices import (
-    format_yahoo_http_stats, local_exchange_step_log_line,
+    local_exchange_step_log_line,
     scale_rejection_log_line, scale_step_log_line,
     scan_local_exchange_steps, scan_price_scale_steps,
     scan_unadjusted_corporate_actions, unadjusted_split_log_line,
