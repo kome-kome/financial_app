@@ -24,7 +24,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import collector_prices as cp
+import collector_yahoo as cy
 from collector_utils import (
     YAHOO_SUFFIX_TSE, YAHOO_LOCAL_EXCHANGES, YAHOO_EXPECT_CURRENCY,
     yahoo_ticker, yahoo_expect_exchanges, yahoo_guard_kwargs,
@@ -64,14 +64,14 @@ def _client(payload=None, status: int = 200):
 def _fetch_chart(payload=None, status: int = 200, ticker: str = "1001.F"):
     async def _go():
         async with _client(payload, status) as s:
-            return await cp.fetch_yahoo_chart(s, ticker, "20260101", "20260301")
+            return await cy.fetch_yahoo_chart(s, ticker, "20260101", "20260301")
     return asyncio.run(_go())
 
 
 def _fetch_history(payload=None, status: int = 200, ticker: str = "1001.F", **kw):
     async def _go():
         async with _client(payload, status) as s:
-            return await cp.fetch_yahoo_history(s, ticker, "20260101", "20260301", **kw)
+            return await cy.fetch_yahoo_history(s, ticker, "20260101", "20260301", **kw)
     return asyncio.run(_go())
 
 
@@ -153,31 +153,31 @@ class TestExchangeGuard:
     def test_frankfurt_is_rejected(self):
         """`377A.F` / `6461.F` の実測ケース。HTTP200・61バーでも別会社。"""
         meta = {"exchangeName": "FRA", "currency": "EUR"}
-        assert cp._meta_matches(meta, self.LOCAL, "JPY") is False
+        assert cy._meta_matches(meta, self.LOCAL, "JPY") is False
 
     def test_fukuoka_is_accepted(self):
         meta = {"exchangeName": "FKA", "currency": "JPY"}
-        assert cp._meta_matches(meta, self.LOCAL, "JPY") is True
+        assert cy._meta_matches(meta, self.LOCAL, "JPY") is True
 
     def test_currency_alone_can_reject(self):
         """取引所名が合っていても通貨が違えば弾く（ガードが2軸で効くことの確認）。"""
         meta = {"exchangeName": "FKA", "currency": "EUR"}
-        assert cp._meta_matches(meta, self.LOCAL, "JPY") is False
+        assert cy._meta_matches(meta, self.LOCAL, "JPY") is False
 
     def test_empty_meta_is_rejected_when_checking(self):
         """検証を要求した以上、素性が分からないものは採らない。"""
-        assert cp._meta_matches({}, self.LOCAL, "JPY") is False
-        assert cp._meta_matches(None, self.LOCAL, "JPY") is False
+        assert cy._meta_matches({}, self.LOCAL, "JPY") is False
+        assert cy._meta_matches(None, self.LOCAL, "JPY") is False
 
     def test_no_expectation_accepts_anything(self):
         """期待値が None＝検証しない。`.T` 経路が1ビットも変わらないことの根拠。"""
-        assert cp._meta_matches({}, None, None) is True
-        assert cp._meta_matches({"exchangeName": "FRA", "currency": "EUR"}, None, None) is True
+        assert cy._meta_matches({}, None, None) is True
+        assert cy._meta_matches({"exchangeName": "FRA", "currency": "EUR"}, None, None) is True
 
     def test_nagoya_yhd_is_not_in_registry(self):
         """名証（YHD）はスコープ外＝採用集合に入っていないので棄却される。"""
         meta = {"exchangeName": "YHD", "currency": "JPY"}
-        assert cp._meta_matches(meta, self.LOCAL, "JPY") is False
+        assert cy._meta_matches(meta, self.LOCAL, "JPY") is False
 
 
 # ── 3. fetch_yahoo_chart / fetch_yahoo_history の meta 経路 ────────────────
@@ -236,7 +236,7 @@ class TestFetchYahooChartMeta:
     def test_bad_date_returns_empty_pair(self):
         async def _go():
             async with _client(_chart_json(3, {})) as s:
-                return await cp.fetch_yahoo_chart(s, "1001.T", "not-a-date", "20260301")
+                return await cy.fetch_yahoo_chart(s, "1001.T", "not-a-date", "20260301")
         assert asyncio.run(_go()) == ([], {})
 
     def test_no_expectation_keeps_legacy_behaviour(self):
@@ -264,12 +264,17 @@ class TestNoRawTickerLiteralsRemain:
                     "sec_code からの動的生成には該当しない",
     }
 
+    # Yahoo を叩く収集モジュール（株価・マクロ・取得の共有部品）
+    FILES = ("collector_prices.py", "collector_macro.py", "collector_yahoo.py")
+
     def _hits(self):
-        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                            "collector_prices.py")
-        with open(path, encoding="utf-8") as f:
-            return [(i, ln.rstrip("\n")) for i, ln in enumerate(f, 1)
-                    if re.search(r'\.T"', ln)]
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        hits = []
+        for name in self.FILES:
+            with open(os.path.join(root, name), encoding="utf-8") as f:
+                hits += [(f"{name}:{i}", ln.rstrip("\n")) for i, ln in enumerate(f, 1)
+                         if re.search(r'\.T"', ln)]
+        return hits
 
     def test_every_reason_is_substantive(self):
         for token, reason in self.ALLOWED.items():
@@ -281,7 +286,7 @@ class TestNoRawTickerLiteralsRemain:
             if not any(tok in ln for tok in self.ALLOWED)
         ]
         assert not unexpected, (
-            "collector_prices.py に Yahoo ティッカーの直書きが増えている。\n"
+            "収集モジュールに Yahoo ティッカーの直書きが増えている。\n"
             "sec_code から組むなら yahoo_ticker(sec_code, suffix) を使うこと"
             "（.T 決め打ちは地方取引所の単独上場を静かに落とす・#555）。\n"
             "静的な系列定義など例外なら TestNoRawTickerLiteralsRemain.ALLOWED へ理由付きで足す。\n"
@@ -293,7 +298,7 @@ class TestNoRawTickerLiteralsRemain:
         lines = [ln for _, ln in self._hits()]
         for token in self.ALLOWED:
             assert any(token in ln for ln in lines), \
-                f"{token} は collector_prices.py に存在しない。ALLOWED から外すこと"
+                f"{token} はどの収集モジュールにも存在しない。ALLOWED から外すこと"
 
     def test_company_ticker_sites_go_through_helper(self):
         """4箇所すべてが集約ヘルパを通っていること（呼び出し側の実数で担保）。"""

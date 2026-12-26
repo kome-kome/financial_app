@@ -8,7 +8,7 @@
      1 つも漏らさない**（M-1 と M-3 だけを見ていた間は、本番の M-2・M-6 だけが読む 9 系列が漏れていた）
   3. 除外系列は判定から外すが**レポートには必ず出す**（黙って消さない）。モデルが読んでいるなら「すべて健全」と
      言い切らない
-  4. 系列一覧は collector_prices の定義から生成する（テストに列挙を二重管理しない）
+  4. 系列一覧は collector_macro の定義から生成する（テストに列挙を二重管理しない）
 
 ゲート（scripts/check_macro_health.py・起動元は夜間バッチの `macro_health` ステップ・#876）
   5. critical 系列が古ければ exit 2、健全なら 0（`--warn-only` は常に 0）
@@ -47,9 +47,9 @@ def _api_keys_present(monkeypatch):
     `test_api_key_gated_groups_are_skipped_when_unset` が明示的に両状態を検証する
     （関数内の monkeypatch が後勝ちするため、この fixture と衝突しない）。
     """
-    import collector_prices as cp
-    monkeypatch.setattr(cp, "FRED_API_KEY", cp.FRED_API_KEY or "dummy")
-    monkeypatch.setattr(cp, "ESTAT_API_KEY", cp.ESTAT_API_KEY or "dummy")
+    import collector_macro as cm
+    monkeypatch.setattr(cm, "FRED_API_KEY", cm.FRED_API_KEY or "dummy")
+    monkeypatch.setattr(cm, "ESTAT_API_KEY", cm.ESTAT_API_KEY or "dummy")
 
 
 def _seed(db, code: str, last: date):
@@ -125,8 +125,8 @@ class TestFreshnessCheck:
         「新しく」見える。freq 既定（monthly=105日）のままでは配信停止の検知が遅れる
         ため、系列定義の stale_days=62 を優先する。
         """
-        import collector_prices as cp
-        monkeypatch.setattr(cp, "FRED_API_KEY", "dummy")
+        import collector_macro as cm
+        monkeypatch.setattr(cm, "FRED_API_KEY", "dummy")
         _seed_all_fresh(db)
         db.query(MacroData).filter(MacroData.series_code == "JP10Y_FRED").delete()
         # monthly 既定（105日）なら通る遅れだが、個別 stale_days=62 を超えるので stale
@@ -149,9 +149,9 @@ class TestFreshnessCheck:
         （旧版は JP_IIP / JP_IIP_INVENTORY の実測 96日も反例に挙げていたが、あれは e-Stat の
         配信停止による異常値だった＝#451。停止中の系列を「健全な反例」に使ってはいけない。）
         """
-        import collector_prices as cp
-        monkeypatch.setattr(cp, "FRED_API_KEY", "dummy")
-        monkeypatch.setattr(cp, "ESTAT_API_KEY", "dummy")
+        import collector_macro as cm
+        monkeypatch.setattr(cm, "FRED_API_KEY", "dummy")
+        monkeypatch.setattr(cm, "ESTAT_API_KEY", "dummy")
         _seed_all_fresh(db)
         for code, lag in [("JP_REAL_GDP", 80), ("JP_TRADE_BAL", 80)]:
             db.query(MacroData).filter(MacroData.series_code == code).delete()
@@ -167,8 +167,8 @@ class TestFreshnessCheck:
         **黙って通してはいけない**——経過日数が負の間は stale 判定が構造的に成立せず、
         #444 が作った JP10Y_FRED の 6 日先 `trade_date` はどのゲートにも掛からなかった。
         """
-        import collector_prices as cp
-        monkeypatch.setattr(cp, "FRED_API_KEY", "dummy")
+        import collector_macro as cm
+        monkeypatch.setattr(cm, "FRED_API_KEY", "dummy")
         _seed_all_fresh(db)
         db.query(MacroData).filter(MacroData.series_code == "JP10Y_FRED").delete()
         _seed(db, "JP10Y_FRED", AS_OF + timedelta(days=6))
@@ -183,8 +183,8 @@ class TestFreshnessCheck:
 
     def test_future_beyond_one_period_is_critical(self, db, monkeypatch):
         """観測周期を超える未来日は `lag_days` が丸ごと1周期ぶん過大＝設計ミスとして落とす。"""
-        import collector_prices as cp
-        monkeypatch.setattr(cp, "FRED_API_KEY", "dummy")
+        import collector_macro as cm
+        monkeypatch.setattr(cm, "FRED_API_KEY", "dummy")
         _seed_all_fresh(db)
         db.query(MacroData).filter(MacroData.series_code == "JP10Y_FRED").delete()
         _seed(db, "JP10Y_FRED", AS_OF + timedelta(days=40))   # monthly の観測周期 31日 < 40
@@ -240,12 +240,12 @@ class TestFreshnessCheck:
         公表を先取りした」ように見えるため、そこから個別指定を必須にする（#447 で月次系列の
         `lag_days` を実配信ラグベースへ引き上げた際に 60 から下げた）。
         """
-        import collector_prices as cp
+        import collector_macro as cm
         offenders = []
         for group_name, series_list in [
-            ("FRED_SERIES", cp.FRED_SERIES), ("OECD_SERIES", cp.OECD_SERIES),
-            ("ESTAT_SERIES", cp.ESTAT_SERIES), ("ESTAT_INDEX_SERIES", cp.ESTAT_INDEX_SERIES),
-            ("BOJ_SERIES", cp.BOJ_SERIES),
+            ("FRED_SERIES", cm.FRED_SERIES), ("OECD_SERIES", cm.OECD_SERIES),
+            ("ESTAT_SERIES", cm.ESTAT_SERIES), ("ESTAT_INDEX_SERIES", cm.ESTAT_INDEX_SERIES),
+            ("BOJ_SERIES", cm.BOJ_SERIES),
         ]:
             default_freq = mh._GROUP_DEFAULT_FREQ[group_name]
             for s in series_list:
@@ -266,7 +266,7 @@ class TestFreshnessCheck:
         JP10Y_FRED は #444 の再収集で全行の `created_at` が潰れており実測点が無いため対象外。
         新しい観測が入った時点で同じ手順（`created_at` − 観測期首）で測り直す。
         """
-        import collector_prices as cp
+        import collector_macro as cm
         measured = {           # 系列 → 実測した実配信ラグ（日・期首起点）
             "JP_CPI_TOTAL":     53,   # 2026年6月分が 07-24 公表（created_at 一致）
             "JP_CPI_CORE":      53,   # 同一リリース
@@ -277,7 +277,7 @@ class TestFreshnessCheck:
             "JP_UNEMP":         80,   # 2026年5月分が FRED へ 07-20 に出現（総務省公表は 06-30）
         }
         defined = {s["code"]: s.get("lag_days", 0)
-                   for group in (cp.FRED_SERIES, cp.BOJ_SERIES, cp.ESTAT_SERIES)
+                   for group in (cm.FRED_SERIES, cm.BOJ_SERIES, cm.ESTAT_SERIES)
                    for s in group}
         shortfall = {code: (defined[code], lag)
                      for code, lag in measured.items() if defined[code] < lag}
@@ -360,11 +360,11 @@ class TestFreshnessCheck:
         assert r["n_critical_bad"] == 0
 
     def test_expected_series_come_from_collector_definitions(self):
-        """系列一覧は collector_prices の定義が唯一の情報源（列挙を二重管理しない）。"""
-        import collector_prices as cp
+        """系列一覧は collector_macro の定義が唯一の情報源（列挙を二重管理しない）。"""
+        import collector_macro as cm
         codes = {s["code"] for s in mh.expected_series()}
-        assert {s["code"] for s in cp.MACRO_SERIES} <= codes
-        assert {s["code"] for s in cp.BOJ_SERIES} <= codes
+        assert {s["code"] for s in cm.MACRO_SERIES} <= codes
+        assert {s["code"] for s in cm.BOJ_SERIES} <= codes
         # freq は全系列で許容遅延表に載っている値
         assert all(s["freq"] in mh.FREQ_STALE_DAYS for s in mh.expected_series())
         assert all(s["freq"] in mh.FREQ_PERIOD_DAYS for s in mh.expected_series())
@@ -380,14 +380,14 @@ class TestFreshnessCheck:
 
     def test_api_key_gated_groups_are_skipped_when_unset(self, monkeypatch):
         """キー未設定で収集自体が走らないグループは判定対象から外す（誤検知防止）。"""
-        import collector_prices as cp
-        monkeypatch.setattr(cp, "FRED_API_KEY", "")
-        monkeypatch.setattr(cp, "ESTAT_API_KEY", "")
+        import collector_macro as cm
+        monkeypatch.setattr(cm, "FRED_API_KEY", "")
+        monkeypatch.setattr(cm, "ESTAT_API_KEY", "")
         codes = {s["code"] for s in mh.expected_series()}
         assert "HY_OAS" not in codes and "JP_CPI_CORE" not in codes
 
-        monkeypatch.setattr(cp, "FRED_API_KEY", "dummy")
-        monkeypatch.setattr(cp, "ESTAT_API_KEY", "dummy")
+        monkeypatch.setattr(cm, "FRED_API_KEY", "dummy")
+        monkeypatch.setattr(cm, "ESTAT_API_KEY", "dummy")
         codes = {s["code"] for s in mh.expected_series()}
         assert "HY_OAS" in codes and "JP_CPI_CORE" in codes
 
@@ -410,30 +410,30 @@ class TestUnkeyedGroups:
 
     @staticmethod
     def _fred_critical():
-        import collector_prices as cp
-        fred = {s["code"] for s in cp.FRED_SERIES}
+        import collector_macro as cm
+        fred = {s["code"] for s in cm.FRED_SERIES}
         return fred & mh.critical_series_codes()
 
     @pytest.fixture
     def no_fred_key(self, monkeypatch):
-        import collector_prices as cp
-        monkeypatch.setattr(cp, "FRED_API_KEY", "")
+        import collector_macro as cm
+        monkeypatch.setattr(cm, "FRED_API_KEY", "")
 
     def test_key_table_names_real_groups_and_keys(self):
         """対応表のグループとキーの名前が実在する（打ち間違いは点検を黙って外す）。"""
-        import collector_prices as cp
+        import collector_macro as cm
         for group, key in mh.KEY_GATED_GROUPS.items():
             assert group in mh._GROUP_DEFAULT_FREQ, group
-            assert hasattr(cp, group) and hasattr(cp, key), (group, key)
+            assert hasattr(cm, group) and hasattr(cm, key), (group, key)
         # 常に収集するグループとキーで開閉するグループは重ならず、合わせて頻度表の全グループ
         assert set(mh._ALWAYS_GROUPS).isdisjoint(mh.KEY_GATED_GROUPS)
         assert set(mh._ALWAYS_GROUPS) | set(mh.KEY_GATED_GROUPS) == set(mh._GROUP_DEFAULT_FREQ)
 
     def test_unkeyed_series_are_exactly_what_expected_series_drops(self, no_fred_key):
-        import collector_prices as cp
+        import collector_macro as cm
         expected = {s["code"] for s in mh.expected_series()}
         unkeyed = mh.unkeyed_series()
-        assert {s["code"] for s in unkeyed} == {s["code"] for s in cp.FRED_SERIES}
+        assert {s["code"] for s in unkeyed} == {s["code"] for s in cm.FRED_SERIES}
         assert expected.isdisjoint({s["code"] for s in unkeyed})
         assert {s["key"] for s in unkeyed} == {"FRED_API_KEY"}
 
@@ -483,8 +483,8 @@ class TestUnkeyedGroups:
 
     def test_excluded_series_are_not_counted_as_unkeyed(self, db, monkeypatch):
         """e-Stat のキーが無くても、除外済みの JP_IIP は unkeyed に数えない（判定しない系列）。"""
-        import collector_prices as cp
-        monkeypatch.setattr(cp, "ESTAT_API_KEY", "")
+        import collector_macro as cm
+        monkeypatch.setattr(cm, "ESTAT_API_KEY", "")
         r = mh.check_macro_freshness(db, as_of=AS_OF)
         codes = {e["code"] for e in r["unkeyed"]}
         assert "JP_IIP" not in codes and "JP_CPI_CORE" in codes
@@ -522,8 +522,8 @@ class TestGateCli:
 
     def test_require_keys_fails_on_missing_key(self, db, gate, monkeypatch):
         """正本の夜間（`--require-keys`）はキーの抜けで exit 2。引数なしは今までどおり 0（#1331）。"""
-        import collector_prices as cp
-        monkeypatch.setattr(cp, "FRED_API_KEY", "")
+        import collector_macro as cm
+        monkeypatch.setattr(cm, "FRED_API_KEY", "")
         _seed_all_fresh(db, date.today())
         assert gate.main([]) == 0
         assert gate.main(["--require-keys"]) == gate.EXIT_UNHEALTHY

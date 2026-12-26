@@ -17,7 +17,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import collector_prices as cp
-from collector_prices import fetch_fred_series
+from collector_macro import fetch_fred_series
 
 
 def _client(handler) -> httpx.AsyncClient:

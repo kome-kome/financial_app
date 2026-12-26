@@ -81,7 +81,7 @@ _Avoid_: ステータス辞書, status dict（実装詳細・旧称）
 **公表ラグ補正 (publication lag correction)**:
 経済統計の**観測基準日**に公表遅延日数（`lag_days`）を加算して `trade_date` に記録する変換。月次・四半期指標は翌月〜翌々月に公表されるため、補正なしでは「参照期末時点でまだ存在しない値を参照した」情報リークが生じる。分析側（`_MACRO_MAP` スナップショット）はこの補正済み `trade_date` を基準に最近値を読むため、リーク処理は収集層に局所化される。
 
-観測基準日は**収集チャネルごとに異なる**: FRED・e-Stat・日銀・OECD は参照期間の**期首**日（`period_start`）、ESRI は**期末**（＝翌四半期初日・`period_end`）、市場系やニュース系は参照期間を持たず**収集日**そのもの（`collection`）を採る。群ごとの宣言は `collector_prices.SERIES_ANCHOR` が正本で、新チャネル追加時の宣言漏れは `tests/test_collect_macro.py::test_every_series_group_declares_anchor` が落とす。したがって `lag_days` の数値を群をまたいで直接比較してはならない——四半期系列なら期首基準と期末基準で 90 日ぶんの下駄が付く（`JP_REAL_GDP`＝FRED・135 と ESRI GDP＝60 は、どちらも実質「期末+45〜60日」を指す）。
+観測基準日は**収集チャネルごとに異なる**: FRED・e-Stat・日銀・OECD は参照期間の**期首**日（`period_start`）、ESRI は**期末**（＝翌四半期初日・`period_end`）、市場系やニュース系は参照期間を持たず**収集日**そのもの（`collection`）を採る。群ごとの宣言は `collector_macro.SERIES_ANCHOR` が正本で、新チャネル追加時の宣言漏れは `tests/test_collect_macro.py::test_every_series_group_declares_anchor` が落とす。したがって `lag_days` の数値を群をまたいで直接比較してはならない——四半期系列なら期首基準と期末基準で 90 日ぶんの下駄が付く（`JP_REAL_GDP`＝FRED・135 と ESRI GDP＝60 は、どちらも実質「期末+45〜60日」を指す）。
 _Avoid_: 遅延補正, 時系列ズレ（収集層での明示的補正という意味が落ちる）
 
 **実配信ラグ (actual release lag)**:
@@ -339,7 +339,7 @@ _Avoid_: リバランス日（1 日ではなく期間のため・仮想運用の
 _Avoid_: 合格 / 買ってよい（3 点に当てはまらないことと、買ってよいことは別のため）, 増配予想（「増配」の印は最新の実績で、予想ではないため）
 
 **マクロ鮮度ゲート (macro freshness gate)**:
-既定モデルが使うマクロ系列が期待更新頻度どおり更新されているかの判定（`macro_health.py`・`scripts/check_macro_health.py`・Issue #420）。`collect_macro_data` は 1 系列取れなくても `continue` するため部分失敗は exit 0 で通り、収集の失敗通知では拾えない。判定対象は収集定義（`collector_prices` の 9 グループ）から生成し、critical かどうかは、登録済みのモデル（退役は除く）が既定で読む系列から逆引きする。**収集本体は落とさず独立したステップだけを failure にする**＝ローカル夜間バッチの `pipeline` の直後の `macro_health` ステップ（#876）。夜間バッチはステップ間で止めないので、鮮度切れの夜も `sector_ols`（`gap_ratio`）と M-6（買い候補の μ̂ と[[売り専用の予測 S2]]）の夜間更新（`scores`）は走る。
+既定モデルが使うマクロ系列が期待更新頻度どおり更新されているかの判定（`macro_health.py`・`scripts/check_macro_health.py`・Issue #420）。`collect_macro_data` は 1 系列取れなくても `continue` するため部分失敗は exit 0 で通り、収集の失敗通知では拾えない。判定対象は収集定義（`collector_macro` の 9 グループ）から生成し、critical かどうかは、登録済みのモデル（退役は除く）が既定で読む系列から逆引きする。**収集本体は落とさず独立したステップだけを failure にする**＝ローカル夜間バッチの `pipeline` の直後の `macro_health` ステップ（#876）。夜間バッチはステップ間で止めないので、鮮度切れの夜も `sector_ols`（`gap_ratio`）と M-6（買い候補の μ̂ と[[売り専用の予測 S2]]）の夜間更新（`scores`）は走る。
 _Avoid_: マクロ欠測チェック（欠測だけでなく「古い」も見るため）
 
 ## マクロ×財務 正則化線形（M-6）

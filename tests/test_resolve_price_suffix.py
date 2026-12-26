@@ -420,7 +420,7 @@ class TestProbeBucketIsPersisted:
 
 
 class _HttpError(Exception):
-    """`collector_prices._count_yahoo_http_error` が読む形（`.response.status_code`）。"""
+    """`collector_yahoo._count_yahoo_http_error` が読む形（`.response.status_code`）。"""
 
     def __init__(self, status: int):
         super().__init__(f"HTTP {status}")
@@ -429,10 +429,10 @@ class _HttpError(Exception):
 
 def _chart_failing_with(status: int):
     """`fetch_yahoo_chart` の失敗経路の形: 失敗を数えてから ([], {}) を返す。"""
-    import collector_prices
+    import collector_yahoo
 
     async def chart(http, ticker, d_from, d_to):
-        collector_prices._count_yahoo_http_error(_HttpError(status))
+        collector_yahoo._count_yahoo_http_error(_HttpError(status))
         return [], {}
     return chart
 

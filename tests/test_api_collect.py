@@ -171,9 +171,11 @@ class TestMarketDataUpdate:
         stooq はどの実行環境からも CSV が取れず、ボット検証の HTML を 0 行として返して
         「取れなかった」を「データが無かった」に化けさせていた。"""
         import collector
+        import collector_macro
         import collector_prices
-        assert not hasattr(collector_prices, name)
-        assert not hasattr(collector, name)
+        import collector_yahoo
+        for module in (collector, collector_prices, collector_macro, collector_yahoo):
+            assert not hasattr(module, name)
 
     @pytest.mark.parametrize("method,path", [
         ("POST", "/api/collect/history/start"),

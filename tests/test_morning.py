@@ -579,18 +579,18 @@ class TestMacroKeyMissing:
 
     @pytest.fixture
     def fresh_but_no_fred_key(self, db, monkeypatch):
-        import collector_prices as cp
+        import collector_macro as cm
         import macro_health as mh
         from database import MacroData
-        monkeypatch.setattr(cp, "FRED_API_KEY", "")
-        monkeypatch.setattr(cp, "ESTAT_API_KEY", cp.ESTAT_API_KEY or "dummy")
+        monkeypatch.setattr(cm, "FRED_API_KEY", "")
+        monkeypatch.setattr(cm, "ESTAT_API_KEY", cm.ESTAT_API_KEY or "dummy")
         today = date.today().isoformat()
         for s in mh.expected_series():                 # キーのある系列はすべて当日まで入っている
             if s["code"] not in mh.EXCLUDED_SERIES:
                 db.add(MacroData(series_code=s["code"], series_name=s["code"],
                                  category="test", trade_date=today, close=1.0))
         db.commit()
-        fred = {s["code"] for s in cp.FRED_SERIES}
+        fred = {s["code"] for s in cm.FRED_SERIES}
         return fred & mh.critical_series_codes()
 
     def test_primary_counts_the_missing_key(self, monkeypatch, db, fresh_but_no_fred_key):

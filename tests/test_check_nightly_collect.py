@@ -7,8 +7,9 @@
 import pytest
 
 from collector_financials import reporting_currency_log_line
+from collector_yahoo import format_yahoo_http_stats
 from collector_prices import (
-    format_yahoo_http_stats, local_exchange_step_log_line, scale_rejection_log_line,
+    local_exchange_step_log_line, scale_rejection_log_line,
     scale_step_log_line, unadjusted_split_log_line,
 )
 from nightly_scores import ridge_high_edge_log_line

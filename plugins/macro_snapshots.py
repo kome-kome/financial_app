@@ -167,7 +167,7 @@ _MACRO_MAP = {
     "macro_jp_unemp_zscore":     ("JP_UNEMP",     "zscore"),
     "macro_jp_trade_bal_zscore": ("JP_TRADE_BAL", "zscore"),
     # ── ESRI 四半期別GDP速報 需要項目（#373・追加収集ゼロの死蔵解消）─────
-    # collector_prices.py ESRI_SERIES で既収集の実質季節調整4系列（十億円・水準系→yoy）。
+    # collector_macro.py ESRI_SERIES で既収集の実質季節調整4系列（十億円・水準系→yoy）。
     # 総需要 JP_REAL_GDP の内訳を民間消費/住宅/設備/公共の需要項目へ分解し業種別露出を捉える。
     # M-1/M-2 向け（四半期→月次ffill で週次変化は疎・ADR-0012 により M-3=DLM には不適・
     # 既存 JP_REAL_GDP と同じ扱い）。公表ラグは ESRI_SERIES.lag_days=60 で trade_date 補正済。

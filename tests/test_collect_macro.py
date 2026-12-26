@@ -354,17 +354,17 @@ def test_every_series_group_declares_anchor():
     いけない（四半期系列なら期首基準と期末基準で 90日ぶんの下駄が付く）。宣言を必須にして
     おかないと、新チャネル追加時に基準日が暗黙のまま増え、#447 の旧診断と同じ読み違いが起きる。
     """
-    import collector_prices as cp
+    import collector_macro as cm
     import macro_health as mh
 
     groups = set(mh._GROUP_DEFAULT_FREQ)
-    assert groups <= set(cp.SERIES_ANCHOR), groups - set(cp.SERIES_ANCHOR)
-    assert set(cp.SERIES_ANCHOR) == groups
+    assert groups <= set(cm.SERIES_ANCHOR), groups - set(cm.SERIES_ANCHOR)
+    assert set(cm.SERIES_ANCHOR) == groups
     assert all(v in {"period_start", "period_end", "collection"}
-               for v in cp.SERIES_ANCHOR.values())
+               for v in cm.SERIES_ANCHOR.values())
     # ESRI だけが期末基準（_parse_esri_gdp_csv が翌四半期初日を返す）
-    assert cp.SERIES_ANCHOR["ESRI_SERIES"] == "period_end"
-    assert cp.SERIES_ANCHOR["FRED_SERIES"] == "period_start"
+    assert cm.SERIES_ANCHOR["ESRI_SERIES"] == "period_end"
+    assert cm.SERIES_ANCHOR["FRED_SERIES"] == "period_start"
 
 
 def test_boj_api_error_returns_empty():
@@ -966,7 +966,7 @@ from collector import (  # noqa: E402
     GDELT_SERIES, GDELT_START, WIKIMEDIA_SERIES, WIKIMEDIA_UA,
     fetch_gdelt_timeline, fetch_wikimedia_pageviews,
 )
-import collector_prices  # noqa: E402
+import collector_macro  # noqa: E402
 
 
 def _gdelt_json(dates_values: list) -> dict:
@@ -990,7 +990,7 @@ def test_gdelt_series_registered():
         assert s["category"] in ("sentiment", "attention")
     assert GDELT_START == "20170101000000"
     # 公式アナウンスの「1リクエスト/5秒」を下回らない
-    assert collector_prices.GDELT_RATE_SLEEP >= 5.0
+    assert collector_macro.GDELT_RATE_SLEEP >= 5.0
 
 
 def test_fetch_gdelt_timeline_parses_daily_points():
@@ -1029,7 +1029,7 @@ def test_fetch_gdelt_timeline_retries_plain_text_rate_limit():
         async with _REAL_ASYNC_CLIENT(transport=httpx.MockTransport(handler)) as s:
             return await fetch_gdelt_timeline(s, "q", "timelinetone",
                                               "20240101000000", "20240102000000")
-    with patch.object(collector_prices, "GDELT_RATE_SLEEP", 0):
+    with patch.object(collector_macro, "GDELT_RATE_SLEEP", 0):
         rows = asyncio.run(run())
     assert calls["n"] == 2
     assert len(rows) == 1
@@ -1044,7 +1044,7 @@ def test_fetch_gdelt_timeline_gives_up_returns_empty():
         async with _REAL_ASYNC_CLIENT(transport=httpx.MockTransport(handler)) as s:
             return await fetch_gdelt_timeline(s, "q", "timelinetone",
                                               "20240101000000", "20240102000000")
-    with patch.object(collector_prices, "GDELT_RATE_SLEEP", 0):
+    with patch.object(collector_macro, "GDELT_RATE_SLEEP", 0):
         rows = asyncio.run(run())
     assert rows == []
 
@@ -1081,7 +1081,7 @@ def test_fetch_wikimedia_pageviews_sums_basket_and_sends_user_agent():
             return httpx.Response(200, json=_wiki_json("B", [("20240102", 5)]))
         async with _REAL_ASYNC_CLIENT(transport=httpx.MockTransport(handler)) as s:
             return await fetch_wikimedia_pageviews(s, ["A", "B"], "20240101", "20240102")
-    with patch.object(collector_prices, "WIKIMEDIA_RATE_SLEEP", 0):
+    with patch.object(collector_macro, "WIKIMEDIA_RATE_SLEEP", 0):
         rows = asyncio.run(run())
     assert [(r["trade_date"], r["close"]) for r in rows] == [
         ("2024-01-01", 10.0),   # B は欠測 → 0 を足さない
@@ -1101,7 +1101,7 @@ def test_fetch_wikimedia_pageviews_skips_missing_article():
             return httpx.Response(200, json=_wiki_json("A", [("20240101", 7)]))
         async with _REAL_ASYNC_CLIENT(transport=httpx.MockTransport(handler)) as s:
             return await fetch_wikimedia_pageviews(s, ["MISSING", "A"], "20240101", "20240101")
-    with patch.object(collector_prices, "WIKIMEDIA_RATE_SLEEP", 0):
+    with patch.object(collector_macro, "WIKIMEDIA_RATE_SLEEP", 0):
         rows = asyncio.run(run())
     assert rows == [{"trade_date": "2024-01-01", "open": None, "high": None,
                      "low": None, "close": 7.0, "volume": None}]
@@ -1115,7 +1115,7 @@ def test_fetch_wikimedia_pageviews_all_fail_returns_empty():
             return httpx.Response(403, text="Please respect our robot policy")
         async with _REAL_ASYNC_CLIENT(transport=httpx.MockTransport(handler)) as s:
             return await fetch_wikimedia_pageviews(s, ["A"], "20240101", "20240101")
-    with patch.object(collector_prices, "WIKIMEDIA_RATE_SLEEP", 0):
+    with patch.object(collector_macro, "WIKIMEDIA_RATE_SLEEP", 0):
         rows = asyncio.run(run())
     assert rows == []
 
@@ -1152,7 +1152,7 @@ def test_only_rejects_unknown_series_code(db):
 
 
 # ── 1〜2 日だけ跳んで戻る値を書かない（#1283）────────────────────────────────
-from collector_prices import drop_isolated_spikes
+from collector_macro import drop_isolated_spikes
 
 
 def _rows(closes: list) -> list[dict]:

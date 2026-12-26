@@ -2415,7 +2415,8 @@ def test_pure_blocks_do_not_import_heavy_modules_at_top_level():
 
 def test_production_modules_do_not_import_scripts():
     """本番の module は `scripts/` を import しない（#746）。測定は台帳を import する側に回る。"""
-    for name in ("corporate_actions.py", "collector_prices.py", "ttm_composite.py", "database.py"):
+    for name in ("corporate_actions.py", "collector_prices.py", "collector_macro.py", "collector_yahoo.py",
+                 "ttm_composite.py", "database.py"):
         src = (ROOT / name).read_text(encoding="utf-8")
         assert "from scripts" not in src and "import scripts" not in src, name
 

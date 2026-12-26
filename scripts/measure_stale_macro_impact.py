@@ -1,6 +1,6 @@
 """FRED が止まっていた入力と今の入力で、M-6 / M-2 の上位10社がどれだけ入れ替わっていたかを測る（#1334・#1338・親 #1333・発端 #1331）。
 
-2026-07 末〜11-29 はローカルに `FRED_API_KEY` が無く、FRED の 11 系列（`collector_prices.FRED_SERIES`）が
+2026-07 末〜11-29 はローカルに `FRED_API_KEY` が無く、FRED の 11 系列（`collector_macro.FRED_SERIES`）が
 7 月末の値のまま M-6 / M-2 の入力に入っていた。取り直す前の行は控えの CSV
 （`scripts/.cache/macro_fred_before_1331_20261129.csv`・`macro_data` の全列）にだけ残っている。
 
@@ -83,8 +83,8 @@ TAG = "[stale-macro]"
 # ── 純関数（DB を使わない） ───────────────────────────────────────────────
 
 def fred_codes() -> tuple[str, ...]:
-    """FRED の系列コード（正本は `collector_prices.FRED_SERIES`・書き写さない）。"""
-    from collector_prices import FRED_SERIES
+    """FRED の系列コード（正本は `collector_macro.FRED_SERIES`・書き写さない）。"""
+    from collector_macro import FRED_SERIES
     return tuple(s["code"] for s in FRED_SERIES)
 
 

@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import api  # noqa: E402
 from database import MacroData  # noqa: E402
-from collector_prices import MACRO_SERIES, all_macro_series  # noqa: E402
+from collector_macro import MACRO_SERIES, all_macro_series  # noqa: E402
 
 client = TestClient(api.app)
 
@@ -82,13 +82,13 @@ class TestEveryChannelIsServed:
     """
 
     def test_lists_every_collected_series(self):
-        import collector_prices as cp
-        expected = {s["code"] for g in cp.SERIES_ANCHOR for s in getattr(cp, g)}
+        import collector_macro as cm
+        expected = {s["code"] for g in cm.SERIES_ANCHOR for s in getattr(cm, g)}
         r = client.get("/api/macro/series")
         assert r.status_code == 200
         assert {i["code"] for i in r.json()["series"]} == expected
 
     def test_non_legacy_group_code_is_served(self):
-        import collector_prices as cp
-        for code in (cp.OECD_SERIES[0]["code"], cp.MOF_SERIES[0]["code"]):
+        import collector_macro as cm
+        for code in (cm.OECD_SERIES[0]["code"], cm.MOF_SERIES[0]["code"]):
             assert client.get(f"/api/macro/data/{code}").status_code == 200, code

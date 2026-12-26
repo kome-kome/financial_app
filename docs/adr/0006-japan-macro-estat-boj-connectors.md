@@ -21,7 +21,7 @@ FRED チャネル（#250・第1弾）では日本の主要マクロ指標の一�
 
 2. **M2・短観DI は日銀 REST API（`api.boj.or.jp`）から取得**。認証不要ゆえゲートなし・常時収集。新フェッチャー `fetch_boj_series`。**旧 CSV ダウンロード（`stat-search.boj.or.jp`）は採らない**。
 
-3. **配置は `collector_prices.py`**。FRED フェッチャーと同居・同型（CLAUDE.md ファイル役割表「株価・市場データ更新・マクロ収集」と整合）。肥大化したら `collector_macro.py` 分離を別 Issue 化。
+3. **配置は `collector_prices.py`**。FRED フェッチャーと同居・同型（CLAUDE.md ファイル役割表「株価・市場データ更新・マクロ収集」と整合）。肥大化したら `collector_macro.py` 分離を別 Issue 化（2026-12-27 に分けた。ほかの ADR が `collector_prices.py` と書くマクロの系列と取得関数も、今は `collector_macro.py` にある）。
 
 4. **対象3指標とデフォルト公開**（[[マクロ系列バリアント / デフォルト公開]]）：
    - **CPI**: 全国総合・全国コア（生鮮除く）・東京都区部総合を全収集。`_MACRO_MAP` デフォルトは `JP_CPI_CORE`（BOJ が政策判断に使う基準で M-1 の金利文脈と整合）・transform=`yoy`・lag=30。
