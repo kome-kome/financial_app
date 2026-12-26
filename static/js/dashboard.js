@@ -1,5 +1,3 @@
-function apiBase() { return ''; }
-
 // 「自動収集」カード（#563）は common.js の renderSchedule が描く（収集画面と共有・#1212）。
 
 

@@ -1,6 +1,6 @@
 /* common.js — 全ページ共通ユーティリティ
  * HTML テンプレートからページ固有 JS より先に読み込むこと。
- * apiBase() はページ毎に異なるため各ページ JS に残す。
+ * 2 画面以上で同じ書き方をするものはここに 1 つだけ置き、ページ側で書き写さない。
  */
 
 function esc(s) {
@@ -29,6 +29,11 @@ function indexEventsNote(meta) {
 const OKU = 1e8;
 function toOku(v){ return (v==null || isNaN(v)) ? null : v/OKU; }       // 円 → 億円
 function mnToOku(v){ return (v==null || isNaN(v)) ? null : v/100; }     // 百万円 → 億円（market_cap 系）
+
+// ── 数値の表示 ───────────────────────────────────────────────────────
+// `fmtPct` は画面ごとに桁が違う（収集は小数第 2 位・企業詳細は第 1 位）ので、ここへは置かない。
+function fmt0(n){ return n == null ? '-' : Math.round(n).toLocaleString(); }
+function fmtX(v){ return (v==null || isNaN(v)) ? '—' : Number(v).toFixed(2) + '倍'; }
 
 // ── テーマ（ライト/ダーク） ──────────────────────────────────────────
 // data-theme 属性の初期値は各テンプレートの <head> が先に読む static/js/theme-init.js が
@@ -112,6 +117,38 @@ function showNotif(msg, type = 'error') {
   if (type !== 'error') setTimeout(() => el.remove(), 4000);
 }
 
+// ── CSV の保存 ───────────────────────────────────────────────────────
+
+function downloadCsv(content, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([content], {type:'text/csv'}));
+  a.download = name;
+  a.click();
+}
+
+// ── インラインハンドラの代わりのイベント委譲（CSP） ──────────────────
+// 要素の data-click / data-change / data-input / data-keydown = 呼び出す関数名、
+// data-arg / data-arg2 = 引数（'true'/'false' は真偽値に変換）。委譲なので、後から作った要素にも効く。
+// fn.apply(el, args) で this=要素 を渡す（インラインハンドラと同じ）。
+// 使う画面の JS が wireDataHandlers() を呼ぶ。読み込むだけでは結線しない——朝の推奨は data-change を自分で受ける。
+function _coerceArg(v){ if(v===undefined) return undefined; if(v==='true') return true; if(v==='false') return false; return v; }
+function _callDataHandler(e, key){
+  const el = e.target.closest('[data-'+key+']');
+  if(!el) return;
+  // 行の中のリンク（銘柄名→企業詳細）はリンクとしてだけ働かせ、行の data-click を起こさない（#1176）
+  const link = e.target.closest('a[href]');
+  if(link && link !== el && el.contains(link)) return;
+  const fn = window[el.dataset[key]];
+  if(typeof fn !== 'function') return;
+  const args=[];
+  if('arg' in el.dataset)  args.push(_coerceArg(el.dataset.arg));
+  if('arg2' in el.dataset) args.push(_coerceArg(el.dataset.arg2));
+  fn.apply(el, args);
+}
+function wireDataHandlers(){
+  ['click','change','input','keydown'].forEach(ev => document.addEventListener(ev, e => _callDataHandler(e, ev)));
+}
+
 // ── 認証 ────────────────────────────────────────────────────────────
 
 function _getCookie(name) {
@@ -141,11 +178,12 @@ async function logout() {
 
 // ── API ────────────────────────────────────────────────────────────
 
+// 接続先は常に同じオリジン（CSP の connect-src 'self' で別ホストへは届かない・#851 で入力欄を撤去）
 async function apiFetch(path, opts = {}) {
   const heads = { 'Content-Type': 'application/json' };
   const _m = (opts.method || 'GET').toUpperCase();
   if (_m !== 'GET' && _m !== 'HEAD') heads['X-CSRF-Token'] = _getCookie('csrf_token');
-  const r = await fetch(apiBase() + path, { credentials: 'same-origin', ...opts, headers: { ...heads, ...(opts.headers || {}) } });
+  const r = await fetch(path, { credentials: 'same-origin', ...opts, headers: { ...heads, ...(opts.headers || {}) } });
   if (r.status === 401) { document.cookie = 'csrf_token=; max-age=0; path=/'; location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search); return null; }
   if (!r.ok) {
     if (r.status === 502 || r.status === 503 || r.status === 504)

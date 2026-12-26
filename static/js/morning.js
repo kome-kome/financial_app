@@ -6,7 +6,6 @@
  *
  * CSP 対応のためインラインイベントハンドラは使わず data-* ＋イベント委譲で結線する。
  */
-function apiBase() { return ''; }
 
 const LEVEL_LABEL = { fresh: '最新', warn: '注意', alert: '古い', empty: 'データなし', unknown: '判定不能' };
 // 判定は 2 行（ADR-0091）。1 行目は実際の売買を見直す時期か、2 行目は今日の売買候補の元データが新しいか。

@@ -1,11 +1,7 @@
-function apiBase(){return '';}
-
-
 // ── 数値フォーマット ──────────────────────────────────────────
-// 億への換算（toOku / mnToOku）は common.js にある。
+// 億への換算（toOku / mnToOku）と倍（fmtX）は common.js にある。
 function fmtNum(v, digits=1){ return (v==null || isNaN(v)) ? '—' : Number(v).toLocaleString('ja-JP',{maximumFractionDigits:digits}); }
 function fmtPct(v){ return (v==null || isNaN(v)) ? '—' : Number(v).toFixed(1) + '%'; }
-function fmtX(v){ return (v==null || isNaN(v)) ? '—' : Number(v).toFixed(2) + '倍'; }
 
 // ── TOPIX 移行措置・新規採用の事実と日程（#1013）──────────────────────────────
 // 注記の文言と日付の欄（確定していない回は「公式資料で確認中」）はサーバが作る。ここは並べるだけ。
@@ -1023,7 +1019,7 @@ function peerBar(canvasId, names, data, mine, label){
 
 async function init(){
   try{
-    const r = await fetch(apiBase() + '/api/auth/status');
+    const r = await fetch('/api/auth/status');
     const d = await r.json();
     if (d.auth_required && !_getCookie('csrf_token')){
       location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search); return;

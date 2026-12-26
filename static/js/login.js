@@ -11,10 +11,6 @@ function _safeNext(raw){
   }
 }
 const _next = _safeNext(new URLSearchParams(location.search).get('next') || '/');
-function _getCookie(name){
-  const m = document.cookie.match('(^|; )' + name + '=([^;]*)');
-  return m ? decodeURIComponent(m[2]) : '';
-}
 if(_getCookie('csrf_token')) location.href = _next;
 
 function showReset(){

@@ -638,8 +638,9 @@ def test_analysis_result_rows_have_keyboard_entry_and_company_links():
     assert 'class="row-detail"' in js and ".row-detail{" in _read(_ANALYSIS_HTML)
     assert js.count("_companyLink(r.edinet_code, name)") >= 2, "M-2/M-6 と M-3 の銘柄名がリンクになっていない"
     # 行の中のリンクは行の data-click を起こさない（企業詳細を開くたびに詳細パネルも開いてしまう）
-    delegate = js[js.index("function _wireDelegate("):]
-    assert "closest('a[href]')" in delegate[:800]
+    # （動きは tests/test_page_shared_js.py が確かめる）
+    common = _read(os.path.join(BASE_DIR, "static", "js", "common.js"))
+    assert "closest('a[href]')" in common[common.index("function _callDataHandler("):][:800]
 
 
 _RANGE_RE = re.compile(r'<input\b[^>]*\btype="range"[^>]*>', re.S)

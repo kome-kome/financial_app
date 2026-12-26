@@ -1,4 +1,3 @@
-let API = '';
 let dbPage = 0, dbLimit = 50;
 let screenResults = [];
 let normData = {};
@@ -7,10 +6,6 @@ let normSearchTimer = null;
 let _writesBlocked = false;  // 閲覧専用の環境か（initLightMode が立てる・#733）
 
 // ── API ────────────────────────────────────────────────────────────
-// 接続先は常に同じオリジン（CSP の connect-src 'self' で別ホストへは届かない・#851 で入力欄を撤去）
-function apiBase(){ return '' }
-
-
 async function checkApi(){
   try{
     const d = await apiFetch('/api/stats');
@@ -286,37 +281,52 @@ async function resetStuckJobs(){
   }
 }
 
-let _smartSSE = null;
-function _startSmartSSE(){
-  if(_smartSSE){ _smartSSE.close(); }
-  _smartSSE = new EventSource(apiBase()+'/api/collect/stream');
-  _smartSSE.onmessage = function(e){
+// ── 進捗の受信 ─────────────────────────────────────────────────────
+// サーバは「開始からの進捗」と「前回からの新しいログ」を 1 秒ごとに配り、running=false で終わりを知らせる。
+// 同じ名前で開き直すと、前の受信を閉じてから開く（二重に受けるとログが 2 行ずつ出る）。
+//   bar / label … 進捗の棒と文字の要素の id（無ければ省く）。label には最後のログを出す
+//   log         … ログ 1 行を書く関数
+//   onMessage   … 画面ごとの追加の表示（d, 進捗の % または null, 新しいログ）
+//   onDone      … 終わったとき。onError を省くと、接続が切れたときも同じ後始末をする
+const _progressStreams = {};
+function openProgressStream(name, path, { bar, label, log, onMessage, onDone, onError = onDone }){
+  if(_progressStreams[name]) _progressStreams[name].close();
+  const es = _progressStreams[name] = new EventSource(path);
+  es.onmessage = e => {
     const d = JSON.parse(e.data);
-    if(d.total > 0){
-      const pct = Math.round(d.progress / d.total * 100);
-      document.getElementById('smart-progress-fill').style.width = pct+'%';
-    }
-    if(d.new_logs && d.new_logs.length > 0){
-      document.getElementById('smart-progress-label').textContent = d.new_logs[d.new_logs.length-1];
-      const modeLog = d.new_logs.find(m => m.includes('[スマート判定]'));
-      if(modeLog){
-        const badge = document.getElementById('smart-mode-badge');
-        if(modeLog.includes('差分収集モード')){
-          badge.textContent = '差分モード（全社収集済み）';
-          badge.style.color = 'var(--status-good)';
-        } else if(modeLog.includes('初回チャンク')){
-          badge.textContent = 'チャンク 1 / 25（初回収集）';
-          badge.style.color = 'var(--accent-text)';
-        } else {
-          const m = modeLog.match(/チャンク(\d+)（先着(\d+)社/);
-          if(m){ badge.textContent = `チャンク ${m[1]} / 25（先着${m[2]}社）`; badge.style.color = 'var(--status-warn)'; }
-        }
-      }
-      d.new_logs.forEach(msg => log(msg,'info'));
-    }
-    if(!d.running && d.progress > 0){ _smartSSE.close(); _onSmartComplete(); }
+    const pct = d.total > 0 ? Math.round(d.progress / d.total * 100) : null;
+    const lines = d.new_logs || [];
+    if(bar && pct !== null) document.getElementById(bar).style.width = pct+'%';
+    if(label && lines.length) document.getElementById(label).textContent = lines[lines.length-1];
+    if(onMessage) onMessage(d, pct, lines);
+    lines.forEach(msg => log(msg,'info'));
+    if(!d.running && d.progress > 0){ es.close(); onDone(); }
   };
-  _smartSSE.onerror = function(){ _smartSSE.close(); _onSmartComplete(); };
+  es.onerror = () => { es.close(); onError(); };
+}
+
+function _startSmartSSE(){
+  openProgressStream('smart', '/api/collect/stream', {
+    bar: 'smart-progress-fill', label: 'smart-progress-label', log,
+    onMessage: (d, pct, lines) => _showSmartMode(lines), onDone: _onSmartComplete,
+  });
+}
+
+// 「差分」か「初回の何番目のチャンクか」はログの文からだけ分かる
+function _showSmartMode(lines){
+  const modeLog = lines.find(m => m.includes('[スマート判定]'));
+  if(!modeLog) return;
+  const badge = document.getElementById('smart-mode-badge');
+  if(modeLog.includes('差分収集モード')){
+    badge.textContent = '差分モード（全社収集済み）';
+    badge.style.color = 'var(--status-good)';
+  } else if(modeLog.includes('初回チャンク')){
+    badge.textContent = 'チャンク 1 / 25（初回収集）';
+    badge.style.color = 'var(--accent-text)';
+  } else {
+    const m = modeLog.match(/チャンク(\d+)（先着(\d+)社/);
+    if(m){ badge.textContent = `チャンク ${m[1]} / 25（先着${m[2]}社）`; badge.style.color = 'var(--status-warn)'; }
+  }
 }
 
 function _onSmartComplete(){
@@ -390,32 +400,12 @@ function _onCollectionComplete(){
   initWizardState();
 }
 
-let _collectSSE = null;
 let _pollCount = 0;
 function startSSEProgress(){
-  if(_collectSSE){ _collectSSE.close(); }
-  _collectSSE = new EventSource(apiBase()+'/api/collect/stream');
-  _collectSSE.onmessage = function(e){
-    const d = JSON.parse(e.data);
-    if(d.total > 0){
-      const pct = Math.round(d.progress / d.total * 100);
-      document.getElementById('progress-fill').style.width = pct+'%';
-    }
-    if(d.new_logs && d.new_logs.length > 0){
-      const last = d.new_logs[d.new_logs.length - 1];
-      document.getElementById('progress-label').textContent = last;
-      d.new_logs.forEach(msg => log(msg,'info'));
-    }
-    if(!d.running && d.progress > 0){
-      _collectSSE.close();
-      _onCollectionComplete();
-    }
-  };
-  _collectSSE.onerror = function(){
-    _collectSSE.close();
-    _pollCount = 0;
-    pollJobStatus(); // SSE失敗時はポーリングにフォールバック
-  };
+  openProgressStream('collect', '/api/collect/stream', {
+    bar: 'progress-fill', label: 'progress-label', log, onDone: _onCollectionComplete,
+    onError: () => { _pollCount = 0; pollJobStatus(); },   // 受信できないときはポーリングにフォールバック
+  });
 }
 
 async function checkJobStatus(){
@@ -597,7 +587,6 @@ async function loadHistoryCoverage(){
 }
 
 // ── J-Quants 収集 ───────────────────────────────────────────────────
-let _jqSSE = null;
 async function startJQuantsCollection(force = false){
   const days = parseInt(document.getElementById('jq-days').value);
   try{
@@ -625,25 +614,9 @@ async function startJQuantsCollection(force = false){
 }
 
 function _startJQuantsSSE(){
-  if(_jqSSE){ _jqSSE.close(); }
-  _jqSSE = new EventSource(apiBase()+'/api/collect/jquants/stream');
-  _jqSSE.onmessage = function(e){
-    const d = JSON.parse(e.data);
-    if(d.total > 0){
-      const pct = Math.round(d.progress / d.total * 100);
-      document.getElementById('jq-progress-fill').style.width = pct+'%';
-    }
-    if(d.new_logs && d.new_logs.length > 0){
-      const last = d.new_logs[d.new_logs.length-1];
-      document.getElementById('jq-progress-label').textContent = last;
-      d.new_logs.forEach(msg => _jqLog(msg,'info'));
-    }
-    if(!d.running && d.progress > 0){
-      _jqSSE.close();
-      _onJQuantsComplete();
-    }
-  };
-  _jqSSE.onerror = function(){ _jqSSE.close(); _onJQuantsComplete(); };
+  openProgressStream('jquants', '/api/collect/jquants/stream', {
+    bar: 'jq-progress-fill', label: 'jq-progress-label', log: _jqLog, onDone: _onJQuantsComplete,
+  });
 }
 
 function _onJQuantsComplete(){
@@ -672,8 +645,6 @@ function _jqLog(msg,type='info'){
 }
 
 // ── マクロデータ収集（為替・金利・指数・コモディティ）───────────────
-let _macroSSE = null;
-
 async function loadMacroCoverage(){
   try{
     const d = await apiFetch('/api/macro/series');
@@ -711,25 +682,9 @@ async function startMacroCollection(){
 }
 
 function _startMacroSSE(){
-  if(_macroSSE){ _macroSSE.close(); }
-  _macroSSE = new EventSource(apiBase()+'/api/collect/macro/stream');
-  _macroSSE.onmessage = function(e){
-    const d = JSON.parse(e.data);
-    if(d.total > 0){
-      const pct = Math.round(d.progress / d.total * 100);
-      document.getElementById('macro-progress-fill').style.width = pct+'%';
-    }
-    if(d.new_logs && d.new_logs.length > 0){
-      const last = d.new_logs[d.new_logs.length-1];
-      document.getElementById('macro-progress-label').textContent = last;
-      d.new_logs.forEach(msg => _macroLog(msg,'info'));
-    }
-    if(!d.running && d.progress > 0){
-      _macroSSE.close();
-      _onMacroComplete();
-    }
-  };
-  _macroSSE.onerror = function(){ _macroSSE.close(); _onMacroComplete(); };
+  openProgressStream('macro', '/api/collect/macro/stream', {
+    bar: 'macro-progress-fill', label: 'macro-progress-label', log: _macroLog, onDone: _onMacroComplete,
+  });
 }
 
 function _onMacroComplete(){
@@ -757,8 +712,6 @@ function _macroLog(msg,type='info'){
 }
 
 // ── XBRL 再解析 ─────────────────────────────────────────────────────
-let _reparseSSE = null;
-
 async function startReparse(){
   const year   = document.getElementById('reparse-year').value.trim();
   const edinet = document.getElementById('reparse-edinet').value.trim();
@@ -777,19 +730,7 @@ async function startReparse(){
 }
 
 function _startReparseSSE(){
-  if(_reparseSSE){ _reparseSSE.close(); }
-  _reparseSSE = new EventSource(apiBase()+'/api/collect/reparse/stream');
-  _reparseSSE.onmessage = function(e){
-    const d = JSON.parse(e.data);
-    if(d.new_logs && d.new_logs.length > 0){
-      d.new_logs.forEach(msg => _reparseLog(msg, 'info'));
-    }
-    if(!d.running && d.progress > 0){
-      _reparseSSE.close();
-      _onReparseComplete();
-    }
-  };
-  _reparseSSE.onerror = function(){ _reparseSSE.close(); _onReparseComplete(); };
+  openProgressStream('reparse', '/api/collect/reparse/stream', { log: _reparseLog, onDone: _onReparseComplete });
 }
 
 function _onReparseComplete(){
@@ -1064,31 +1005,26 @@ function bsRow(label, oku, bold=false, rawStr=null){
 
 // ── CSV出力 ─────────────────────────────────────────────────────────
 async function exportCSV(){
-  window.open(apiBase()+'/api/export/csv','_blank');
+  window.open('/api/export/csv','_blank');
 }
 // 画面と同じ順で、該当する全社を出す。結果が無い間はボタンを押せない（renderScreen）
 function exportScreenCSV(){
   const h='証券コード,企業名,業種,PER,PBR,ROE%,営業利益率%,自己資本比率%,配当利回%\n';
   const b=sortScreenRows(screenResults, _scSort).map(r=>[r.sec_code,r.company_name,r.industry,r.per,r.pbr,r.roe,r.op_margin,r.equity_ratio,r.div_yield].join(',')).join('\n');
-  dl('\uFEFF'+h+b,'screening.csv');
-}
-function dl(content, name){
-  const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([content],{type:'text/csv'})); a.download=name; a.click();
+  downloadCsv('\uFEFF'+h+b,'screening.csv');
 }
 
 // ── ユーティリティ ────────────────────────────────────────────────
 function numOrNull(id){ const v=document.getElementById(id).value; return v===''?null:parseFloat(v); }
-function fmt0(n){ return n==null?'-':Math.round(n).toLocaleString(); }
 // 比率の % 表示。空欄（null）を文字列連結すると「null%」、`||'-'` で逃がすと 0 まで「-%」になる（#906）。
 // 桁は VIEW の丸め（小数第 2 位）に合わせる。
 function fmtPct(v){ return (v==null || isNaN(v)) ? '—' : Number(v).toFixed(2) + '%'; }
-// 億・円・倍の表示も同じ形にする（#911）。空欄は「—」、値があるときだけ単位を付ける。
+// 億・円の表示も同じ形にする（#911。倍は common.js の fmtX）。空欄は「—」、値があるときだけ単位を付ける。
 // `||'-'` で逃がすと 0 も空欄扱い（「-円」「-倍」）になり、空欄でも単位だけが残る。
 // 億は toOku / mnToOku（common.js）で換算した値を受け取る。桁は企業詳細ページと同じ小数第 1 位
 // （整数に丸めると、億に満たない金額が「0億」になり空欄と 0 の区別とぶつかる）。
 function fmtOku(v){ return (v==null || isNaN(v)) ? '—' : (v<0?'▲':'') + Math.abs(v).toLocaleString('ja-JP',{maximumFractionDigits:1}) + '億'; }
 function fmtYen(v){ return (v==null || isNaN(v)) ? '—' : Number(v).toLocaleString('ja-JP',{maximumFractionDigits:2}) + '円'; }
-function fmtX(v){ return (v==null || isNaN(v)) ? '—' : Number(v).toFixed(2) + '倍'; }
 const _TABS = ['collect','stockmarket','dataview','screen'];
 // initial=true は起動時の表示（URL に書かない。既定のタブで開いただけの URL に ?tab=collect を足さない）
 function showTab(t, initial){
@@ -1105,8 +1041,6 @@ function showTab(t, initial){
 }
 
 // ── 市場データ更新 ────────────────────────────────────────────────────
-let marketSSE = null;
-
 async function startMarketUpdate(force = false) {
   // 株価テーブル由来の一括反映（#428）。件数指定は無い（DB 側で全社を1クエリ更新）。
   try {
@@ -1141,33 +1075,28 @@ async function stopMarketUpdate() {
 }
 
 function startMarketSSE() {
-  if (marketSSE) { marketSSE.close(); }
-  marketSSE = new EventSource(apiBase() + '/api/collect/market-stream');
-  marketSSE.onmessage = function(e) {
-    const d = JSON.parse(e.data);
-    if (d.total > 0) {
-      const pct = Math.round(d.progress / d.total * 100);
-      document.getElementById('market-progress-fill').style.width = pct + '%';
-      document.getElementById('market-progress-label').textContent = `更新中... ${d.progress}/${d.total}社 (${pct}%)`;
-    }
-    (d.new_logs || []).forEach(msg => mktLog(msg, 'info'));
-    if (!d.running && d.progress > 0) {
-      marketSSE.close();
-      document.getElementById('market-progress').classList.add('hidden');
+  openProgressStream('market', '/api/collect/market-stream', {
+    bar: 'market-progress-fill', log: mktLog,
+    onMessage: (d, pct) => {
+      if (pct !== null) document.getElementById('market-progress-label').textContent = `更新中... ${d.progress}/${d.total}社 (${pct}%)`;
+    },
+    onDone: _onMarketComplete,
+    onError: () => {
       document.getElementById('btn-market').disabled = false;
-      const stopBtn = document.getElementById('btn-market-stop');
-      stopBtn.style.display = 'none';
-      stopBtn.disabled = false;
-      stopBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/></svg> 停止';
-      mktLog('市場データ更新完了', 'success');
-    }
-  };
-  marketSSE.onerror = function() {
-    marketSSE.close();
-    document.getElementById('btn-market').disabled = false;
-    document.getElementById('btn-market-stop').style.display = 'none';
-    checkMarketStatus();
-  };
+      document.getElementById('btn-market-stop').style.display = 'none';
+      checkMarketStatus();
+    },
+  });
+}
+
+function _onMarketComplete() {
+  document.getElementById('market-progress').classList.add('hidden');
+  document.getElementById('btn-market').disabled = false;
+  const stopBtn = document.getElementById('btn-market-stop');
+  stopBtn.style.display = 'none';
+  stopBtn.disabled = false;
+  stopBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/></svg> 停止';
+  mktLog('市場データ更新完了', 'success');
 }
 
 async function checkMarketStatus() {
@@ -1263,9 +1192,7 @@ restoreScreenFromUrl();
 // （SPA 的なタブ切替はしていないので beforeunload のみで十分）
 window.addEventListener('beforeunload', () => {
   if (searchTimer) clearTimeout(searchTimer);
-  for (const sse of [_smartSSE, _collectSSE, _jqSSE, marketSSE]) {
-    if (sse) { try { sse.close(); } catch(_) {} }
-  }
+  Object.values(_progressStreams).forEach(es => es.close());
 });
 
 // data 属性ハンドラ用ヘルパ（this=対象要素）
@@ -1273,21 +1200,4 @@ function clearById(){ const el=document.getElementById(this.dataset.target); if(
 function toggleDisplay(){ const el=document.getElementById(this.dataset.target); if(el) el.style.display = this.checked ? '' : 'none'; }
 
 
-// ===== CSP: インラインハンドラ撤廃のためのイベント委譲ディスパッチャ =====
-// 要素の data-click / data-change / data-input / data-keydown = 呼び出す関数名、
-// data-arg / data-arg2 = 引数（'true'/'false' は真偽値に変換）。委譲のため動的生成要素にも有効。
-// fn.apply(el, args) により this=要素 を保存する（インラインハンドラ互換）。
-function _coerceArg(v){ if(v===undefined) return undefined; if(v==='true') return true; if(v==='false') return false; return v; }
-function _wireDelegate(eventType, key){
-  document.addEventListener(eventType, function(e){
-    const el = e.target.closest('[data-'+key+']');
-    if(!el) return;
-    const fn = window[el.dataset[key]];
-    if(typeof fn !== 'function') return;
-    const args=[];
-    if('arg' in el.dataset)  args.push(_coerceArg(el.dataset.arg));
-    if('arg2' in el.dataset) args.push(_coerceArg(el.dataset.arg2));
-    fn.apply(el, args);
-  });
-}
-['click','change','input','keydown'].forEach(function(ev){ _wireDelegate(ev, ev); });
+wireDataHandlers();  // data-click などの結線（common.js）
