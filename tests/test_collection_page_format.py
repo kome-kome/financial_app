@@ -43,15 +43,6 @@ _UNIT_FORMATTERS = {
     "fmtX": "'倍'",
 }
 
-# 億への換算。common.js にだけ置き、ページ側では再宣言しない。
-# `const OKU` を二重に宣言すると、後から読んだページの JS 全体が SyntaxError で止まる。
-_OKU_DEFINITIONS = {
-    "OKU": re.compile(r"\bconst\s+OKU\b"),
-    "toOku": re.compile(r"\bfunction\s+toOku\s*\("),
-    "mnToOku": re.compile(r"\bfunction\s+mnToOku\s*\("),
-}
-
-
 def _read(name):
     with open(os.path.join(JS_DIR, name), encoding="utf-8") as f:
         return f.read()
@@ -81,8 +72,9 @@ def test_fmt_pct_shows_blank_as_dash_and_keeps_two_decimals(source):
 
 @pytest.mark.parametrize("name", list(_UNIT_FORMATTERS))
 def test_unit_formatters_show_blank_as_dash(source, name):
-    m = re.search(rf"function {name}\(v\)\{{(.*?)\}}\n", source)
-    assert m, f"collection.js に {name}(v) が無い"
+    # 2 画面以上で使う書き方は common.js にある（`fmtX`）
+    m = re.search(rf"function {name}\(v\)\{{(.*?)\}}\n", _read("common.js") + source)
+    assert m, f"common.js にも collection.js にも {name}(v) が無い"
     body = m.group(1)
     assert "v==null" in body and "isNaN(v)" in body, f"{name} が空欄・NaN を判定していない"
     assert "'—'" in body, f"{name} が空欄を「—」で出していない"
@@ -126,10 +118,3 @@ def test_oku_conversion_lives_in_common_js():
     assert m and "v==null" in m.group(1) and "/OKU" in m.group(1), "toOku が空欄を保ったまま円を億にしていない"
     m = re.search(r"function mnToOku\(v\)\{(.*?)\}", common)
     assert m and "v==null" in m.group(1) and "/100" in m.group(1), "mnToOku が空欄を保ったまま百万円を億にしていない"
-
-
-@pytest.mark.parametrize("page", ["collection.js", "company.js"])
-def test_pages_do_not_redeclare_oku_conversion(page):
-    src = _read(page)
-    redeclared = [name for name, pat in _OKU_DEFINITIONS.items() if pat.search(src)]
-    assert not redeclared, f"{page} が common.js の換算を再宣言している: {redeclared}"

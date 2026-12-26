@@ -131,7 +131,7 @@ def test_no_inline_handlers_in_js_generated_html():
 
     テンプレートの検査は JS が innerHTML へ流す HTML を見ないので、M-3 の行の onclick が
     取り残されていた（クリックしても CSP の script-src-attr で黙って止まる）。
-    行クリック等は data-click＋委譲（analysis.js の _wireDelegate）で書く。
+    行クリック等は data-click＋委譲（common.js の wireDataHandlers）で書く。
     `el.onclick = fn` のようなプロパティ代入は CSP に抵触しないので、直前が `.`・英数字の
     ものは除外し、属性値の書き出し（引用符か `${`）が続くものだけを拾う。
     """

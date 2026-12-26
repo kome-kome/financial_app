@@ -170,11 +170,6 @@ async function initLightMode(){
   } catch(e){ /* 取得失敗は通常モード扱い */ }
 }
 
-
-// 接続先は常に同じオリジン（CSP の connect-src 'self' で別ホストへは届かない・#851 で入力欄を撤去）
-function apiBase() { return ''; }
-
-
 let _preflight = { records: 0, stock_price_records: 0 };
 
 async function preflight() {
@@ -342,7 +337,7 @@ function exportGapCSV() {
   if (!gapResults.length) return;
   const h = '証券コード,企業名,業種,年度,実際時価総額,予測時価総額,乖離率%,期待総リターン%,配当利回り%,implied PER,implied PBR,予測株価,実際株価,期待乖離6M%,期待乖離12M%,収束スコア12M(参考)\n';
   const b = gapResults.map(r=>[r.sec_code,r.company_name,r.industry,r.year??'',r.actual_market_cap,r.predicted_market_cap,r.gap_ratio,r.expected_total_return_pct,r.div_yield_pct,r.implied_per??'',r.implied_pbr??'',r.pred_price??'',r.actual_price??'',r.expected_gap_6m,r.expected_gap_12m,r.conv_score_12m].join(',')).join('\n');
-  dl('﻿'+h+b, 'valuation_analysis.csv');
+  downloadCsv('﻿'+h+b, 'valuation_analysis.csv');
 }
 
 // ── おすすめ銘柄 ────────────────────────────────────────────────────
@@ -499,7 +494,7 @@ function exportRecommendCSV() {
     [r.rank, r.sec_code, r.company_name, r.industry, r.score,
      r.roe, r.op_margin, r.rev_growth_display, r.gap_ratio, r.market_cap,
      r.price_asof || '', r.rev_growth_note || ''].join(','));
-  dl([header, ...rows].join('\n'), 'recommend.csv');
+  downloadCsv([header, ...rows].join('\n'), 'recommend.csv');
 }
 
 // ── 売り候補ランキング（保有の中で、売り専用の予測 S2 が低い下位 1/5 を売る・ADR-0071・ADR-0076）──────────
@@ -881,7 +876,7 @@ function exportSellRankingCSV() {
     r.avg_cost ?? '', r.last_close ?? '', r.pnl_pct ?? '',
     (r.kept_by || []).length ? `${r.kept_by.join('・')} の買い候補` : ''
   ].join(',')).join('\n');
-  dl('﻿' + h + b, 'sell_ranking.csv');
+  downloadCsv('﻿' + h + b, 'sell_ranking.csv');
 }
 
 // ── ネットキャッシュ分析（清原達郎） ────────────────────────────────────
@@ -976,7 +971,7 @@ function exportNetCashCSV() {
     r.investment_sec_oku, r.total_liabilities_oku, r.operating_cf_oku ?? '', r.net_income_oku ?? '',
     r.per ?? '', r.pbr ?? '', r.div_yield ?? '', r.roe ?? ''
   ].join(',')).join('\n');
-  dl('﻿' + h + b, 'net_cash_ranking.csv');
+  downloadCsv('﻿' + h + b, 'net_cash_ranking.csv');
 }
 
 // ── バックテスト ─────────────────────────────────────────────────────
@@ -1165,7 +1160,7 @@ function exportBtCSV() {
     r.rank, r.sec_code, r.company_name, r.industry, r.score, r.year,
     r.start_price ?? '', r.end_price ?? '', r.return_pct ?? '', r.start_date ?? '', r.end_date ?? ''
   ].join(',')).join('\n');
-  dl('﻿' + h + b, 'backtest.csv');
+  downloadCsv('﻿' + h + b, 'backtest.csv');
 }
 
 // リターン分布ヒストグラム。描く前に枠の幅を測り、viewBox を実寸（座標 1 = 1px）にそろえる（#1395）。
@@ -1667,9 +1662,6 @@ function _renderModelComparison(data) {
     : '';
   document.getElementById('mc-matrix').innerHTML = _mcMatrixHTML(data.significance_matrix) + prod;
 }
-
-// ── ユーティリティ ───────────────────────────────────────────────────
-function fmt0(n) { return n == null ? '-' : Math.round(n).toLocaleString(); }
 
 // initial: URL で開いたときの最初の表示（initPlugins）。そのときは画面を動かさない。
 function showTab(t, initial) {
@@ -2328,7 +2320,7 @@ function _startPluginProgress(pluginName, tabId) {
   const cancelBtn = _cancelButtonFor(wrap, pluginName, tabId);
   const hideCancel = () => cancelBtn.classList.add('hidden');
 
-  const es = new EventSource(apiBase() + `/api/plugins/${encodeURIComponent(pluginName)}/progress`);
+  const es = new EventSource(`/api/plugins/${encodeURIComponent(pluginName)}/progress`);
   es.onmessage = (ev) => {
     let d;
     try { d = JSON.parse(ev.data); } catch(_) { return; }
@@ -3230,7 +3222,7 @@ function _rrTailHead(axis) { return `<th>${axis==='r2'?'R2 ボラ':'R_macro'}</t
 function _rowDetailBtn(rank, name, attrs) {
   return `<button type="button" class="row-detail" ${attrs}>${rank}<span class="sr-only"> 位・${esc(name)}の詳細</span></button>`;
 }
-// 銘柄名を企業詳細へのリンクにする（M-1 の表と同じ・新しいタブ）。行の data-click は起こさない（_wireDelegate）。
+// 銘柄名を企業詳細へのリンクにする（M-1 の表と同じ・新しいタブ）。行の data-click は起こさない（common.js の _callDataHandler）。
 function _companyLink(edinetCode, name) {
   return edinetCode
     ? `<a href="/company/${esc(edinetCode)}" class="co-link" target="_blank" rel="noopener">${esc(name)}</a>`
@@ -3272,7 +3264,7 @@ function _rrTableHTML(view, v) {
     </div>`;
 }
 
-// 行クリック（_wireDelegate から呼ばれる）。パネルの中身は各モデルの cfg.detailHTML。
+// 行クリック（data-click から呼ばれる）。パネルの中身は各モデルの cfg.detailHTML。
 function _rrSelectRow(tabId, edinetCode) {
   const view = _RR_VIEWS[tabId];
   if (!view || !view.data) return;
@@ -3941,7 +3933,7 @@ function _dlmRepaint() {
   if (sel) sel.value = _dlmSeries;          // 行クリック再描画で系列選択を保持
   setTimeout(() => _dlmPaintChart(), 0);
 }
-// 行クリック（_wireDelegate から呼ばれる）。選択銘柄の α/β 経路を描き直す。
+// 行クリック（data-click から呼ばれる）。選択銘柄の α/β 経路を描き直す。
 function _dlmSelectRow(edinetCode) {
   // 表を描き直すとボタンが入れ替わってフォーカスが消える。キーボードで押したときは同じ銘柄のボタンへ戻す
   const refocus = document.activeElement && document.activeElement.classList.contains('row-detail');
@@ -3981,15 +3973,8 @@ function _renderGenericResult(data) {
   return `<pre style="color:var(--text-secondary);font-size:12px;white-space:pre-wrap">${esc(JSON.stringify(data, null, 2))}</pre>`;
 }
 
-function dl(content, name) {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([content], {type:'text/csv'}));
-  a.download = name;
-  a.click();
-}
-
 // CSV出力統一: タブごとにバラバラだった export*/dl* を単一の exportCSV(name) へ集約。
-// 各ビルダは対応する結果キャッシュ（gapResults 等）を読んで dl() でダウンロードする。
+// 各ビルダは対応する結果キャッシュ（gapResults 等）を読んで downloadCsv() でダウンロードする。
 const CSV_EXPORTERS = {
   'gap_analysis':      exportGapCSV,
   'recommend':         exportRecommendCSV,
@@ -4015,24 +4000,4 @@ function syncVal(){ const el=document.getElementById(this.dataset.target); if(el
 function syncWVal(){ const el=document.getElementById(this.dataset.target); if(el) el.textContent = parseFloat(this.value).toFixed(1); }
 
 
-// ===== CSP: インラインハンドラ撤廃のためのイベント委譲ディスパッチャ =====
-// 要素の data-click / data-change / data-input / data-keydown = 呼び出す関数名、
-// data-arg / data-arg2 = 引数（'true'/'false' は真偽値に変換）。委譲のため動的生成要素にも有効。
-// fn.apply(el, args) により this=要素 を保存する（インラインハンドラ互換）。
-function _coerceArg(v){ if(v===undefined) return undefined; if(v==='true') return true; if(v==='false') return false; return v; }
-function _wireDelegate(eventType, key){
-  document.addEventListener(eventType, function(e){
-    const el = e.target.closest('[data-'+key+']');
-    if(!el) return;
-    // 行の中のリンク（銘柄名→企業詳細）はリンクとしてだけ働かせ、行の data-click を起こさない（#1176）
-    const link = e.target.closest('a[href]');
-    if(link && link !== el && el.contains(link)) return;
-    const fn = window[el.dataset[key]];
-    if(typeof fn !== 'function') return;
-    const args=[];
-    if('arg' in el.dataset)  args.push(_coerceArg(el.dataset.arg));
-    if('arg2' in el.dataset) args.push(_coerceArg(el.dataset.arg2));
-    fn.apply(el, args);
-  });
-}
-['click','change','input','keydown'].forEach(function(ev){ _wireDelegate(ev, ev); });
+wireDataHandlers();  // data-click などの結線（common.js）

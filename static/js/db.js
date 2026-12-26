@@ -9,7 +9,6 @@ function fmt(v, col){
   }
   return esc(v);
 }
-function apiBase(){ return ''; }
 
 // CSV 書き出しの上限（`routers/market.py` の `/api/db/export` の limit 上限と同じ値）
 const CSV_LIMIT = 10000;
