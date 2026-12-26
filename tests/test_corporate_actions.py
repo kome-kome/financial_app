@@ -1510,7 +1510,7 @@ class TestBarsSpans:
 
     def test_zero_bars_is_no_span(self):
         """**E03474（3032）は契約窓で 0 本**（2026-09-14 実測）。「イベントが無い」と同じ形で返るので、
-        区間を作らない＝公式で確かめたことにしない。429 が続いた社の `[]` も同じ。"""
+        区間を作らない＝公式で確かめたことにしない。"""
         assert C.bars_spans([]) == []
         assert C.bars_spans([{"AdjFactor": 1.0}]) == []          # Date の無い行は数えない
 

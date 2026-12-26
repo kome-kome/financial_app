@@ -320,7 +320,7 @@ DBテーブル定義・upsert。主要テーブル（Company / FinancialRecord /
 
 ## `collector_utils.py`
 
-収集系モジュール共通の設定定数（EDINET/J-Quants/Yahoo のレート・並列数・バッチ閾値。stooq の定数は #736 で経路ごと撤去）とロガー `log`。価格スケール突合の丸め許容 `rounding_tolerance`（#466/#620）もここに置き、J-Quants の取り込みと修復スクリプトが書き写さずに共有する。公式 `AdjFactor` が持たないスピンオフ調整の登録表（`SPINOFF_ADJUSTMENTS` / `spinoff_factor`・#568）は企業イベント台帳 `corporate_actions.py`（[ADR-0062](adr/0062-corporate-action-knowledge-lives-in-one-ledger.md)）
+収集系モジュール共通の設定定数（EDINET/J-Quants/Yahoo のレート・並列数・バッチ閾値。stooq の定数は #736 で経路ごと撤去）とロガー `log`。**J-Quants v2 の1リクエスト分の取得は `fetch_jquants_pages` だけが持つ**（ページ送り・429 の再試行・403 と契約窓外の判別。株価の日付単位と銘柄単位・決算短信サマリーの3本が使う。空リストは「該当する行が無い」だけを意味し、取れなかったら `JQuantsRateLimited` / `JQuantsAccessError` / `JQuantsOutOfCoverage` を送出する）。価格スケール突合の丸め許容 `rounding_tolerance`（#466/#620）もここに置き、J-Quants の取り込みと修復スクリプトが書き写さずに共有する。公式 `AdjFactor` が持たないスピンオフ調整の登録表（`SPINOFF_ADJUSTMENTS` / `spinoff_factor`・#568）は企業イベント台帳 `corporate_actions.py`（[ADR-0062](adr/0062-corporate-action-knowledge-lives-in-one-ledger.md)）
 
 種別: バックエンド ／ 依存先: dotenv
 
@@ -381,7 +381,7 @@ DBテーブル定義・upsert。主要テーブル（Company / FinancialRecord /
 
 ## `collector_disclosures.py`
 
-会社予想（ガイダンス）開示収集（J-Quants `/fins/summary`・Issue #322）。**`recommend_factor_premia.py` はこのテーブルに依存せず、`fin_features` は `financial_metrics` VIEW の `z_*`（`plugins/recommend.py::METRICS`）から取る**（#576 で CLAUDE.md から移設）。決算短信サマリーの生データ（実績 Sales/OP/OdP/NP/EPS・当期予想 FSales/FOP/FOdP/FNP/FEPS・翌期予想 NxFSales〜NxFEPS と NxFDivAnn（配当は #1549 から。集め直していないので、それより前に集めた行は NULL）・DiscDate/DiscTime/DocType・**株式数 ShOutFY/TrShFY**）を `statement_disclosure`（PK=disc_no・disc_no はJ-Quants開示番号でグローバルに一意）へそのまま蓄積。**`companies.issued_shares` の J-Quants 経路もここが唯一の入口**（#462・v2 の `/equities/master` は株式数を持たないため。主経路は XBRL で、`_update_issued_shares` は NULL のみ補完）。無料プラン制約は株価と同一設計（`JQUANTS_BACKFILL_DAYS`＝730日遡及、`JQUANTS_DISCLOSURE_DELAY_DAYS`＝84日＝12週固定の配信遅延・実測）
+会社予想（ガイダンス）開示収集（J-Quants `/fins/summary`・Issue #322）。**`recommend_factor_premia.py` はこのテーブルに依存せず、`fin_features` は `financial_metrics` VIEW の `z_*`（`plugins/recommend.py::METRICS`）から取る**（#576 で CLAUDE.md から移設）。決算短信サマリーの生データ（実績 Sales/OP/OdP/NP/EPS・当期予想 FSales/FOP/FOdP/FNP/FEPS・翌期予想 NxFSales〜NxFEPS と NxFDivAnn（配当は #1549 から。集め直していないので、それより前に集めた行は NULL）・DiscDate/DiscTime/DocType・**株式数 ShOutFY/TrShFY**）を `statement_disclosure`（PK=disc_no・disc_no はJ-Quants開示番号でグローバルに一意）へそのまま蓄積。**`companies.issued_shares` の J-Quants 経路もここが唯一の入口**（#462・v2 の `/equities/master` は株式数を持たないため。主経路は XBRL で、`_update_issued_shares` は NULL のみ補完）。無料プラン制約は株価と同一設計（`JQUANTS_BACKFILL_DAYS`＝730日遡及、`JQUANTS_DISCLOSURE_DELAY_DAYS`＝84日＝12週固定の配信遅延・実測）。**429 で取れない日があればそこで止め、手前の日までを保存してから失敗にする**（次の日へ進むと再開位置が追い越し、その日は二度と入らない）
 
 種別: バックエンド ／ 依存先: J-Quants, collector_utils, collector_prices, database.py
 

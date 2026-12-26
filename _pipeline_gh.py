@@ -361,6 +361,9 @@ async def main(years_back: int, collect_only: bool = False,
                 if result.get("out_of_coverage"):
                     # 400＝契約窓の外側。平常運転（無料プランのエンバーゴ・遡及上限）・#462
                     log(f"  J-Quants 契約窓外でスキップ: {result['out_of_coverage']}日")
+                if result.get("rate_limited"):
+                    # 90秒待った再試行でも 429。その日は公式値が入っていない（「非営業日」ではない）
+                    log(f"  J-Quants 429 で取得できず: {result['rate_limited']}日")
                 if result.get("scale_mismatch"):
                     # AdjC が未調整 C と食い違うため**書かなかった**行（#620）。
                     # 同じ列へ Yahoo と別スケールを混ぜないための選別で、異常ではない。

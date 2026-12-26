@@ -3,6 +3,7 @@
 収集系モジュール（collector_prices / collector_financials / collector_master）が
 共有する設定値とロガーを集約する。ドメイン固有の定数は各モジュール側に置く。
 """
+import asyncio
 import io
 import os
 import logging
@@ -588,6 +589,66 @@ class JQuantsOutOfCoverage(Exception):
         self.date_str = date_str
         self.cover_from = cover_from
         self.cover_to = cover_to
+
+
+class JQuantsRateLimited(Exception):
+    """429（レート制限）が、90秒待った再試行でも返った＝**取れなかった**（「0件だった」ではない）。
+
+    以前は `[]` を返しており、呼び手は株価なら「非営業日」、開示なら「開示なし」と記録していた。
+    会社予想は「最後に入った日」から再開するので、そう読んだ日は二度と取りに行かない。
+    `label` は落ちた日付か銘柄コード。
+    """
+
+    def __init__(self, label: str):
+        super().__init__(f"{label}: 90秒待って再試行しても 429（レート制限）")
+        self.label = label
+
+
+async def fetch_jquants_pages(session, api_key: str, endpoint: str, params: dict, *,
+                              label: str) -> list:
+    """J-Quants v2 の1リクエスト分を、全ページぶんの行のリストで返す（**この処理の唯一の源**）。
+
+    認証は `x-api-key` ヘッダー、行は応答の "data"、続きは "pagination_key"。`label`（日付か銘柄コード）は
+    ログと例外に出す名前。**空リストは「該当する行が無い」だけを意味する**。取れなかったときは必ず送出する:
+
+      - 400 / 404: 非営業日・該当なしは空。ボディにカバレッジ窓の文言があれば契約窓の外側（過去側・
+        エンバーゴ側の両端）→ `JQuantsOutOfCoverage`。**同一視しない**（#462）: 窓外を祝日扱いにすると、
+        エンバーゴにかかる約60営業日が 1日20秒を払いながらログ上は祝日と区別できずに消える
+      - 403: 契約失効／プラン対象外／URL 不在 → `JQuantsAccessError`。区別はボディの文言でしかできず、
+        どれも日付非依存なので呼び手は打ち切ってよい（#412・#461・#462）
+      - 429: 90秒待って1回だけ再試行し、それでも 429 なら `JQuantsRateLimited`。指数バックオフは
+        429 のリトライがクォータを浪費するため使わない（60秒の窓が確実にリセットされる余裕だけ待つ）。
+        途中のページまで取れていても返さない＝欠けた日を「揃った日」と読ませない
+    """
+    headers = {"x-api-key": api_key}
+    rows: list = []
+    query = dict(params)
+    while True:
+        r = await session.get(endpoint, headers=headers, params=query, timeout=30)
+        if r.status_code == 429:
+            log.warning(f"J-Quants 429: {label} → 90秒後に再試行")
+            await asyncio.sleep(90)
+            r = await session.get(endpoint, headers=headers, params=query, timeout=30)
+            if r.status_code == 429:
+                log.error(f"J-Quants 429: {label} → 再試行も429、取得できず")
+                raise JQuantsRateLimited(label)
+        if r.status_code == 403:
+            body = r.text or ""
+            raise JQuantsAccessError(
+                label, reason=classify_jquants_forbidden(body), message=body[:200])
+        if r.status_code in (400, 404):
+            cover_from, cover_to = parse_jquants_coverage(r.text or "")
+            if cover_from:
+                raise JQuantsOutOfCoverage(label, cover_from, cover_to)
+            break
+        r.raise_for_status()
+        data = r.json()
+        rows.extend(data.get("data", []))
+        if not data.get("pagination_key"):
+            break
+        query["pagination_key"] = data["pagination_key"]
+        await asyncio.sleep(JQUANTS_RATE_SLEEP)  # ページ間もレート制限を考慮
+    return rows
 
 
 class JpxIndustryError(Exception):

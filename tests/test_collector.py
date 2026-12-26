@@ -18,6 +18,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import collector
+import collector_disclosures
 import collector_financials
 import collector_utils
 import database
@@ -38,6 +39,7 @@ from collector import (
 from collector_utils import (
     EDINET_MAX_CONSECUTIVE_FAILURES,
     EdinetAccessError,
+    JQuantsRateLimited,
     redact_secrets,
 )
 
@@ -1692,6 +1694,49 @@ class TestJquantsFetchDate:
         assert [d["Code"] for d in rows] == ["13010"]
 
 
+    def test_429_twice_raises_instead_of_looking_like_a_holiday(self, monkeypatch):
+        """再試行も 429 なら送出する。空で返すと、呼び手が「非営業日」と読む。待つのは90秒を1回だけ。"""
+        waits = []
+
+        async def _record(sec, *a, **k):
+            waits.append(sec)
+        monkeypatch.setattr(collector.asyncio, "sleep", _record)
+        client = _client(_queue(httpx.Response(429), httpx.Response(429)))
+        with pytest.raises(JQuantsRateLimited) as ei:
+            asyncio.run(_jquants_fetch_date(client, "key", "2023-09-01"))
+        assert ei.value.label == "2023-09-01"
+        assert waits == [90]
+
+    def test_429_on_a_later_page_does_not_return_the_pages_before_it(self, monkeypatch):
+        """途中のページまで取れていても返さない（欠けた日を、揃った日として保存させない）。"""
+        async def _noop(*a, **k):
+            pass
+        monkeypatch.setattr(collector.asyncio, "sleep", _noop)
+        client = _client(_queue(
+            httpx.Response(200, json={"data": [{"Code": "13010"}], "pagination_key": "K2"}),
+            httpx.Response(429), httpx.Response(429),
+        ))
+        with pytest.raises(JQuantsRateLimited):
+            asyncio.run(_jquants_fetch_date(client, "key", "2023-09-01"))
+
+    def test_summary_goes_through_the_same_rules(self, monkeypatch):
+        """決算短信サマリーも同じ1本を通る（宛先だけが違う）。"""
+        async def _noop(*a, **k):
+            pass
+        monkeypatch.setattr(collector.asyncio, "sleep", _noop)
+        seen = []
+
+        def handler(request):
+            seen.append((str(request.url.copy_with(query=None)), dict(request.url.params),
+                         request.headers["x-api-key"]))
+            return httpx.Response(429)
+
+        with pytest.raises(JQuantsRateLimited):
+            asyncio.run(collector_disclosures._jquants_fetch_summary_date(
+                _client(handler), "key", "2024-05-08"))
+        assert seen == [(collector_utils.JQUANTS_SUMMARY_ENDPOINT, {"date": "2024-05-08"}, "key")] * 2
+
+
 class TestJquantsFetchCode:
     """銘柄単位の履歴取得（#466）。**日付単位経路しか無かったため**、#466 本文は
     「523営業日の全走査（≒174分）が公式値を取る唯一の経路」と書いていたが、これは
@@ -1735,6 +1780,16 @@ class TestJquantsFetchCode:
         ))
         rows = asyncio.run(_jquants_fetch_code(client, "key", "82270", "a", "b"))
         assert len(rows) == 1
+
+    def test_429_twice_raises_instead_of_looking_like_no_bars(self, monkeypatch):
+        """空で返すと「この社は株価が無い」と読まれ、修復や公式係数の判定へ進んでしまう。"""
+        async def _noop(*a, **k):
+            pass
+        monkeypatch.setattr(collector.asyncio, "sleep", _noop)
+        client = _client(_queue(httpx.Response(429), httpx.Response(429)))
+        with pytest.raises(JQuantsRateLimited) as ei:
+            asyncio.run(_jquants_fetch_code(client, "key", "82270", "a", "b"))
+        assert ei.value.label == "82270"
 
     def test_400_without_coverage_text_is_empty(self):
         """上場前・廃止後などは空で正常終了する（例外にしない）。"""
