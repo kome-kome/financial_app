@@ -59,6 +59,7 @@ from model_stats import paired_ic_significance  # noqa: E402
 from plugins.macro_snapshots import load_weekly_prices_chunked, _WEEKLY_PX  # noqa: E402
 from plugins.utils import coerce_params  # noqa: E402
 from scripts._cache import cached, set_refresh  # noqa: E402
+from scripts._ic_report import fmt_sig  # noqa: E402
 
 _OUT_DIR = Path(__file__).resolve().parent / ".cache"
 
@@ -147,15 +148,6 @@ def _row(o: dict) -> dict:
         "n_periods":         o.get("n_periods"),
         "n_oof_samples":     o.get("n_oof_samples"),
     }
-
-
-def _fmt_sig(sig: dict | None) -> str:
-    if not sig:
-        return "n/a (common test periods < 2)"
-    star = "SIG" if (sig.get("p_value") is not None and sig["p_value"] < ALPHA) else "ns"
-    return (f"diff={sig['mean']:+.4f} 95%CI[{sig['ci_lo']:+.4f},{sig['ci_hi']:+.4f}] "
-            f"p={sig.get('p_value', float('nan')):.3f} n={sig['n_common']} "
-            f"{star}(alpha={ALPHA:.4f})")
 
 
 def main() -> None:
@@ -252,7 +244,7 @@ def main() -> None:
                   and sig["p_value"] < ALPHA and sig["mean"] > 0)
         if ok:
             passed.append(metric)
-        print(f"  M-3(DLM) {metric:<18} {_fmt_sig(sig)}", flush=True)
+        print(f"  M-3(DLM) {metric:<18} {fmt_sig(sig, ALPHA)}", flush=True)
 
     # 状態次元 +N の推定コストと、非正水準ガードによる週落ち（#409 検証項目3）
     d_sec = results["with_cand"]["elapsed_sec"] - results["base"]["elapsed_sec"]

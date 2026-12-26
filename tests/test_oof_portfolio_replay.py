@@ -132,9 +132,6 @@ class TestMetrics:
         assert s["annual_net"] == pytest.approx(1.21 ** (1 / 0.75) - 1)
         assert s["turnover"] == pytest.approx(0.5)
 
-    def test_months_between(self):
-        assert op.months_between("2020-11", "2021-02") == 3
-
 
 class TestPriceBook:
     ROWS = {"A": [PX("2020-01-10", 100.0, None), PX("2020-01-31", 110.0, None),

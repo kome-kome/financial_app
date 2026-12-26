@@ -36,12 +36,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from database import SessionLocal, tuning_dry_run, tuning_objective_only  # noqa: E402
 from model_stats import (  # noqa: E402
-    ci_level_label, paired_family_significance, paired_ic_significance,
+    paired_family_significance, paired_ic_significance,
 )
 from plugins import get_plugin, macro_ensemble  # noqa: E402
 from plugins.utils import coerce_params  # noqa: E402
-from scripts._cache import cached, set_refresh  # noqa: E402
-from scripts.candidate_bakeoff import _load_financials, _load_prices  # noqa: E402
+from scripts._cache import set_refresh  # noqa: E402
+from scripts._ic_report import fmt_sig  # noqa: E402
+from scripts.candidate_bakeoff import _load_financials, _load_macro, _load_prices  # noqa: E402
 
 _OUT = Path(__file__).resolve().parent / ".cache" / "ensemble_base_bakeoff.json"
 
@@ -61,9 +62,7 @@ def _thin_prices(prices_by_co: dict, keep: int) -> dict:
 
 def _load_panel(args) -> tuple[dict, dict, dict, dict]:
     """prices/fin/companies/macro をキャッシュから組み立てて返す（本番 pull なし）。"""
-    import hashlib
 
-    from plugins.macro_snapshots import preload_macro
 
     db = SessionLocal()
     try:
@@ -73,10 +72,7 @@ def _load_panel(args) -> tuple[dict, dict, dict, dict]:
         fin_by_co, companies = _load_financials(db)
         params = coerce_params(get_plugin("macro_gbdt").params_schema(), {})
         macro_names = list(params["macro_features"]) if params["use_macro"] else []
-        mkey = hashlib.md5(",".join(sorted(macro_names)).encode()).hexdigest()[:10]
-        macro_cache = (cached(f"bakeoff_macro_{mkey}",
-                              lambda: preload_macro(db, prices_by_co, macro_names))
-                       if macro_names else {})
+        macro_cache = _load_macro(db, prices_by_co, macro_names)
         db.commit()   # 以降の CPU 計算中に読取トランザクションを残さない
     finally:
         db.close()
@@ -148,16 +144,6 @@ def significance_vs_bases(three_oof: dict, base_oofs: dict) -> dict:
     return family["results"]
 
 
-def _fmt_sig(sig: dict | None) -> str:
-    if not sig:
-        return "n/a（共通 test 期 < 2）"
-    # CI は判定と同じ alpha の区間（補正後は 95% ではない）。
-    return (f"diff={sig['mean']:+.4f} {ci_level_label(sig['alpha'])}CI"
-            f"[{sig['ci_lo']:+.4f},{sig['ci_hi']:+.4f}] "
-            f"p={sig.get('p_value', float('nan')):.3f} n={sig['n_common']} "
-            f"{'有意' if sig['significant'] else '非有意'}(alpha={sig['alpha']:.4f})")
-
-
 def main() -> None:
     # Windows の既定 cp932 では μ̂（結合文字 U+0302）等が出力できずクラッシュするため、
     # リダイレクト時も含めて UTF-8 に固定する。
@@ -208,14 +194,14 @@ def main() -> None:
               f"periods={o['n_periods']}", flush=True)
     sigs = significance_vs_bases(three["oof"], three["base_oof"])
     for name, sig in sigs.items():
-        print(f"  M-4(3基底) − {name:20} {_fmt_sig(sig)}", flush=True)
+        print(f"  M-4(3基底) − {name:20} {fmt_sig(sig)}", flush=True)
 
     print("\n=== 参考: 2基底 M-4 vs 3基底 M-4（母集団差を含む）===", flush=True)
     for r in (two, three):
         print(f"{r['label']:20} rank-IC={r['oof']['rank_ic']['mean']:+.4f} "
               f"pairs={r['n_common']} weights={r['weights']}", flush=True)
     sig23 = paired_ic_significance(_ic_by_period(three["oof"]), _ic_by_period(two["oof"]))
-    print(f"  3基底 − 2基底: {_fmt_sig(sig23)}", flush=True)
+    print(f"  3基底 − 2基底: {fmt_sig(sig23)}", flush=True)
 
     _dump(runs, sigs, sig23)
 

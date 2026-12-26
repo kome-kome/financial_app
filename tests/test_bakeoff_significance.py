@@ -12,6 +12,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scripts import candidate_bakeoff, ensemble_base_bakeoff
+from scripts._ic_report import fmt_sig
 from tests.test_model_stats import MID_DIFFS
 
 _YMS = [f"{2018 + i // 4}-{(i % 4) * 3 + 1:02d}" for i in range(len(MID_DIFFS))]
@@ -63,10 +64,9 @@ class TestEnsembleBaseBakeoff:
         assert set(sigs) == {"M-1", "M-2", "M-6"}
         assert all(s["alpha"] == pytest.approx(0.05 / 3) for s in sigs.values())
 
-    def test_fmt_sig_prints_the_ci_level_it_used(self):
+    def test_the_line_prints_the_ci_level_it_used(self):
         three = _oof(_level(0.2))
         bases = {name: _oof(_level(0.1)) for name in ("M-1", "M-2", "M-6")}
-        line = ensemble_base_bakeoff._fmt_sig(
-            ensemble_base_bakeoff.significance_vs_bases(three, bases)["M-1"])
+        line = fmt_sig(ensemble_base_bakeoff.significance_vs_bases(three, bases)["M-1"])
         assert "98.33%CI" in line          # 3検定 → α=0.0167 の区間（95% ではない）
         assert "alpha=0.0167" in line

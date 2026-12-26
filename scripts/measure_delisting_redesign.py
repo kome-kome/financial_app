@@ -57,8 +57,9 @@ if str(ROOT) not in sys.path:
 from model_stats import paired_ic_significance  # noqa: E402
 from plugins.macro_snapshots import log_market_cap_by_ym, size_slope  # noqa: E402
 from scripts import prereg  # noqa: E402
+from scripts._ic_report import sign_verdict  # noqa: E402
 from scripts.measure_label_audit import (  # noqa: E402
-    ALPHA, BASES, PRIMARY_SERIES, SHORT, TOP_K, InputMismatch, _top_k_diff, _verdict, check_against_base_oof,
+    ALPHA, BASES, PRIMARY_SERIES, SHORT, TOP_K, InputMismatch, _top_k_diff, check_against_base_oof,
     classify_no_future, label_prices, metrics_row, score_all,
 )
 
@@ -231,7 +232,7 @@ def include_decision(base: dict, with_ended: dict) -> dict:
     for series in PRIMARY_SERIES:
         s0 = paired_ic_significance(base[a].get(series) or {}, base[b].get(series) or {}, alpha=ALPHA)
         s1 = paired_ic_significance(with_ended[a].get(series) or {}, with_ended[b].get(series) or {}, alpha=ALPHA)
-        v0, v1 = _verdict(s0), _verdict(s1)
+        v0, v1 = sign_verdict(s0), sign_verdict(s1)
         tests[series] = {"base": s0, "with_ended": s1, "verdict_base": v0, "verdict_with_ended": v1,
                          "flipped": v0 != v1}
         flip_i = flip_i or v0 != v1

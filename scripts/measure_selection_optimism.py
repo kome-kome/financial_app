@@ -67,6 +67,7 @@ from model_stats import paired_ic_significance  # noqa: E402
 from plugins.macro_snapshots import LABEL_HORIZON_MONTHS, OPERATIONAL_TOP_K, oof_backtest  # noqa: E402
 from plugins.tuning import _period_series, _seed_average, _two_stage_select  # noqa: E402
 from scripts import prereg  # noqa: E402
+from scripts._ic_report import months_between, sign_verdict  # noqa: E402
 
 PREREG = "docs/prereg/selection-optimism.md"
 _OUT = ROOT / "scripts" / ".cache" / "selection_optimism.json"
@@ -103,12 +104,6 @@ def search_args(argv: Sequence[str]) -> dict:
 
 
 # ── 時間順の選び直し（純関数）────────────────────────────────────────────────────
-
-def months_between(ym0: str, ym1: str) -> int:
-    y0, m0 = map(int, ym0.split("-"))
-    y1, m1 = map(int, ym1.split("-"))
-    return (y1 - y0) * 12 + (m1 - m0)
-
 
 def available_periods(t: str, periods: Sequence[str], gap: int = GAP_MONTHS) -> list[str]:
     """期 t で成績を使ってよい期（答えが t の gap か月前までに出そろった期）。"""
@@ -228,12 +223,6 @@ def compare(preds: dict, y: dict, order: dict, periods: Sequence[str]) -> tuple[
     return scores, {ym: len(ecs) for ym, ecs in domain.items()}
 
 
-def _verdict(sig: dict | None) -> str:
-    if not sig or not sig.get("significant"):
-        return "0"
-    return "+" if sig["mean"] > 0 else "-"
-
-
 def decide(scores: dict) -> dict:
     """事前登録 §4 の判定。主審 2 本の上位10社超過の対比較（両側・Bonferroni α 0.025）。"""
     tests: dict[str, dict] = {}
@@ -241,7 +230,7 @@ def decide(scores: dict) -> dict:
         sa = (scores[a].get("top_k_excess_return_by_period") or {}).get(str(TOP_K)) or {}
         sb = (scores[b].get("top_k_excess_return_by_period") or {}).get(str(TOP_K)) or {}
         sig = paired_ic_significance(sa, sb, alpha=ALPHA)
-        tests[f"{a}|{b}"] = {"sig": sig, "verdict": _verdict(sig)}
+        tests[f"{a}|{b}"] = {"sig": sig, "verdict": sign_verdict(sig)}
     v_prod = tests[f"{M6}|{PRODUCTION}"]["verdict"]
     v_time = tests[f"{M6}|{TIME_ORDERED}"]["verdict"]
     if v_time == "-" and v_prod == "+":

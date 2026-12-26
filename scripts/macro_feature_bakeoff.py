@@ -56,7 +56,6 @@ strict 母集団への影響（#381 の教訓）:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import sys
@@ -72,13 +71,14 @@ from plugins.macro_snapshots import (  # noqa: E402
     M2_M6_DEFAULT_MACRO_FEATURES,
     MACRO_FEATURE_NAMES,
     build_snapshots,
-    preload_macro,
     production_fin_inputs,
 )
 from plugins.utils import coerce_params  # noqa: E402
-from scripts._cache import cached, set_refresh  # noqa: E402
+from scripts._cache import set_refresh  # noqa: E402
+from scripts._ic_report import fmt_sig  # noqa: E402
 from scripts.candidate_bakeoff import (  # noqa: E402
     _load_financials,
+    _load_macro,
     _load_prices,
     _thin,
     run_one,
@@ -128,11 +128,6 @@ def _conditions(defaults: list[str], cand_features: list[str]) -> dict[str, list
             "with_cand": defaults + [f for f in cand_features if f not in defaults]}
 
 
-def _macro_cache(db, prices_by_co, macro_names: list) -> dict:
-    key = hashlib.md5(",".join(sorted(macro_names)).encode()).hexdigest()[:10]
-    return cached(f"bakeoff_macro_{key}", lambda: preload_macro(db, prices_by_co, macro_names))
-
-
 def _build(db, args, prices_by_co, fin_by_co, companies, macro_names: list,
            macro_nan_ok: bool, panel_inputs: dict) -> tuple:
     """M-2 既定 config のまま macro_names だけ差し替えてスナップショットを構築する。
@@ -140,7 +135,7 @@ def _build(db, args, prices_by_co, fin_by_co, companies, macro_names: list,
     `fin_by_co` と `panel_inputs` は本番の前処理を通したもの（`production_fin_inputs`・#1460）を渡す。
     """
     params = coerce_params(get_plugin("macro_gbdt").params_schema(), {})
-    macro_cache = _macro_cache(db, prices_by_co, macro_names)
+    macro_cache = _load_macro(db, prices_by_co, macro_names)
     samples_by_ym, meta_by_ym, _current, feat_names, ids_by_ym = build_snapshots(
         prices_by_co, fin_by_co, companies, macro_cache,
         params["fin_features"], macro_names,
@@ -163,15 +158,6 @@ def _row(o: dict) -> dict:
         "long_short_spread": o.get("long_short_spread"),
         "n_periods":         o.get("n_periods"),
     }
-
-
-def _fmt_sig(sig: dict | None) -> str:
-    if not sig:
-        return "n/a (common test periods < 2)"
-    star = "SIG" if (sig.get("p_value") is not None and sig["p_value"] < ALPHA) else "ns"
-    return (f"diff={sig['mean']:+.4f} 95%CI[{sig['ci_lo']:+.4f},{sig['ci_hi']:+.4f}] "
-            f"p={sig.get('p_value', float('nan')):.3f} n={sig['n_common']} "
-            f"{star}(alpha={ALPHA:.4f})")
 
 
 def main() -> None:
@@ -270,7 +256,7 @@ def main() -> None:
                       and sig["p_value"] < ALPHA and improved)
             if ok:
                 passed.append(f"{MODEL_LABELS[model]}/{metric}")
-            print(f"  {MODEL_LABELS[model]:<18} {metric:<18} {_fmt_sig(sig)}", flush=True)
+            print(f"  {MODEL_LABELS[model]:<18} {metric:<18} {fmt_sig(sig, ALPHA)}", flush=True)
 
     strict_ok = strict["with_cand"]["months"] >= strict["base"]["months"]
     print(f"\nstrict population: base months={strict['base']['months']} -> "

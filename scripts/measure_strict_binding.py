@@ -33,7 +33,6 @@ HY_OAS/IG_OAS の ICE ライセンス truncate で踏み、既定を非ICE代替
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import sys
 from pathlib import Path
@@ -48,12 +47,11 @@ from plugins.macro_snapshots import (  # noqa: E402
     MACRO_FEATURE_NAMES,
     _macro_from_cache,
     build_snapshots,
-    preload_macro,
     production_fin_inputs,
 )
 from plugins.utils import coerce_params  # noqa: E402
-from scripts._cache import cached, set_refresh  # noqa: E402
-from scripts.candidate_bakeoff import _load_financials, _load_prices  # noqa: E402
+from scripts._cache import set_refresh  # noqa: E402
+from scripts.candidate_bakeoff import _load_financials, _load_macro, _load_prices  # noqa: E402
 
 _OUT_DIR = Path(__file__).resolve().parent / ".cache"
 
@@ -68,12 +66,6 @@ _CONDS = (
     ("no-macro",            False, False, "m1"),
     ("M-2 actual contract", True,  True,  "m2"),
 )
-
-
-def _macro_cache(db, prices_by_co, macro_names: list) -> dict:
-    """candidate_bakeoff と同じキー規約でマクロをキャッシュ共有する。"""
-    key = hashlib.md5(",".join(sorted(macro_names)).encode()).hexdigest()[:10]
-    return cached(f"bakeoff_macro_{key}", lambda: preload_macro(db, prices_by_co, macro_names))
 
 
 def _price_only_months(prices_by_co: dict) -> tuple[list[str], list[str]]:
@@ -153,7 +145,7 @@ def main() -> None:
         print(f"financials: companies={len(fin_by_co)} records={len(pes)} "
               f"period_end={pes[0]}..{pes[-1]}", flush=True)
 
-        macro_cache = _macro_cache(db, prices_by_co, feats)
+        macro_cache = _load_macro(db, prices_by_co, feats)
         db.commit()   # 以降の CPU 計算中に読取トランザクションを残さない
         month_last = {d[:7]: d for d in px_dates}   # 各月の最終週（昇順走査で上書き）
         first_seen, all_ok = _macro_first_seen(macro_cache, month_last, feats)

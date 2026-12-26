@@ -107,6 +107,7 @@ from plugins.macro_snapshots import (  # noqa: E402
 from plugins.utils import fit_zscore_stats, normalize_transform  # noqa: E402
 from scripts.ensemble_base_bakeoff import _load_panel, _run_config  # noqa: E402
 from scripts._cache import set_refresh  # noqa: E402
+from scripts._ic_report import fmt_sig  # noqa: E402
 
 _OUT = Path(__file__).resolve().parent / ".cache" / "sell_mu_source_bakeoff.json"
 _OUT_IN_LAYER = Path(__file__).resolve().parent / ".cache" / "sell_in_layer.json"
@@ -223,14 +224,6 @@ def _row(o: dict) -> dict:
     }
 
 
-def _fmt_sig(sig: dict | None) -> str:
-    if not sig:
-        return "n/a（共通 test 期 < 2）"
-    return (f"diff={sig['mean']:+.4f} 95%CI[{sig['ci_lo']:+.4f},{sig['ci_hi']:+.4f}] "
-            f"p={sig.get('p_value', float('nan')):.3f} n={sig['n_common']} "
-            f"{'有意' if sig['significant'] else '非有意'}")
-
-
 def _print_table(rows: dict) -> None:
     hdr = (f"{'モデル':<16}{'売り側spread':>13}{'売り勝率':>10}{'bottom分位':>12}"
            f"{'rank-IC':>10}{'LS spread':>11}{'区間半幅':>10}")
@@ -324,7 +317,7 @@ def _print_in_layer(buy_name: str, res: dict) -> None:
         print(f"  {SHORT[name]:<20}{mean}{hit}{c['n_periods']:>6}{prec}{loss}", flush=True)
     for key, sig in res["sig"].items():
         a, b = key.split("|")
-        print(f"  {SHORT[a]} − {SHORT[b]:<18} {_fmt_sig(sig)}", flush=True)
+        print(f"  {SHORT[a]} − {SHORT[b]:<18} {fmt_sig(sig)}", flush=True)
 
 
 def whole_universe_short_side(common: dict, sells: dict, y: dict, base_oof: dict) -> dict:
@@ -372,7 +365,7 @@ def _print_whole(res: dict) -> None:
         print(f"  {SHORT[name]:<20}{mean}{hit}{c['n_periods']:>6}", flush=True)
     for key, sig in res["sig"].items():
         a, b = key.split("|")
-        print(f"  {SHORT[a]} − {SHORT[b]:<18} {_fmt_sig(sig)}", flush=True)
+        print(f"  {SHORT[a]} − {SHORT[b]:<18} {fmt_sig(sig)}", flush=True)
 
 
 def in_layer_report(run: dict, prices_by_co: dict, db) -> dict:
@@ -653,14 +646,14 @@ def _report(run: dict) -> None:
     for a, b in pairs:
         sig = paired_ic_significance(ss_by_period[a], ss_by_period[b])
         sigs[f"{a}|{b}"] = sig
-        print(f"  {disp[a]} − {disp[b]:<12} {_fmt_sig(sig)}", flush=True)
+        print(f"  {disp[a]} − {disp[b]:<12} {fmt_sig(sig)}", flush=True)
 
     print("\n=== 参考: rank-IC 差（買い側込みの総合予測力・#397 の再掲）===", flush=True)
     ic_sigs: dict[str, dict | None] = {}
     for a, b in pairs:
         sig = paired_ic_significance(ic_by_period[a], ic_by_period[b])
         ic_sigs[f"{a}|{b}"] = sig
-        print(f"  {disp[a]} − {disp[b]:<12} {_fmt_sig(sig)}", flush=True)
+        print(f"  {disp[a]} − {disp[b]:<12} {fmt_sig(sig)}", flush=True)
 
     # ── 結論（既定切替の可否）───────────────────────────────────────────────
     main_sig = sigs[f"{CANDIDATE}|{CURRENT}"]
