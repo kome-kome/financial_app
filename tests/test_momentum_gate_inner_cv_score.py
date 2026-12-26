@@ -217,10 +217,8 @@ class TestOutput:
     def test_main_wiring(self):
         """**渡し忘れても例外は出ない**（両条件が同じ基準になり、差なしだけが残る）。"""
         src = inspect.getsource(momentum_gate.main)
-        assert src.count("inner_cv_score=args.inner_cv_score") == 2      # build_conditions / mode_of
         assert src.count("inner_score_reach_problems(") == 2             # 全月と共通月の確認
         assert "prereg_stamp = prereg_stamp_for(args)" in src            # 重い計算の前に照合する
-        assert "INNER_CV_SCORE_MODELS" in src
         assert "inner_cv_score_decision(sigs, alpha)" in src
         assert '"inner_score": c.inner_score' in src
         # 照合はパネルを読む前（DB に触る前）

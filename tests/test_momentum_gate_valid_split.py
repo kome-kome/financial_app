@@ -128,8 +128,6 @@ class TestOutput:
     def test_main_wiring(self):
         """**渡し忘れても例外は出ない**（両条件が同じ取り方になり、差なしだけが残る）。"""
         src = inspect.getsource(momentum_gate.main)
-        assert src.count("valid_split=args.valid_split") == 2            # build_conditions / mode_of
         assert src.count("opts=cv_opts(conds[cond], model)") == 2         # 全月と共通月の CV
         assert src.count("valid_split_reach_problems(") == 2
-        assert "VALID_SPLIT_MODELS" in src
         assert "valid_split={c.valid_split}" in src

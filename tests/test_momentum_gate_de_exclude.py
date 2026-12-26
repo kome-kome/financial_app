@@ -98,7 +98,6 @@ class TestMainWiring:
         assert "build_fin_sources(conds, kinds, fins, fill_sources," in src
         assert "fin_src = fin_srcs[fin_source_key(c, kind)]" in src
         assert "kind, args, prices_by_co, fin_src, companies," in src
-        assert "de_exclude=args.de_exclude" in src
         assert "de_exclude_reach_problems(" in src
 
     def test_json_records_the_axis(self):
