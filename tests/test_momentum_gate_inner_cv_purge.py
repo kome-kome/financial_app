@@ -140,12 +140,10 @@ class TestOutput:
     def test_main_wiring(self):
         """**渡し忘れても例外は出ない**（両条件が同じ区切り方になり、差なしだけが残る）。"""
         src = inspect.getsource(momentum_gate.main)
-        assert src.count("inner_cv_purge=args.inner_cv_purge") == 2      # build_conditions / mode_of
         assert src.count("inner_cv_reach_problems(") == 2               # 全月と共通月の確認
         assert 'mode in ("inner_cv", "inner_cv_purge")' not in src      # 退役したモードの分岐を残さない
         assert src.count("opts=cv_opts(conds[cond], model)") == 2       # 全月と共通月の CV
         assert "pc = panel_cond(c)" in src
-        assert "INNER_CV_PURGE_MODELS" in src
         assert "inner_cv_gap" in src
 
 

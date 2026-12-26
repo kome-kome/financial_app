@@ -412,7 +412,6 @@ class TestMode:
     def test_main_passes_the_flag_and_checks_the_reach(self):
         """渡し忘れても例外は出ない（両条件が同じパネルになり「差なし」だけが残る）。"""
         src = inspect.getsource(G.main)
-        assert src.count("value_asof=args.value_asof") == 2               # build_conditions / mode_of
         assert "value_sources=value_sources if c.value_asof else None" in src
         assert "割安の指標を作り直しても特徴量が1行も変わっていません" in src
         assert "割安の指標の材料を1行も読めませんでした" in src

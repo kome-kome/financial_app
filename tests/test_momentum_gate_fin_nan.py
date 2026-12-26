@@ -91,7 +91,6 @@ class TestMainWiring:
         """**渡し忘れても例外は出ない**（両条件が同じパネルで組まれ、差なしになる）。"""
         src = inspect.getsource(momentum_gate.main)
         assert "fin_nan_ok=c.fin_nan_ok" in src
-        assert "fin_nan=args.fin_nan" in src
         assert "fin_nan_reach_problems(" in src
 
     def test_json_records_the_axis(self):

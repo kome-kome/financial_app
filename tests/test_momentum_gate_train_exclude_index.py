@@ -263,10 +263,8 @@ class TestOutput:
     def test_main_wiring(self):
         """**渡し忘れても例外は出ない**（両条件が同じ CV になり、差なしだけが残る）。"""
         src = inspect.getsource(momentum_gate.main)
-        assert src.count("train_exclude_index=args.train_exclude_index") == 2      # build_conditions / mode_of
         assert src.count("train_exclude=train_exclude_of(conds[cond], i, index_members") == 2   # 全月と共通月の CV
         assert src.count("train_exclude_reach_problems(") == 2                      # 全月と共通月の確認
         assert "IE.members(IE.load_ledger(db), *TRAIN_EXCLUDE_INDEX_GROUP)" in src
         assert "S.pressure_calendar(IE.STEPS_2022)" in src
-        assert "TRAIN_EXCLUDE_INDEX_MODELS" in src
         assert '"train_exclude_index": c.train_exclude_index' in src               # JSON の conditions

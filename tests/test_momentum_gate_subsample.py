@@ -231,9 +231,7 @@ class TestOutput:
     def test_main_wiring(self):
         """**渡し忘れても例外は出ない**（両条件が同じ割合になり、差なしだけが残る）。"""
         src = inspect.getsource(momentum_gate.main)
-        assert src.count("subsample=args.subsample") == 2               # build_conditions / mode_of
         assert src.count("opts=cv_opts(conds[cond], model)") == 2       # 全月と共通月の CV
         assert src.count("subsample_reach_problems(") == 2              # 全月と共通月の確認
-        assert "SUBSAMPLE_MODELS" in src
         assert "subsample={c.subsample}" in src
         assert '"subsample": c.subsample' in src                         # JSON の conditions

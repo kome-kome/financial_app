@@ -937,8 +937,7 @@ FIN_SUCCESSION_MODELS = ["xgb_m2", "elasticnet"]
 # 構造的な空欄を中央値で埋めるモード（`--fin-structural`・#1466）。**基準は本番の構成**
 # （`plugins.macro_snapshots.FIN_STRUCTURAL` から取る＝書き写さない）。`blank` 側のパネルは `median` 側に含まれるので、
 # 共通域で測れるのは「埋めた行を学習に足すと、ほかの社の予測がどう変わるか」で、広がった社は raw と群ごとの内訳で読む。
-# 条件の名前は他のモードと重ねない——`base_of` は分母の候補を順に探すので、`--fin-fill` の `fill` / `drop` と同じ名前だと
-# そちらの分母を拾う（#1466）。
+# 条件の名前は他のモードと重ねない——`base_of` は条件の名前から測り方を見分けるので、組が同じだと別の分母を拾う（#1466）。
 FIN_STRUCTURAL_CONDS: dict[str, bool] = {"blank": False, "median": True}
 FIN_STRUCTURAL_BASE_COND = next(name for name, flag in FIN_STRUCTURAL_CONDS.items() if flag == _M2M6_FIN_STRUCTURAL)
 FIN_STRUCTURAL_MODELS = ["xgb_m2", "elasticnet"]
@@ -1166,77 +1165,219 @@ def maxfeat_cond_name(n: int) -> str:
     return f"{MAXFEAT_BASE_PREFIX}{n}"
 
 
-def build_conditions(windows: list[int] | None = None,
-                    macro: bool = False,
-                    interactions: bool = False,
-                    max_features: list[int] | None = None,
-                    fin_rows: bool = False,
-                    demean_target: bool = False,
-                    risk_axis: bool = False,
-                    lambdas: list[float] | None = None,
-                    models: list[str] | None = None,
-                    fin_nan: bool = False,
-                    de_exclude: bool = False,
-                    fin_fill: bool = False,
-                    size_neutral: bool = False,
-                    valid_split: bool = False,
-                    inner_cv_purge: bool = False,
-                    subsample: bool = False,
-                    train_exclude_index: bool = False,
-                    earnings_yield: bool = False,
-                    inner_cv_score: bool = False,
-                    fin_drop: bool = False,
-                    value_asof: bool = False,
-                    macro_demean: bool = False,
-                    fin_succession: bool = False,
-                    fin_structural: bool = False,
-                    fin_period: bool = False,
-                    fin_rows_fallback: bool = False,
-                    macro_drop: bool = False) -> dict[str, Cond]:
+def mode_flag(name: str) -> str:
+    """測り方の名前から CLI のフラグを作る（`fin_fill` → `--fin-fill`）。"""
+    return "--" + name.replace("_", "-")
+
+
+class Mode(NamedTuple):
+    """測り方 1 つ分。`MODES` に 1 行足せば、条件・既定のモデル・分母・出力名・事前登録の要否がそろう。
+
+    ほかに要るのは、`main` の引数（`--<名前>`）・判定文（`_AXIS_VERDICTS`）・冒頭の説明と、`tests/test_momentum_gate_modes.py` の期待値。
+    """
+    suffix: str                             # 既定の出力ファイル名（`momentum_gate<suffix>.json`）に付ける語
+    models: list[str]                       # `--models` を省いたときに測るモデル
+    base: str | None = None                 # 比較の分母の条件名（`base_of`）
+    conds: dict[str, dict] | None = None    # {条件名: 本番の構成から変える `Cond` の項目}。None は `build_conditions` が組み立てる
+    only: str | None = None                 # `models` 以外を渡したら止める。値はその理由（文の続き）
+    both: str | None = None                 # `models` が全部そろわなければ止める。値はその理由（文の続き）
+    prereg: str | None = None               # 事前登録の文書。あれば `--prereg` と `--prereg-sha` が必須になる
+
+
+def _vary(field: str, values: dict, **fixed) -> dict[str, dict]:
+    """`Cond` の 1 項目だけを振る条件（`{条件名: 値}` から作る）。`fixed` は全条件で同じ値に固定する項目。"""
+    return {name: {field: value, **fixed} for name, value in values.items()}
+
+
+# 測り方の一覧（正本）。並びは、同時に指定されたときの文言に出る順。**書いていない軸はすべて本番の構成のまま**
+# （モメンタム OFF・マクロ ON・交互作用と列数はプラグインの既定・通期のみ・素の目的変数）。軸ごとの背景と条件名の決め方は、
+# それぞれの定数（`*_CONDS`）の注釈にある。
+MODES: dict[str, Mode] = {
+    # ADR-0045 の昇格ゲートと完全に同じ 2 条件
+    "default": Mode("", MODELS, BASE_COND, _vary("use_momentum", CONDS)),
+    # モメンタム無し ＋ 各窓（#592・ADR-0050）。出力先は既定と同じファイル（#592 以来。変えると過去の結果の置き場所が変わる）
+    "windows": Mode("", MODELS, BASE_COND),
+    # マクロ無し ＋ 有り（#604）。`main` の分母はモデルごとの本番の構成（`macro_base_cond`・#809）
+    "macro": Mode("_macro", MACRO_MODELS, MACRO_BASE_COND, _vary("use_macro", MACRO_CONDS)),
+    # 交互作用なし ＋ あり（#615）。マクロは ON のまま——切ると交互作用の相手が消えて、軸そのものが無くなる
+    "interactions": Mode("_interactions", INTERACTION_MODELS, INTERACTION_BASE_COND,
+                         _vary("build_interactions", INTERACTION_CONDS)),
+    # BIC の列数上限を振る（#615）
+    "max_features": Mode("_maxfeat", MAXFEAT_MODELS),
+    # 通期のみ ＋ 通期＋TTM（#424 子3）＝ADR-0051 決定9 の「本番の断面に TTM を足すか」
+    "fin_rows": Mode("_fin_rows", FIN_ROWS_MODELS, FIN_ROWS_BASE_COND,
+                     _vary("fin_rows", {src: src for src in FIN_ROWS_CONDS})),
+    # 素の目的変数 ＋ 月平均を引いた目的変数（#615）
+    "demean_target": Mode("_demean", DEMEAN_MODELS, DEMEAN_BASE_COND, _vary("demean_target", DEMEAN_CONDS)),
+    # U = μ − λR の R を振る（#709）。パネルは全条件とも同一で、分母は画面の既定の並び（`resolve_risk_base`・#808）
+    "risk_axis": Mode("_risk_axis", RISK_MODELS),
+    # 財務の空欄の行を捨てる ＋ NaN で通す（#938・#916）
+    "fin_nan": Mode("_fin_nan", FIN_NAN_MODELS, FIN_NAN_BASE_COND, _vary("fin_nan_ok", FIN_NAN_CONDS)),
+    # 2 業種の D/E を残す ＋ 空欄にする（#940・#927）
+    "de_exclude": Mode("_de_exclude", DE_EXCLUDE_MODELS, DE_EXCLUDE_BASE_COND,
+                       _vary("de_null_industries", DE_EXCLUDE_CONDS)),
+    # 財務の空欄の行を捨てる ＋ 「無い」空欄を 0 で埋める（#950）
+    "fin_fill": Mode("_fin_fill", FIN_FILL_MODELS, FIN_FILL_BASE_COND, _vary("fin_fill", FIN_FILL_CONDS)),
+    # 予測そのまま ＋ 月ごとに log 時価総額の効果を除いた予測（#970）。差は CV の後の変換だけで、`Cond` は 2 条件で同一
+    "size_neutral": Mode("_size_neutral", SIZE_NEUTRAL_MODELS, SIZE_NEUTRAL_BASE_COND,
+                         {name: {} for name in SIZE_NEUTRAL_CONDS}, only="はパネルが別物（#970）"),
+    # ── ここから 4 つは、CV へ渡す opts だけを差し替える（パネルは 2 条件で同一・`panel_cond`）──
+    # M-2 の early stopping の検証集合を行で取る ＋ 月の塊で取る（#976）
+    "valid_split": Mode("_valid_split", VALID_SPLIT_MODELS, VALID_SPLIT_BASE_COND, _vary("valid_split", VALID_SPLIT_CONDS),
+                        only="にこの軸は無く、同じ CV を2回回すだけになる（#976）"),
+    # M-6 の内側 CV を月の塊で区切る ＋ 学習と検証の間に空白を空ける（#979）
+    "inner_cv_purge": Mode("_inner_cv_purge", INNER_CV_PURGE_MODELS, INNER_CV_PURGE_BASE_COND,
+                           _vary("inner_cv", INNER_CV_PURGE_CONDS),
+                           only="にこの軸は無く、同じ CV を2回回すだけになる（#979）"),
+    # M-2 の行の抽出の割合 0.8 ＋ 1.0（#989）
+    "subsample": Mode("_subsample", SUBSAMPLE_MODELS, SUBSAMPLE_BASE_COND, _vary("subsample", SUBSAMPLE_CONDS),
+                      only="にこの軸は無く、同じ CV を2回回すだけになる（#989）"),
+    # 全行で学習 ＋ 学習 fold だけから G22 × ラベル窓の重なりを落とす（#1068）
+    "train_exclude_index": Mode("_train_exclude_index", TRAIN_EXCLUDE_INDEX_MODELS, TRAIN_EXCLUDE_INDEX_BASE_COND,
+                                _vary("train_exclude_index", TRAIN_EXCLUDE_INDEX_CONDS), only="はパネルが別物（#1068）"),
+    # PER の列を使う ＋ 益利回り E/P へ差し替える（#1082）。**割安の指標だけは両側とも決算期末の株価の値に固定する**——
+    # 各月末の株価で計算すると `per` の列は必ず E/P になり、2 条件が同じ値になる（#1420）
+    "earnings_yield": Mode("_earnings_yield", EARNINGS_YIELD_MODELS, EARNINGS_YIELD_BASE_COND,
+                           _vary("earnings_yield", EARNINGS_YIELD_CONDS, value_asof=False)),
+    # M-6 の α・l1_ratio を内側 CV の二乗誤差で選ぶ ＋ rank-IC で選ぶ（#1116）。これもパネルは 2 条件で同一
+    "inner_cv_score": Mode("_inner_cv_score", INNER_CV_SCORE_MODELS, INNER_CV_SCORE_BASE_COND,
+                           _vary("inner_score", INNER_CV_SCORE_CONDS),
+                           only="にこの軸は無く、同じ CV を2回回すだけになる（#1116）", prereg=INNER_CV_SCORE_PREREG),
+    # 財務特徴量 25 列 ＋ 減価償却を外す ＋ 営業利益系と減価償却を外す（#1145）
+    "fin_drop": Mode("_fin_drop", FIN_DROP_MODELS, FIN_DROP_BASE_COND, _vary("fin_drop", FIN_DROP_CONDS),
+                     only="は BIC が列を選ぶ（#1145）"),
+    # 割安の 4 列を決算期末の株価で計算した値 ＋ 各月末の株価で作り直した値（#1420）。行は 2 条件で同一
+    "value_asof": Mode("_value_asof", VALUE_ASOF_MODELS, VALUE_ASOF_BASE_COND, _vary("value_asof", VALUE_ASOF_CONDS),
+                       both=f"M-1 は交差項を持つので作り直した列と食い違う（#1420・{VALUE_ASOF_PREREG}）",
+                       prereg=VALUE_ASOF_PREREG),
+    # 財務＋マクロ ＋ 財務だけ ＋ 財務だけで目的変数から月平均を引く（#1421）。2 つの項目を組で振るが、分母と候補の差は
+    # 「マクロ列を月平均の差し引きで置き換える」の 1 つで、対照 `fin_raw` が片方だけ動かした条件になる
+    "macro_demean": Mode("_macro_demean", MACRO_DEMEAN_MODELS, MACRO_DEMEAN_BASE_COND,
+                         {name: {"use_macro": macro, "demean_target": demean}
+                          for name, (macro, demean) in MACRO_DEMEAN_CONDS.items()},
+                         only="は対象外（M-1 の本番はマクロ無し、M-2 は木なのでマクロ列が順位に直接効く・#1421）",
+                         prereg=MACRO_DEMEAN_PREREG),
+    # 株式移転の新会社の前年比を空欄のまま ＋ 前身から埋める（#1465）
+    "fin_succession": Mode("_fin_succession", FIN_SUCCESSION_MODELS, FIN_SUCCESSION_BASE_COND,
+                           _vary("fin_succession", FIN_SUCCESSION_CONDS)),
+    # 銀行・保険・売上の無い医薬品の空欄の行を捨てる ＋ 中央値で埋める（#1466）
+    "fin_structural": Mode("_fin_structural", FIN_STRUCTURAL_MODELS, FIN_STRUCTURAL_BASE_COND,
+                           _vary("fin_structural", FIN_STRUCTURAL_CONDS)),
+    # 12 か月でない決算を今の VIEW のまま ＋ 年換算・ROE 系の Zスコアを空欄（#1478）
+    "fin_period": Mode("_fin_period", FIN_PERIOD_MODELS, FIN_PERIOD_BASE_COND, _vary("fin_period", FIN_PERIOD_CONDS)),
+    # 通期のみ ＋ 通期＋空欄の無い TTM 行（#1530）。`fin_rows` の TTM 側から、空欄のある TTM 行を除くだけ
+    "fin_rows_fallback": Mode("_fin_rows_fallback", TTM_FALLBACK_MODELS, FIN_ROWS_BASE_COND,
+                              {name: {"fin_rows": "with_ttm" if fallback else "annual", "ttm_fallback": fallback}
+                               for name, fallback in TTM_FALLBACK_CONDS.items()},
+                              both=f"M-1 はパネルが別物（#1530・{TTM_FALLBACK_PREREG}）", prereg=TTM_FALLBACK_PREREG),
+    # マクロ 53 列 ＋ 鉱工業指数を外す ＋ 棄却した 7 列を外す（#1573）。行は 3 条件で同一
+    "macro_drop": Mode("_macro_drop", MACRO_DROP_MODELS, MACRO_DROP_BASE_COND, _vary("macro_drop", MACRO_DROP_CONDS),
+                       both=f"M-1 の既定からは外し済み（#1573・{MACRO_DROP_PREREG}）", prereg=MACRO_DROP_PREREG),
+}
+# 値を持つ引数で選ぶ測り方。残りは ON/OFF のフラグで選ぶ
+_VALUED_MODES = ("windows", "max_features")
+SWITCH_MODES: tuple[str, ...] = tuple(name for name in MODES if name != "default" and name not in _VALUED_MODES)
+# 測り方ごとの出力名の語と、事前登録が要る測り方 {CLI のフラグ: (args の属性, 文書)}。ここに無い測り方は --prereg を受け取らない
+MODE_SUFFIX: dict[str, str] = {name: m.suffix for name, m in MODES.items()}
+PREREG_MODES: dict[str, tuple[str, str]] = {mode_flag(name): (name, m.prereg) for name, m in MODES.items() if m.prereg}
+
+
+def _picked_modes(windows: list[int] | None, max_features: list[int] | None, switches: dict[str, bool]) -> list[str]:
+    """指定された測り方の名前を `MODES` の順で返す。表に無い名前は `TypeError`（退役した測り方の指定を黙って通さない）。"""
+    unknown = sorted(set(switches) - set(SWITCH_MODES))
+    if unknown:
+        raise TypeError(f"表（MODES）に無い測り方です: {', '.join(unknown)}")
+    on = {"windows": windows, "max_features": max_features, **switches}
+    return [name for name in MODES if on.get(name)]
+
+
+def mode_of(windows: list[int] | None = None, *, max_features: list[int] | None = None, **switches: bool) -> str:
+    """測り方の名前（`MODES` のキー・JSON の `mode`）を返す。引数は `build_conditions` と同じ。
+
+    **#615 で足した2モードは、ここを持たないまま別モードの名前で出力されていた**——
+    2026-09-15 の `--interactions` 本測定は JSON の `mode` が `"default"`、判定行が
+    `REJECT (keep default use_momentum=False)` だった。測ったのは交互作用なのに、
+    モメンタムの昇格ゲートの結果に見える。併用の検査は `build_conditions` が持つ。
+    """
+    picked = _picked_modes(windows, max_features, switches)
+    return picked[0] if picked else "default"
+
+
+def _check_models(name: str, models: list[str] | None) -> None:
+    """その測り方で測れないモデルの指定を止める（`Mode.only` / `Mode.both`）。モデルを渡さない呼び出しは見ない。"""
+    mode = MODES[name]
+    if not models:
+        return
+    short = [MODEL_LABELS[m].split("(")[0] for m in mode.models]        # "M-2(XGBoost)" → "M-2"
+    listed = ", ".join(mode.models)
+    others = [m for m in models if m not in mode.models]
+    if mode.only and others:
+        raise ValueError(f"{mode_flag(name)} は {' / '.join(short)}（{listed}）だけを測る。{', '.join(others)} {mode.only}")
+    if mode.both and set(models) != set(mode.models):
+        raise ValueError(f"{mode_flag(name)} は {' と '.join(short)}（{listed}）を必ず両方測る。採否は両方の結果で決め、{mode.both}")
+
+
+def _check_production(name: str) -> None:
+    """分母が本番でなくなった・比べる差が消えた測り方を止める。
+
+    どれも、止めないと例外は出ず、もっともらしい「差なし」か、本番と比べたつもりの別物の数字だけが残る。
+    """
+    if name == "fin_drop":
+        dropped = {col for cols in FIN_DROP_CONDS.values() for col in cols}
+        unknown = sorted(dropped - {o["value"] for o in FIN_BASE_OPTIONS})
+        if unknown:
+            raise ValueError(f"--fin-drop の外す列 {unknown} が財務特徴量（FIN_BASE_OPTIONS）に無い")
+        # 分母の keep は本番の既定（M-2 の params_schema）。#1145 で 6 列を既定から外したので、そのままでは
+        # 3 条件が同じ列で回って「差なし」だけが残る。測り直すなら keep を 25 列にする改修を先にする。
+        already = sorted(dropped - set(_gbdt_default_fin_features()))
+        if already:
+            raise ValueError(f"--fin-drop の外す列 {already} は本番の既定の財務特徴量に無い（#1145 で外し済み）。"
+                             "keep が既に外した側なので比べても差は出ない")
+    elif name == "macro_demean":
+        if not production_use_macro(MACRO_DEMEAN_MODELS):
+            raise ValueError("M-6 の本番がマクロ無しです。--macro-demean の分母 macro_raw が本番でなくなるので測れない（#1421）")
+    elif name == "macro_drop":
+        if not production_use_macro(MACRO_DROP_MODELS):
+            raise ValueError("M-2・M-6 の本番がマクロ無しです。--macro-drop の分母 macro_all が本番でなくなるので測れない（#1573）")
+        # 分母は本番の既定（M-2 の params_schema）。外した後に回すと、3 条件が同じ列になって「差なし」だけが残る。
+        gone = [c for c in MACRO_DROP_CONDS[MACRO_DROP_CANDIDATE_COND] if c not in macro_names_for("gbdt")]
+        if gone:
+            raise ValueError(f"--macro-drop の外す列 {gone} は本番の既定のマクロ特徴量に無い（#1573 で外し済み）。"
+                             "macro_all が既に外した側なので比べても差は出ない")
+    elif name == "subsample":
+        if SUBSAMPLE_BASE_COND not in SUBSAMPLE_CONDS:
+            raise ValueError(
+                f"--subsample の分母は本番の M-2 の割合のはずだが、本番（macro_gbdt._SUBSAMPLE）は {_M2_SUBSAMPLE} で、"
+                f"事前登録した条件（{', '.join(f'{v}' for v in SUBSAMPLE_CONDS.values())}）に無い。本番と比べているつもりで"
+                "別物を比べるので止める（#989）")
+    elif name == "inner_cv_purge":
+        base_split = INNER_CV_PURGE_CONDS[INNER_CV_PURGE_BASE_COND]
+        if _M6_INNER_CV != base_split:
+            raise ValueError(
+                f"--inner-cv-purge の分母は本番の M-6 の区切り方のはずだが、本番（macro_enet._INNER_CV）は "
+                f"{_M6_INNER_CV}、分母は {base_split}。本番と比べているつもりで別物を比べるので止める（#979・#968）")
+    elif name == "inner_cv_score":
+        base_score = INNER_CV_SCORE_CONDS[INNER_CV_SCORE_BASE_COND]
+        if _M6_INNER_SCORE != base_score:
+            raise ValueError(
+                f"--inner-cv-score の分母は本番の M-6 の選ぶ基準のはずだが、本番（macro_enet._INNER_SCORE）は "
+                f"{_M6_INNER_SCORE}、分母は {base_score}。本番と比べているつもりで別物を比べるので止める（#1116）")
+
+
+def build_conditions(windows: list[int] | None = None, *, max_features: list[int] | None = None,
+                     lambdas: list[float] | None = None, models: list[str] | None = None,
+                     **switches: bool) -> dict[str, Cond]:
     """条件集合 {名前: Cond} を作る。
 
-    26のモードがある。**同時に使えるのは1つだけ**（下記）:
+    測り方は `MODES` のキーで選ぶ（例: `build_conditions(fin_fill=True)`）。何も選ばなければ既定の 2 条件。
+    `windows` と `max_features` だけは値の並びを渡す。**同時に使える測り方は1つだけ**（下記）。
 
-      既定           … ADR-0045 の昇格ゲートと完全に同じ2条件（`off` / `on`・マクロは ON のまま）
-      `windows`      … モメンタム無し ＋ 各窓（#592・ADR-0050）
-      `macro`        … マクロ無し ＋ マクロ有り（#604）。モメンタムは既定 OFF に固定
-      `interactions` … 交互作用なし ＋ あり（#615）。モメンタム OFF・マクロ ON に固定
-      `max_features` … BIC の列数上限を振る（#615）。他の軸は本番構成に固定
-      `fin_rows`     … 通期のみ ＋ 通期＋TTM（#424 子3）。他の軸は本番構成に固定
-      `demean_target` … 素の目的変数 ＋ 月平均を引いた目的変数（#615）。他の軸は本番構成に固定
-      `risk_axis`    … U = μ − λR の R を振る（#709）。**パネルは全条件とも本番構成で同一**
-      `fin_nan`      … 財務の空欄の行を捨てる ＋ NaN で通す（#938・#916）。他の軸は本番構成に固定
-      `de_exclude`   … 2業種の D/E を残す ＋ 空欄にする（#940・#927）。他の軸は本番構成に固定
-      `fin_fill`     … 財務の空欄の行を捨てる ＋ 「無い」空欄を 0 で埋める（#950）。他の軸は本番構成に固定
-      `size_neutral` … 予測そのまま ＋ 月ごとに log 時価総額の効果を除いた予測（#970）。`Cond` は2条件で同一
-      `valid_split`  … M-2 の early stopping の検証集合を行で取る ＋ 月の塊で取る（#976）。**パネルは2条件で同一**・M-2 だけ
-      `inner_cv_purge` … M-6 の内側 CV を月の塊で区切る ＋ 学習と検証の間に空白を空ける（#979）。**パネルは2条件で同一**・M-6 だけ
-      `subsample`    … M-2 の行の抽出の割合 0.8 ＋ 1.0（#989）。**パネルは2条件で同一**・M-2 だけ
-      `train_exclude_index` … 全行で学習 ＋ 学習 fold だけから G22 × ラベル窓の重なりを落とす（#1068）。**パネルは2条件で同一**
-      `earnings_yield` … PER の列を使う ＋ 益利回り E/P へ差し替える（#1082）。他の軸は本番構成に固定
-      `inner_cv_score` … M-6 の α・l1_ratio を内側 CV の二乗誤差で選ぶ ＋ rank-IC で選ぶ（#1116）。**パネルは2条件で同一**・M-6 だけ
-      `fin_drop`     … 財務特徴量 25 列 ＋ 減価償却を外す ＋ 営業利益系と減価償却を外す（#1145）。他の軸は本番構成に固定
-      `value_asof`   … 割安の 4 列を決算期末の株価で計算した値 ＋ 各月末の株価で作り直した値（#1420）。**行は2条件で同一**
-      `macro_demean` … 財務＋マクロ ＋ 財務だけ ＋ 財務だけで目的変数から月平均を引く（#1421）。M-6 だけ・本番がマクロ有りのときだけ
-      `fin_succession` … 株式移転の新会社の前年比を空欄のまま ＋ 前身から埋める（#1465）。他の軸は本番構成に固定
-      `fin_structural` … 銀行・保険・売上の無い医薬品の空欄の行を捨てる ＋ 中央値で埋める（#1466）。他の軸は本番構成に固定
-      `fin_period`  … 12 か月でない決算を今の VIEW のまま ＋ 年換算・ROE 系の Zスコアを空欄（#1478）。他の軸は本番構成に固定
-      `fin_rows_fallback` … 通期のみ ＋ 通期＋空欄の無い TTM 行（#1530）。他の軸は本番構成に固定・M-2 と M-6 の両方が要る
-      `macro_drop`  … マクロ 53 列 ＋ 鉱工業指数を外す ＋ 棄却した 7 列を外す（#1573）。**行は3条件で同一**・M-2 と M-6 の両方が要る
+    `models` を渡したときは、その測り方で測れるモデルかを確かめる（`Mode.only` / `Mode.both`）。
 
-    `inner_cv_purge` / `inner_cv_score` / `valid_split` / `subsample` の `Cond` は2条件で違うが、違うのは CV へ渡す opts だけで、
-    パネルの鍵からは外す（`panel_cond`）。`models` を渡したときはその軸を持つモデルだけであることを確かめる。
-    `inner_cv_purge` は本番（`macro_enet._INNER_CV`）が分母の `months_purged` でなければ止める。`inner_cv_score` も
-    本番（`macro_enet._INNER_SCORE`）が分母の `mse` でなければ止める。
-
-    `size_neutral` も `risk_axis` と同じく `Cond` を動かさない（予測の後処理で条件を作る）。`models` を
-    渡したときは M-2 / M-6 だけであることを確かめる（M-1 はパネルが別物）。
-
-    **`risk_axis` だけは `Cond` を動かさない。** R はモデルの学習に一切入らず、CV が出した
-    μ̂ の順位を作り直すときだけ使うので、パネル構築のパラメータではない。3条件とも同じ
-    `Cond` を返すのは意図どおりで、呼び出し側はこれを見て**パネルと CV を1回に畳む**
-    ——別々に回すと μ̂ が完全一致する保証が無く、軸の差と混ざる（#697 と同型）。
-    `lambdas` を渡すと条件は `mu_only` ＋ 軸 × λ になる（`risk_specs`・#808）。これも全て同一の `Cond`。
+    **`risk_axis` と `size_neutral` は `Cond` を動かさない。** R も規模の中立化もモデルの学習に一切入らず、CV が出した
+    μ̂ を作り直すときだけ使うので、パネル構築のパラメータではない。全条件が同じ `Cond` を返すのは意図どおりで、
+    呼び出し側はこれを見て**パネルと CV を1回に畳む**——別々に回すと μ̂ が完全一致する保証が無く、軸の差と混ざる
+    （#697 と同型）。`lambdas` を渡すと条件は `mu_only` ＋ 軸 × λ になる（`risk_specs`・#808）。
     リスク軸では **`models` が必須**で、パネルの `use_macro` は各モデルの画面の既定から取る
     （`production_use_macro`・#815）。画面の並びを測るモードなので、μ̂ を作るパネルも画面と同じ構成にする。
 
@@ -1252,27 +1393,15 @@ def build_conditions(windows: list[int] | None = None,
     窓・列数はいずれも昇順に並べ、重複は落とす（同じ値を2回測っても検定数だけが増えて
     alpha が不当に厳しくなる）。
     """
-    modes = [("--windows", bool(windows)), ("--macro", macro),
-             ("--interactions", interactions), ("--max-features", bool(max_features)),
-             ("--fin-rows", fin_rows), ("--demean-target", demean_target),
-             ("--risk-axis", risk_axis), ("--fin-nan", fin_nan), ("--de-exclude", de_exclude),
-             ("--fin-fill", fin_fill),
-             ("--size-neutral", size_neutral), ("--valid-split", valid_split),
-             ("--inner-cv-purge", inner_cv_purge), ("--subsample", subsample),
-             ("--train-exclude-index", train_exclude_index), ("--earnings-yield", earnings_yield),
-             ("--inner-cv-score", inner_cv_score), ("--fin-drop", fin_drop),
-             ("--value-asof", value_asof), ("--macro-demean", macro_demean),
-             ("--fin-succession", fin_succession), ("--fin-structural", fin_structural),
-             ("--fin-period", fin_period), ("--fin-rows-fallback", fin_rows_fallback),
-             ("--macro-drop", macro_drop)]
-    picked = [name for name, on in modes if on]
+    picked = _picked_modes(windows, max_features, switches)
     if len(picked) > 1:
         raise ValueError(
-            f"{' と '.join(picked)} は同時に指定できません（母集団を動かしうる軸を2つ同時に"
+            f"{' と '.join(mode_flag(name) for name in picked)} は同時に指定できません（母集団を動かしうる軸を2つ同時に"
             "振ると、共通域へ制限してもどちらの効果か分離できない）")
-    if lambdas and not risk_axis:
+    name = picked[0] if picked else "default"
+    if lambdas and name != "risk_axis":
         raise ValueError("--lambdas は --risk-axis と一緒にしか使えません（λ はリスク軸の係数）")
-    if risk_axis:
+    if name == "risk_axis":
         # **全条件が本番構成の同一 `Cond`**（上の docstring を参照）。軸と λ は
         # `risk_specs` が持ち、パネルには現れない。`use_macro` は画面の既定から取る（#815）——
         # `Cond` の既定 True のままだった間は、M-1（本番は OFF）をマクロ込みのパネルで黙って測った。
@@ -1282,196 +1411,20 @@ def build_conditions(windows: list[int] | None = None,
             raise ValueError("--risk-axis のパネルはモデルの画面の use_macro 既定で作る。"
                              "build_conditions に models を渡してください（#815）")
         use_macro = production_use_macro(models)
-        return {name: Cond(False, MOM_WINDOW, use_macro) for name in risk_specs(lambdas)}
-    if macro:
-        return {name: Cond(False, MOM_WINDOW, use_macro)
-                for name, use_macro in MACRO_CONDS.items()}
-    if interactions:
-        # モメンタムは OFF・マクロは ON に固定する。マクロを切ると交互作用の相手が
-        # 消えて軸そのものが無くなる（`build_interactions=True` でも交差項が作られない）。
-        return {name: Cond(False, MOM_WINDOW, True, build_inter)
-                for name, build_inter in INTERACTION_CONDS.items()}
-    if max_features:
+        return {cond: Cond(False, MOM_WINDOW, use_macro) for cond in risk_specs(lambdas)}
+    if name == "max_features":
         ns = sorted({int(n) for n in max_features})
         if any(n < 1 for n in ns):
             raise ValueError(f"列数上限は1以上の整数で指定してください: {ns}")
-        return {maxfeat_cond_name(n): Cond(False, MOM_WINDOW, True, True, n) for n in ns}
-    if fin_rows:
-        # 行の基準だけを差し替える。他の軸はすべて本番構成（モメンタム OFF・マクロ ON・
-        # 交互作用と列数はプラグインの既定）＝決定9 は「本番の断面に TTM を足すか」を問う。
-        return {src: Cond(False, MOM_WINDOW, fin_rows=src) for src in FIN_ROWS_CONDS}
-    if fin_rows_fallback:
-        # `fin_rows` の TTM 側から、空欄のある TTM 行を除くだけ（#1530）。他の軸はすべて本番構成。
-        if models and set(models) != set(TTM_FALLBACK_MODELS):
-            raise ValueError(f"--fin-rows-fallback は M-2 と M-6（{', '.join(TTM_FALLBACK_MODELS)}）を必ず両方測る。採否は"
-                             "両方の結果で決め、M-1 はパネルが別物（#1530・docs/prereg/ttm-fallback.md）")
-        return {name: Cond(False, MOM_WINDOW, fin_rows="with_ttm" if fallback else "annual", ttm_fallback=fallback)
-                for name, fallback in TTM_FALLBACK_CONDS.items()}
-    if demean_target:
-        # 目的変数だけを差し替える。他の軸はすべて本番構成（モメンタム OFF・マクロ ON・
-        # 交互作用と列数はプラグインの既定・通期のみ）＝「本番の M-1 の学習目標を変えたら」を問う。
-        return {name: Cond(False, MOM_WINDOW, demean_target=flag)
-                for name, flag in DEMEAN_CONDS.items()}
-    if fin_nan:
-        # 財務の空欄の扱いだけを差し替える。他の軸はすべて本番構成（モメンタム OFF・マクロ ON・
-        # 通期のみ・素の目的変数）＝「本番の M-2/M-6 で空欄の社を外さずに通したら」を問う。
-        return {name: Cond(False, MOM_WINDOW, fin_nan_ok=flag)
-                for name, flag in FIN_NAN_CONDS.items()}
-    if de_exclude:
-        # D/E を空欄にする業種だけを差し替える。他の軸はすべて本番構成＝「本番の M-2/M-6 で
-        # 証券業・その他金融業の D/E を比較から外したら」を問う。
-        return {name: Cond(False, MOM_WINDOW, de_null_industries=inds)
-                for name, inds in DE_EXCLUDE_CONDS.items()}
-    if fin_fill:
-        # 「無い」空欄を 0 で埋めるかだけを差し替える。他の軸はすべて本番構成＝「本番の M-2/M-6 で
-        # 無配・R&D の無い社を外さずに 0 として通したら」を問う。
-        return {name: Cond(False, MOM_WINDOW, fin_fill=flag)
-                for name, flag in FIN_FILL_CONDS.items()}
-    if fin_succession:
-        # 前身から前年比を埋めるかだけを差し替える。他の軸はすべて本番構成（#1465）。
-        return {name: Cond(False, MOM_WINDOW, fin_succession=flag)
-                for name, flag in FIN_SUCCESSION_CONDS.items()}
-    if fin_structural:
-        # 構造的な空欄を中央値で埋めるかだけを差し替える。他の軸はすべて本番構成（#1466）。
-        return {name: Cond(False, MOM_WINDOW, fin_structural=flag)
-                for name, flag in FIN_STRUCTURAL_CONDS.items()}
-    if fin_period:
-        # 12 か月でない決算の扱いだけを差し替える。他の軸はすべて本番構成（#1478）。
-        return {name: Cond(False, MOM_WINDOW, fin_period=flag)
-                for name, flag in FIN_PERIOD_CONDS.items()}
-    if fin_drop:
-        # 財務特徴量から外す列だけを差し替える。他の軸はすべて本番構成（#1145）。外す列が特徴量に無いと、
-        # 何も外さずに「差なし」だけが残るので止める。
-        names = {o["value"] for o in FIN_BASE_OPTIONS}
-        unknown = sorted({col for cols in FIN_DROP_CONDS.values() for col in cols} - names)
-        if unknown:
-            raise ValueError(f"--fin-drop の外す列 {unknown} が財務特徴量（FIN_BASE_OPTIONS）に無い")
-        # 分母の keep は本番の既定（M-2 の params_schema）。#1145 で 6 列を既定から外したので、そのままでは
-        # 3 条件が同じ列で回って「差なし」だけが残る。測り直すなら keep を 25 列にする改修を先にする。
-        already = sorted({col for cols in FIN_DROP_CONDS.values() for col in cols}
-                         - set(_gbdt_default_fin_features()))
-        if already:
-            raise ValueError(f"--fin-drop の外す列 {already} は本番の既定の財務特徴量に無い（#1145 で外し済み）。"
-                             "keep が既に外した側なので比べても差は出ない")
-        others = [m for m in (models or []) if m not in FIN_DROP_MODELS]
-        if others:
-            raise ValueError(f"--fin-drop は M-2 / M-6（{', '.join(FIN_DROP_MODELS)}）だけを測る。"
-                             f"{', '.join(others)} は BIC が列を選ぶ（#1145）")
-        return {name: Cond(False, MOM_WINDOW, fin_drop=cols) for name, cols in FIN_DROP_CONDS.items()}
-    if earnings_yield:
-        # PER の列を E/P に差し替えるかだけ。他の軸はすべて本番構成（#1082）。**割安の指標だけは両側とも決算期末の株価の
-        # 値に固定する**——各月末の株価で計算すると `per` の列は必ず E/P になり、2条件が同じ値になる（#1420）。
-        return {name: Cond(False, MOM_WINDOW, earnings_yield=flag, value_asof=False)
-                for name, flag in EARNINGS_YIELD_CONDS.items()}
-    if value_asof:
-        # 割安の 4 列を各月末の株価で作り直すかだけ。他の軸はすべて本番構成（#1420）。
-        if models and set(models) != set(VALUE_ASOF_MODELS):
-            raise ValueError(f"--value-asof は M-2 と M-6（{', '.join(VALUE_ASOF_MODELS)}）を必ず両方測る。採否は両方の結果で"
-                             "決め、M-1 は交差項を持つので作り直した列と食い違う（#1420・docs/prereg/value-asof.md）")
-        return {name: Cond(False, MOM_WINDOW, value_asof=flag) for name, flag in VALUE_ASOF_CONDS.items()}
-    if macro_demean:
-        # `use_macro` と `demean_target` を組で振る（#1421）。2軸だが、分母と候補の差は「マクロ列を月平均の差し引きで
-        # 置き換える」の1つで、対照 `fin_raw` が片方だけ動かした条件になる。
-        others = [m for m in (models or []) if m not in MACRO_DEMEAN_MODELS]
-        if others:
-            raise ValueError(f"--macro-demean は M-6（{', '.join(MACRO_DEMEAN_MODELS)}）だけを測る。{', '.join(others)} は"
-                             "対象外（M-1 の本番はマクロ無し、M-2 は木なのでマクロ列が順位に直接効く・#1421）")
-        if not production_use_macro(MACRO_DEMEAN_MODELS):
-            raise ValueError("M-6 の本番がマクロ無しです。--macro-demean の分母 macro_raw が本番でなくなるので測れない（#1421）")
-        return {name: Cond(False, MOM_WINDOW, use_macro, demean_target=demean)
-                for name, (use_macro, demean) in MACRO_DEMEAN_CONDS.items()}
-    if macro_drop:
-        # マクロ特徴量から外す列だけを差し替える。他の軸はすべて本番構成（#1573）。
-        if models and set(models) != set(MACRO_DROP_MODELS):
-            raise ValueError(f"--macro-drop は M-2 と M-6（{', '.join(MACRO_DROP_MODELS)}）を必ず両方測る。採否は両方の結果で"
-                             "決め、M-1 の既定からは外し済み（#1573・docs/prereg/macro-drop.md）")
-        if not production_use_macro(MACRO_DROP_MODELS):
-            raise ValueError("M-2・M-6 の本番がマクロ無しです。--macro-drop の分母 macro_all が本番でなくなるので測れない（#1573）")
-        # 分母は本番の既定（M-2 の params_schema）。外した後に回すと、3 条件が同じ列になって「差なし」だけが残る。
-        gone = [c for c in MACRO_DROP_CONDS[MACRO_DROP_CANDIDATE_COND] if c not in macro_names_for("gbdt")]
-        if gone:
-            raise ValueError(f"--macro-drop の外す列 {gone} は本番の既定のマクロ特徴量に無い（#1573 で外し済み）。"
-                             "macro_all が既に外した側なので比べても差は出ない")
-        return {name: Cond(False, MOM_WINDOW, macro_drop=cols) for name, cols in MACRO_DROP_CONDS.items()}
-    if valid_split:
-        # M-2 の early stopping の検証集合の取り方だけを差し替える。他の軸はすべて本番構成。パネルは2条件で同一
-        # （`panel_cond`）。M-6・M-1 にこの軸は無い（#976）。
-        others = [m for m in (models or []) if m not in VALID_SPLIT_MODELS]
-        if others:
-            raise ValueError(
-                f"--valid-split は M-2（{', '.join(VALID_SPLIT_MODELS)}）だけを測る。{', '.join(others)} に"
-                "この軸は無く、同じ CV を2回回すだけになる（#976）")
-        return {name: Cond(False, MOM_WINDOW, valid_split=split)
-                for name, split in VALID_SPLIT_CONDS.items()}
-    if subsample:
-        # M-2 の行の抽出の割合だけを差し替える。他の軸はすべて本番構成（検証集合も本番の取り方）。パネルは2条件で
-        # 同一（`panel_cond`）。M-6・M-1 にこの軸は無い（#989）。
-        others = [m for m in (models or []) if m not in SUBSAMPLE_MODELS]
-        if others:
-            raise ValueError(
-                f"--subsample は M-2（{', '.join(SUBSAMPLE_MODELS)}）だけを測る。{', '.join(others)} に"
-                "この軸は無く、同じ CV を2回回すだけになる（#989）")
-        if SUBSAMPLE_BASE_COND not in SUBSAMPLE_CONDS:
-            raise ValueError(
-                f"--subsample の分母は本番の M-2 の割合のはずだが、本番（macro_gbdt._SUBSAMPLE）は {_M2_SUBSAMPLE} で、"
-                f"事前登録した条件（{', '.join(f'{v}' for v in SUBSAMPLE_CONDS.values())}）に無い。本番と比べているつもりで"
-                "別物を比べるので止める（#989）")
-        return {name: Cond(False, MOM_WINDOW, subsample=rate)
-                for name, rate in SUBSAMPLE_CONDS.items()}
-    if train_exclude_index:
-        # 学習 fold の行を落とすかだけを差し替える。他の軸はすべて本番構成。パネルは2条件で同一（`panel_cond`）。
-        # M-1 はパネルが別物（strict）なので測らない（#1068）。
-        others = [m for m in (models or []) if m not in TRAIN_EXCLUDE_INDEX_MODELS]
-        if others:
-            raise ValueError(
-                f"--train-exclude-index は M-2 / M-6（{', '.join(TRAIN_EXCLUDE_INDEX_MODELS)}）だけを測る。"
-                f"{', '.join(others)} はパネルが別物（#1068）")
-        return {name: Cond(False, MOM_WINDOW, train_exclude_index=flag)
-                for name, flag in TRAIN_EXCLUDE_INDEX_CONDS.items()}
-    if inner_cv_purge:
-        # M-6 の内側 CV に空白を入れるかだけを差し替える。他の軸はすべて本番構成。パネルは2条件で同一
-        # （`panel_cond`）。M-2・M-1 にこの軸は無い（#979）。
-        others = [m for m in (models or []) if m not in INNER_CV_PURGE_MODELS]
-        if others:
-            raise ValueError(
-                f"--inner-cv-purge は M-6（{', '.join(INNER_CV_PURGE_MODELS)}）だけを測る。{', '.join(others)} に"
-                "この軸は無く、同じ CV を2回回すだけになる（#979）")
-        base_split = INNER_CV_PURGE_CONDS[INNER_CV_PURGE_BASE_COND]
-        if _M6_INNER_CV != base_split:
-            raise ValueError(
-                f"--inner-cv-purge の分母は本番の M-6 の区切り方のはずだが、本番（macro_enet._INNER_CV）は "
-                f"{_M6_INNER_CV}、分母は {base_split}。本番と比べているつもりで別物を比べるので止める（#979・#968）")
-        return {name: Cond(False, MOM_WINDOW, inner_cv=split)
-                for name, split in INNER_CV_PURGE_CONDS.items()}
-    if inner_cv_score:
-        # M-6 の α・l1_ratio を選ぶ基準だけを差し替える。他の軸（内側 CV の区切り方を含む）はすべて本番構成。
-        # パネルは2条件で同一（`panel_cond`）。M-2・M-1 にこの軸は無い（#1116）。
-        others = [m for m in (models or []) if m not in INNER_CV_SCORE_MODELS]
-        if others:
-            raise ValueError(
-                f"--inner-cv-score は M-6（{', '.join(INNER_CV_SCORE_MODELS)}）だけを測る。{', '.join(others)} に"
-                "この軸は無く、同じ CV を2回回すだけになる（#1116）")
-        base_score = INNER_CV_SCORE_CONDS[INNER_CV_SCORE_BASE_COND]
-        if _M6_INNER_SCORE != base_score:
-            raise ValueError(
-                f"--inner-cv-score の分母は本番の M-6 の選ぶ基準のはずだが、本番（macro_enet._INNER_SCORE）は "
-                f"{_M6_INNER_SCORE}、分母は {base_score}。本番と比べているつもりで別物を比べるので止める（#1116）")
-        return {name: Cond(False, MOM_WINDOW, inner_score=score)
-                for name, score in INNER_CV_SCORE_CONDS.items()}
-    if size_neutral:
-        # 2条件とも本番構成の同一 `Cond`（パネルも CV も1回）。差は CV の後の予測の変換だけ。
-        others = [m for m in (models or []) if m not in SIZE_NEUTRAL_MODELS]
-        if others:
-            raise ValueError(
-                f"--size-neutral は M-2 / M-6（{', '.join(SIZE_NEUTRAL_MODELS)}）だけを測る。"
-                f"{', '.join(others)} はパネルが別物（#970）")
-        return {name: Cond(False, MOM_WINDOW) for name in SIZE_NEUTRAL_CONDS}
-    if not windows:
-        return {name: Cond(use_mom, MOM_WINDOW) for name, use_mom in CONDS.items()}
-    ws = sorted({int(w) for w in windows})
-    if any(w < 1 for w in ws):
-        raise ValueError(f"モメンタム窓は1以上の整数で指定してください: {ws}")
-    return {BASE_COND: Cond(False, MOM_WINDOW), **{f"mw{w}": Cond(True, w) for w in ws}}
+        return {maxfeat_cond_name(n): Cond(False, MOM_WINDOW, max_features=n) for n in ns}
+    if name == "windows":
+        ws = sorted({int(w) for w in windows})
+        if any(w < 1 for w in ws):
+            raise ValueError(f"モメンタム窓は1以上の整数で指定してください: {ws}")
+        return {BASE_COND: Cond(False, MOM_WINDOW), **{f"mw{w}": Cond(True, w) for w in ws}}
+    _check_models(name, models)
+    _check_production(name)
+    return {cond: Cond(False, MOM_WINDOW)._replace(**fields) for cond, fields in MODES[name].conds.items()}
 
 
 def base_of(conds: dict[str, Cond], default_max_features: int | None = None) -> str:
@@ -1485,38 +1438,22 @@ def base_of(conds: dict[str, Cond], default_max_features: int | None = None) -> 
     「本番から動かすとどうなるか」を見る形にする。本番値が条件集合に無いときは最小値へ倒す
     （比較の向きが読み手に伝わればよく、どれを選んでも母集団は同じ）。
 
-    行の基準モードの分母も**本番の構成**（`annual`）。TTM を足したときに本番から何が変わるかを見る。
-    空欄のある TTM 行を通期へ戻すモード（#1530）の分母も同じ `annual`。
-    目的変数モードの分母も**本番の構成**（`raw`）。この軸も母集団を動かさない。
-    財務の空欄モードの分母も**本番の構成**（`drop`）。こちらは母集団を広げる側が本番ではないが、
-    `drop` 側は `nan` 側に含まれる＝分母に置いた側が「母集団の狭い側」になる点に注意（共通域で揃える）。
-    D/E の業種除外モードの分母も**本番の構成**（`keep`）。こちらは本番が母集団の広い側。
-    空欄を 0 で埋めるモードの分母も**本番の構成**（#983 で `fill`・`plugins.macro_snapshots.FIN_FILL` から取る）。
-    分母は母集団の広い側になった。条件名 `drop` は `--fin-nan` の分母と同じ名前なので、`FIN_FILL_BASE_COND` を
-    `FIN_NAN_BASE_COND` より先に引く（後に置くと、`--fin-fill` の分母が黙って `drop` になる）。
-    検証集合のモードの分母も**本番の構成**（`valid_` ＋ `macro_gbdt._VALID_SPLIT`）。この軸はパネルを動かさない。
-    内側 CV の空白のモードの分母も**本番の構成**（`gap`＝`months_purged`・#968）。この軸もパネルを動かさない。
-    内側 CV の選ぶ基準のモードの分母も**本番の構成**（`mse`・#1116）。この軸もパネルを動かさない。
-    行の抽出の割合のモードの分母も**本番の構成**（`subsample_` ＋ `macro_gbdt._SUBSAMPLE`・#989）。この軸もパネルを動かさない。
-    学習 fold の除外のモードの分母も**本番の構成**（全行で学習する `keep_index`・#1068）。この軸もパネルを動かさない。
-    割安の指標の作り直しのモードの分母は**測った時点の本番**（決算期末の株価のまま `fixed`・#1420）。今の本番は `asof`
-    （ADR-0089）。この軸は行を動かさない。
-    マクロ列の置き換えのモードの分母も**本番の構成**（財務＋マクロ・素の目的変数 `macro_raw`・#1421）。
-    マクロ列を外すモードの表の分母は**測った時点の本番**（53 列の `macro_all`・#1573）。採否だけは `drop_iip` と比べる
-    （`macro_drop_decision`）。この軸は行を動かさない。
-    規模の中立化のモードの分母も**本番の構成**（予測そのまま `raw`）。この軸もパネルを動かさない。
-    リスク軸モードの分母も**本番の構成**だが、モデルごとに違う（M-1 は `r2`・M-6 は `mu_only`）ので
-    ここでは決めない。`main` はリスク軸モードでは `risk_base_cond` を使う（#808）。
+    ほかの測り方の分母は `MODES` の `base` で、**本番の構成**（本番の定数から取る）か、採用した後も残してある
+    **測った時点の本番**（`--value-asof`・`--macro-drop` など。理由は各 `*_BASE_COND` の注釈）。分母が母集団の狭い側に
+    なる測り方もある（`--fin-nan` の `drop`）ので、判定は必ず共通域で読む。
+
+    **どの測り方かは、条件の名前の組で見分ける**（`MODES` の `conds` と一致したもの）。名前を 1 つずつ順に探すと、
+    `--fin-nan` と `--fin-fill` のように同じ名前（`drop`）を持つ測り方で、別の分母を拾う（#1466）。
+
+    リスク軸モードの分母も**本番の構成**だが、モデルごとに違うのでここでは決めない。`main` はリスク軸モードでは
+    `resolve_risk_base` を、マクロ軸モードでは `macro_base_cond` を使う（#808・#809）。
     """
-    for cand in (BASE_COND, MACRO_BASE_COND, INTERACTION_BASE_COND, FIN_ROWS_BASE_COND,
-                 DEMEAN_BASE_COND, RISK_BASE_COND, FIN_FILL_BASE_COND, FIN_NAN_BASE_COND,
-                 DE_EXCLUDE_BASE_COND, SIZE_NEUTRAL_BASE_COND,
-                 VALID_SPLIT_BASE_COND, INNER_CV_PURGE_BASE_COND, SUBSAMPLE_BASE_COND,
-                 TRAIN_EXCLUDE_INDEX_BASE_COND, EARNINGS_YIELD_BASE_COND, INNER_CV_SCORE_BASE_COND,
-                 FIN_DROP_BASE_COND, VALUE_ASOF_BASE_COND, MACRO_DEMEAN_BASE_COND, MACRO_DROP_BASE_COND,
-                 FIN_SUCCESSION_BASE_COND, FIN_STRUCTURAL_BASE_COND, FIN_PERIOD_BASE_COND):
+    for cand in (BASE_COND, RISK_BASE_COND):
         if cand in conds:
             return cand
+    for mode in MODES.values():
+        if mode.conds and set(mode.conds) == set(conds):
+            return mode.base
     prod = maxfeat_cond_name(default_max_features) if default_max_features else None
     if prod and prod in conds:
         return prod
@@ -1534,101 +1471,6 @@ def bonferroni_alpha(n_models: int, n_conds: int) -> float:
     n_tests = max(n_models, 1) * len(METRICS) * max(n_conds - 1, 1)
     return 0.05 / n_tests
 ALPHA = 0.05 / N_TESTS
-
-
-# 既定の出力先の接尾辞。同じファイルへ上書きすると、あとから JSON を見たときに
-# 「どの軸を測った結果か」が中身を読むまで分からない。窓モードは既定と同じファイルを使う
-# （#592 以来の挙動で、ここで変えると過去の結果の置き場所が変わる）。
-MODE_SUFFIX: dict[str, str] = {"default": "", "windows": "", "macro": "_macro",
-                               "interactions": "_interactions", "max_features": "_maxfeat",
-                               "fin_rows": "_fin_rows", "demean_target": "_demean",
-                               "risk_axis": "_risk_axis", "fin_nan": "_fin_nan",
-                               "de_exclude": "_de_exclude", "fin_fill": "_fin_fill",
-                               "size_neutral": "_size_neutral",
-                               "valid_split": "_valid_split", "inner_cv_purge": "_inner_cv_purge",
-                               "subsample": "_subsample",
-                               "train_exclude_index": "_train_exclude_index",
-                               "earnings_yield": "_earnings_yield",
-                               "inner_cv_score": "_inner_cv_score",
-                               "fin_drop": "_fin_drop",
-                               "value_asof": "_value_asof",
-                               "macro_demean": "_macro_demean",
-                               "fin_succession": "_fin_succession",
-                               "fin_structural": "_fin_structural",
-                               "fin_period": "_fin_period",
-                               "fin_rows_fallback": "_fin_rows_fallback",
-                               "macro_drop": "_macro_drop"}
-
-
-def mode_of(windows: list[int] | None = None, macro: bool = False,
-            interactions: bool = False, max_features: list[int] | None = None,
-            fin_rows: bool = False, demean_target: bool = False,
-            risk_axis: bool = False, fin_nan: bool = False, de_exclude: bool = False,
-            fin_fill: bool = False, size_neutral: bool = False,
-            valid_split: bool = False, inner_cv_purge: bool = False,
-            subsample: bool = False, train_exclude_index: bool = False,
-            earnings_yield: bool = False, inner_cv_score: bool = False,
-            fin_drop: bool = False, value_asof: bool = False, macro_demean: bool = False,
-            fin_succession: bool = False, fin_structural: bool = False,
-            fin_period: bool = False, fin_rows_fallback: bool = False,
-            macro_drop: bool = False) -> str:
-    """測定モードの名前を返す（`build_conditions` と同じ引数から1箇所で導出する）。
-
-    **#615 で足した2モードは、ここを持たないまま別モードの名前で出力されていた**——
-    2026-09-15 の `--interactions` 本測定は JSON の `mode` が `"default"`、判定行が
-    `REJECT (keep default use_momentum=False)` だった。測ったのは交互作用なのに、
-    モメンタムの昇格ゲートの結果に見える。併用の検査は `build_conditions` が持つので、
-    ここでは優先順を決めるだけでよい。
-    """
-    if macro:
-        return "macro"
-    if interactions:
-        return "interactions"
-    if max_features:
-        return "max_features"
-    if fin_rows:
-        return "fin_rows"
-    if fin_rows_fallback:
-        return "fin_rows_fallback"
-    if demean_target:
-        return "demean_target"
-    if risk_axis:
-        return "risk_axis"
-    if fin_nan:
-        return "fin_nan"
-    if de_exclude:
-        return "de_exclude"
-    if fin_fill:
-        return "fin_fill"
-    if fin_succession:
-        return "fin_succession"
-    if fin_structural:
-        return "fin_structural"
-    if fin_period:
-        return "fin_period"
-    if earnings_yield:
-        return "earnings_yield"
-    if fin_drop:
-        return "fin_drop"
-    if value_asof:
-        return "value_asof"
-    if macro_demean:
-        return "macro_demean"
-    if macro_drop:
-        return "macro_drop"
-    if size_neutral:
-        return "size_neutral"
-    if valid_split:
-        return "valid_split"
-    if inner_cv_purge:
-        return "inner_cv_purge"
-    if inner_cv_score:
-        return "inner_cv_score"
-    if subsample:
-        return "subsample"
-    if train_exclude_index:
-        return "train_exclude_index"
-    return "windows" if windows else "default"
 
 
 # 多条件・軸モードの判定文（見出し, 何も基準を上回らなかったときの文）。
@@ -3074,16 +2916,6 @@ def print_prereg_tests(doc: str, alpha: float, tests: dict[str, dict | None]) ->
               f"p={sig['p_value']} n={sig['n_common']}"), flush=True)
 
 
-# 事前登録が要るモード {CLI のフラグ: (args の属性, 文書)}。ここに無いモードは --prereg を受け取らない。
-PREREG_MODES: dict[str, tuple[str, str]] = {
-    "--inner-cv-score": ("inner_cv_score", INNER_CV_SCORE_PREREG),
-    "--value-asof": ("value_asof", VALUE_ASOF_PREREG),
-    "--macro-demean": ("macro_demean", MACRO_DEMEAN_PREREG),
-    "--fin-rows-fallback": ("fin_rows_fallback", TTM_FALLBACK_PREREG),
-    "--macro-drop": ("macro_drop", MACRO_DROP_PREREG),
-}
-
-
 def prereg_stamp_for(args) -> dict | None:
     """事前登録の照合（#1116・#1420）。`PREREG_MODES` のモードだけ `--prereg` と `--prereg-sha` を必須にし、文書がその
     モードのもので、本文の sha256 が凍結値と一致するときだけ印を返す。外れたら exit 2 で重い計算の前に止まる
@@ -3616,56 +3448,7 @@ def main() -> None:
     # M-1 専用モードの既定モデルは M-1 だけ。M-2/M-6 は交互作用も BIC の列数上限も持たない
     # （本番構成が `build_interactions=False`）＝測る動機が無い。マクロ軸は M-6 も測るが、
     # 分母が M-1 と違うので `--models elasticnet` で別に回す（#809・`macro_base_cond`）。
-    if args.macro:
-        default_models = MACRO_MODELS
-    elif args.interactions:
-        default_models = INTERACTION_MODELS
-    elif args.max_features:
-        default_models = MAXFEAT_MODELS
-    elif args.fin_rows:
-        default_models = FIN_ROWS_MODELS
-    elif args.fin_rows_fallback:
-        default_models = TTM_FALLBACK_MODELS
-    elif args.demean_target:
-        default_models = DEMEAN_MODELS
-    elif args.risk_axis:
-        default_models = RISK_MODELS
-    elif args.fin_nan:
-        default_models = FIN_NAN_MODELS
-    elif args.de_exclude:
-        default_models = DE_EXCLUDE_MODELS
-    elif args.fin_fill:
-        default_models = FIN_FILL_MODELS
-    elif args.fin_succession:
-        default_models = FIN_SUCCESSION_MODELS
-    elif args.fin_structural:
-        default_models = FIN_STRUCTURAL_MODELS
-    elif args.fin_period:
-        default_models = FIN_PERIOD_MODELS
-    elif args.earnings_yield:
-        default_models = EARNINGS_YIELD_MODELS
-    elif args.fin_drop:
-        default_models = FIN_DROP_MODELS
-    elif args.value_asof:
-        default_models = VALUE_ASOF_MODELS
-    elif args.macro_demean:
-        default_models = MACRO_DEMEAN_MODELS
-    elif args.macro_drop:
-        default_models = MACRO_DROP_MODELS
-    elif args.valid_split:
-        default_models = VALID_SPLIT_MODELS
-    elif args.inner_cv_purge:
-        default_models = INNER_CV_PURGE_MODELS
-    elif args.inner_cv_score:
-        default_models = INNER_CV_SCORE_MODELS
-    elif args.subsample:
-        default_models = SUBSAMPLE_MODELS
-    elif args.train_exclude_index:
-        default_models = TRAIN_EXCLUDE_INDEX_MODELS
-    elif args.size_neutral:
-        default_models = SIZE_NEUTRAL_MODELS
-    else:
-        default_models = MODELS
+    default_models = next((m.models for name, m in MODES.items() if getattr(args, name, None)), MODES["default"].models)
     models = ([m.strip() for m in args.models.split(",") if m.strip()]
               if args.models else list(default_models))
     unknown = [m for m in models if m not in MODEL_SPECS]
@@ -3687,26 +3470,9 @@ def main() -> None:
     if args.risk_base is not None and not args.risk_axis:
         raise SystemExit("--risk-base は --risk-axis と一緒にしか使えません")
     risk_scale = args.risk_scale or RISK_SCALE_DEFAULT
+    switches = {name: getattr(args, name) for name in SWITCH_MODES}
     try:
-        conds = build_conditions(windows, macro=args.macro, interactions=args.interactions,
-                                 max_features=max_features, fin_rows=args.fin_rows,
-                                 demean_target=args.demean_target,
-                                 risk_axis=args.risk_axis, lambdas=lambdas, models=models,
-                                 fin_nan=args.fin_nan, de_exclude=args.de_exclude,
-                                 fin_fill=args.fin_fill,
-                                 valid_split=args.valid_split,
-                                 inner_cv_purge=args.inner_cv_purge, subsample=args.subsample,
-                                 size_neutral=args.size_neutral,
-                                 train_exclude_index=args.train_exclude_index,
-                                 earnings_yield=args.earnings_yield,
-                                 inner_cv_score=args.inner_cv_score,
-                                 fin_drop=args.fin_drop, value_asof=args.value_asof,
-                                 macro_demean=args.macro_demean,
-                                 fin_succession=args.fin_succession,
-                                 fin_structural=args.fin_structural,
-                                 fin_period=args.fin_period,
-                                 fin_rows_fallback=args.fin_rows_fallback,
-                                 macro_drop=args.macro_drop)
+        conds = build_conditions(windows, max_features=max_features, lambdas=lambdas, models=models, **switches)
     except ValueError as e:
         raise SystemExit(str(e))
     require_earnings_yield_for_value_asof(conds, models)
@@ -3754,21 +3520,9 @@ def main() -> None:
         print(f"[warn] 検定数が {n_tests} です（既定のゲートは {N_TESTS}）。"
               f"alpha は {alpha:.5f} へ導出し直しました。ADR-0045 の昇格判定と"
               f"直接は比較できません。", flush=True)
-    # 既定の出力先はモードで分ける（`MODE_SUFFIX`）。`mode` フィールドはあるが、
+    # 既定の出力先は測り方で分ける（`MODES` の `suffix`）。`mode` フィールドはあるが、
     # ファイル名で取り違えたまま比較するほうが起きやすい。
-    mode = mode_of(windows, macro=args.macro, interactions=args.interactions,
-                   max_features=max_features, fin_rows=args.fin_rows,
-                   demean_target=args.demean_target, risk_axis=args.risk_axis,
-                   fin_nan=args.fin_nan, de_exclude=args.de_exclude, fin_fill=args.fin_fill,
-                   size_neutral=args.size_neutral,
-                   valid_split=args.valid_split, inner_cv_purge=args.inner_cv_purge,
-                   subsample=args.subsample, train_exclude_index=args.train_exclude_index,
-                   earnings_yield=args.earnings_yield, inner_cv_score=args.inner_cv_score,
-                   fin_drop=args.fin_drop, value_asof=args.value_asof,
-                   macro_demean=args.macro_demean, fin_succession=args.fin_succession,
-                   fin_structural=args.fin_structural,
-                   fin_period=args.fin_period, fin_rows_fallback=args.fin_rows_fallback,
-                   macro_drop=args.macro_drop)
+    mode = mode_of(windows, max_features=max_features, **switches)
     default_out = f"momentum_gate{MODE_SUFFIX[mode]}.json"
     if mode == "risk_axis" and models != RISK_MODELS:
         # M-1 と M-6 は分母が違い別々に回す（#808）。同じファイルへ書くと後の run が前の結果を消す。

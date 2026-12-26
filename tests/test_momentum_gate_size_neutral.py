@@ -284,8 +284,6 @@ class TestSizeNeutralMode:
     def test_main_wiring(self):
         """**渡し忘れても例外は出ない**（両条件が同じ予測になり、差なしだけが残る）。"""
         src = inspect.getsource(momentum_gate.main)
-        assert src.count("size_neutral=args.size_neutral") == 2      # build_conditions / mode_of
-        assert "SIZE_NEUTRAL_MODELS" in src
         assert 'market_caps = load_market_caps(db) if (mode == "size_neutral" or m6_post)' in src
         assert "log_market_cap_by_ym(ids0, fins[conds[base].fin_rows], market_caps)" in src
         # 条件の変換は分母以外にだけ当てる（全月の段と共通月の段の両方）

@@ -203,10 +203,8 @@ class TestWiring:
     def test_main_wires_the_flag_the_check_and_the_decision(self):
         """渡し忘れても例外は出ない（別の条件で回り、数値はもっともらしく出る）。"""
         src = inspect.getsource(G.main)
-        assert src.count("macro_drop=args.macro_drop") == 2               # build_conditions / mode_of
         assert "macro_drop=c.macro_drop" in src
         assert "macro_drop_reach_problems(drop_panels)" in src
-        assert "default_models = MACRO_DROP_MODELS" in src
         assert "macro_drop_decision(common_results, flat_periods, models)" in src
         assert 'mode in ("macro_demean", "fin_rows_fallback", "macro_drop")' in src     # 0 として数える期を集める
 
