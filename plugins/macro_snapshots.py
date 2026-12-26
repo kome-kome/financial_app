@@ -580,6 +580,16 @@ def save_scores(db, replace, rows: list, asof: dict, label: str) -> tuple[int | 
     return n, None
 
 
+def save_raw_items(db, replace, raw_items: list, asof: dict, label: str) -> str | None:
+    """`execute()` の全社の予測（`mu_raw` と予測の幅 `r1`）を保存し、失敗したらその理由を返す（成功は None）。
+
+    M-2・M-6・M-7 が共有する。引数と失敗の扱いは `save_scores` と同じ。
+    """
+    rows = [{"edinet_code": it["edinet_code"], "mu": it["mu_raw"], "r1_prime": it.get("r1")}
+            for it in raw_items]
+    return save_scores(db, replace, rows, asof, label)[1]
+
+
 def tradable_results(db, items) -> tuple[list, dict]:
     """分析タブが返す `results` を「今買える社」だけへ絞る（#806）。`(kept, excluded)` を返す。
 
@@ -2221,6 +2231,34 @@ def get_producer_scores(db: Any, macro_snapshot: dict | None = None) -> dict:
         return producer_scores(meta, loadings, macro_snapshot)
     except Exception:
         return {}
+
+
+def with_r_macro(db: Any, saved: dict, macro_snapshot: dict | None = None) -> dict:
+    """保存済みの予測に共有 macro_beta の R_macro を合わせる＝`read_producer_scores` の契約の形（ADR-0004）。
+
+    saved = {edinet_code: {"mu": float, "r1_prime": float|None}}（`database.get_*_producer`。予測の幅を持たない
+    M-3・M-4 は `r1_prime` を省く）。戻り値は M-1 と同一形 {edinet_code: {mu, r_macro, r1_prime}}。
+    R_macro が無い社（macro_beta 未蓄積を含む）は None。saved が空なら macro_beta も読まずに {} を返す。
+    """
+    if not saved:
+        return {}
+    r_macro_src = get_producer_scores(db, macro_snapshot)
+    return {ec: {"mu":       float(rec["mu"]),
+                 "r_macro":  (r_macro_src.get(ec) or {}).get("r_macro"),
+                 "r1_prime": rec.get("r1_prime")}
+            for ec, rec in saved.items()}
+
+
+def cv_summary(folds: list) -> dict:
+    """fold ごとの当てはまり（`r2`・`rmse`）を応答の `cv_metrics` の形にまとめる（M-2・M-6・M-7 が共有）。"""
+    if not folds:
+        return {"folds": [], "mean_r2": None, "mean_rmse": None, "n_folds": 0}
+    return {
+        "folds":     folds,
+        "mean_r2":   round(statistics.mean(f["r2"] for f in folds), 4),
+        "mean_rmse": round(statistics.mean(f["rmse"] for f in folds), 4),
+        "n_folds":   len(folds),
+    }
 
 
 # ── アウトオブサンプル検証（OOF）: 無リーク walk-forward 予測のモデル評価（ADR-0004）──

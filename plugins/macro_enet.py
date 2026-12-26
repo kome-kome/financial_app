@@ -67,6 +67,7 @@ from .model_candidates import (
     summarize_diag,
 )
 from .macro_snapshots import (
+    cv_summary,
     FIN_BASE_OPTIONS,
     M2_M6_DEFAULT_FIN_FEATURES,
     M2_M6_DEFAULT_MACRO_FEATURES,
@@ -86,7 +87,9 @@ from .macro_snapshots import (
     neutralize_size,
     neutralize_size_by_ym,
     oof_backtest,
+    save_raw_items,
     save_scores,
+    with_r_macro,
     to_date_str,
     tradable_results,
     tradable_snapshot_asof,
@@ -309,11 +312,8 @@ class MacroEnetPlugin(AnalysisPlugin):
 
         M-6 を一度ローカル実行すると execute() が μ̂ を永続化する。未実行なら False
         （`depends_on` に M-6 を挙げた側は、これが False の間は実行できない）。"""
-        try:
-            from database import get_macro_enet_scores
-            return bool(get_macro_enet_scores(db))
-        except Exception:
-            return False
+        from database import get_macro_enet_scores
+        return bool(get_macro_enet_scores(db))
 
     def read_producer_scores(self, db: Any, macro_snapshot: dict | None = None) -> dict:
         """M-1/M-2 と同一形 {edinet_code: {mu, r_macro, r1_prime}} を返す（producer の契約・ADR-0004）。
@@ -322,19 +322,7 @@ class MacroEnetPlugin(AnalysisPlugin):
         からマージ。r1_prime はコンフォーマル区間半幅＝確実性軸（ADR-0020）。
         未蓄積・旧スナップショットでは None。"""
         from database import get_macro_enet_producer
-        prods = get_macro_enet_producer(db)
-        if not prods:
-            return {}
-        r_macro_src = get_producer_scores(db, macro_snapshot)
-        out: dict = {}
-        for ec, rec in prods.items():
-            prod = r_macro_src.get(ec) or {}
-            out[ec] = {
-                "mu":       float(rec["mu"]),
-                "r_macro":  prod.get("r_macro"),
-                "r1_prime": rec.get("r1_prime"),
-            }
-        return out
+        return with_r_macro(db, get_macro_enet_producer(db), macro_snapshot)
 
     def tuning_search_space(self) -> tuple:
         """探索軸は構造パラメータのみ（α・l1_ratio は学習 fold 内 CV が自動決定するため対象外）。"""
@@ -424,21 +412,11 @@ class MacroEnetPlugin(AnalysisPlugin):
 
         cv_diag = summarize_diag(diag)
 
-        def _cv_summary(folds):
-            if not folds:
-                return {"folds": [], "mean_r2": None, "mean_rmse": None, "n_folds": 0}
-            return {
-                "folds":     folds,
-                "mean_r2":   round(statistics.mean(f["r2"] for f in folds), 4),
-                "mean_rmse": round(statistics.mean(f["rmse"] for f in folds), 4),
-                "n_folds":   len(folds),
-            }
-
         # ── ハイパラ探索／モデル比較中は OOF 算出後に早期 return（Issue #299）────
         from database import is_tuning_objective_only
         if is_tuning_objective_only():
             return {
-                "cv_metrics":        {"enet": _cv_summary(cv_folds)},
+                "cv_metrics":        {"enet": cv_summary(cv_folds)},
                 "selected_features": model_feat_names,
                 "feature_coefs":     {},
                 "cv_diagnostics":    cv_diag,
@@ -556,7 +534,7 @@ class MacroEnetPlugin(AnalysisPlugin):
         return {
             "asof":              _asof,
             "persist_error":     persist_error,   # 保存できなかった理由（`save_scores`）
-            "cv_metrics":        {"enet": _cv_summary(cv_folds)},
+            "cv_metrics":        {"enet": cv_summary(cv_folds)},
             "selected_features": model_feat_names,
             # 符号付き係数（L1 でゼロになった特徴量はそのまま 0＝「使われなかった」が読める）。
             "feature_coefs":     feature_coefs,
@@ -660,9 +638,7 @@ class MacroEnetPlugin(AnalysisPlugin):
     def _persist_producer(db: Any, raw_items: list, asof: dict) -> str | None:
         """producer μ̂ を macro_enet_scores へ永続化し、失敗したらその理由を返す（成功は None・`save_scores`）。"""
         from database import replace_macro_enet_scores
-        rows = [{"edinet_code": it["edinet_code"], "mu": it["mu_raw"], "r1_prime": it.get("r1")}
-                for it in raw_items]
-        return save_scores(db, replace_macro_enet_scores, rows, asof, "M-6 の予測")[1]
+        return save_raw_items(db, replace_macro_enet_scores, raw_items, asof, "M-6 の予測")
 
     @staticmethod
     def _fit_final_and_score(all_samples: list, current_rows: list, l1_ratios: tuple,

@@ -53,6 +53,7 @@ from .macro_snapshots import (
     get_producer_scores,
     r3_buckets,
     save_scores,
+    with_r_macro,
     to_date_str,
     tradable_results,
     tradable_snapshot_asof,
@@ -310,35 +311,16 @@ class MacroEnsemblePlugin(AnalysisPlugin):
     # ── producer（M-2 と同一契約・ADR-0004）───────────────────────────────
     def produced_output(self, db: Any) -> bool:
         """M-4 統合 μ̂（macro_ensemble_scores）を DB に永続化済みか（graceful 判定用）。"""
-        try:
-            from database import get_macro_ensemble_scores
-            return bool(get_macro_ensemble_scores(db))
-        except Exception:
-            return False
+        from database import get_macro_ensemble_scores
+        return bool(get_macro_ensemble_scores(db))
 
     def read_producer_scores(self, db: Any, macro_snapshot: dict | None = None) -> dict:
         """{edinet_code: {mu, r_macro, r1_prime}} を返す（M-1/M-2 と同一形）。
 
         mu=永続化済み統合μ̂、r_macro=共有 macro_beta producer からマージ、r1_prime=None。"""
         from database import get_macro_ensemble_scores
-        mus = get_macro_ensemble_scores(db)
-        if not mus:
-            return {}
-        r_macro_src = get_producer_scores(db, macro_snapshot)
-        return {
-            ec: {"mu": float(mu),
-                 "r_macro": (r_macro_src.get(ec) or {}).get("r_macro"),
-                 "r1_prime": None}
-            for ec, mu in mus.items()
-        }
-
-    # ── 基底モデルの per-(ym,ec) OOF 再現 ─────────────────────────────────
-    # 【共通月グリッドが必須】walk_forward_cv_monthly の fold 月は各モデル自身の
-    # all_yms の index 基準（range(min_train+embargo, len, step)）で決まるため、
-    # 母集団差（M-1 strict がマクロ未整備の初期月を落とす等）で月集合が 1 ヶ月ずれる
-    # だけで fold 月が全て位相シフトし (ym,ec) 交差が空になる（#367 オフライン実測で
-    # 検出した実バグ）。よって build と CV を分離し、両モデルの共通月グリッドへ
-    # 揃えてから各 CV を回す（fold 月が同一化し交差が成立する）。
+        saved = {ec: {"mu": mu} for ec, mu in get_macro_ensemble_scores(db).items()}
+        return with_r_macro(db, saved, macro_snapshot)
 
     def _m1_build(self, db, prices_by_co, fin_by_co, companies, m1p) -> dict:
         """M-1 構成（交差項あり・strict）のスナップショットを構築する（CV はまだ）。

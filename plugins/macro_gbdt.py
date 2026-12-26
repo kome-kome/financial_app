@@ -32,6 +32,7 @@ from .base import AnalysisPlugin
 from .tuning import seeded
 from .utils import walk_forward_cv_monthly, winsorize
 from .macro_snapshots import (
+    cv_summary,
     FIN_BASE_OPTIONS,
     M2_M6_DEFAULT_FIN_FEATURES,
     M2_M6_DEFAULT_MACRO_FEATURES,
@@ -44,7 +45,8 @@ from .macro_snapshots import (
     production_fin_inputs,
     build_snapshots,
     get_producer_scores,
-    save_scores,
+    save_raw_items,
+    with_r_macro,
     to_date_str,
     tradable_results,
     tradable_snapshot_asof,
@@ -752,11 +754,8 @@ class MacroGbdtPlugin(AnalysisPlugin):
 
         M-2 を一度ローカル実行すると execute() が μ̂ を永続化する。未実行なら False。
         μ̂ を誰が読むかは `database.py` の 5f-2 の一覧。"""
-        try:
-            from database import get_macro_gbdt_scores
-            return bool(get_macro_gbdt_scores(db))
-        except Exception:
-            return False
+        from database import get_macro_gbdt_scores
+        return bool(get_macro_gbdt_scores(db))
 
     def read_producer_scores(self, db: Any, macro_snapshot: dict | None = None) -> dict:
         """M-1 と同一形 {edinet_code: {mu, r_macro, r1_prime}} を返す（producer の契約・ADR-0004）。
@@ -765,19 +764,7 @@ class MacroGbdtPlugin(AnalysisPlugin):
         からマージ。r1_prime はコンフォーマル区間半幅＝確実性軸（Issue #365）。
         列未 migration / 旧スナップショットでは None。"""
         from database import get_macro_gbdt_producer
-        prods = get_macro_gbdt_producer(db)
-        if not prods:
-            return {}
-        r_macro_src = get_producer_scores(db, macro_snapshot)
-        out: dict = {}
-        for ec, rec in prods.items():
-            prod = r_macro_src.get(ec) or {}
-            out[ec] = {
-                "mu":       float(rec["mu"]),
-                "r_macro":  prod.get("r_macro"),
-                "r1_prime": rec.get("r1_prime"),
-            }
-        return out
+        return with_r_macro(db, get_macro_gbdt_producer(db), macro_snapshot)
 
     # ── 兄弟モデル拡張フック（M-5 macro_gbdt_rank が override・Issue #362）──────────
     # 既定実装は M-2（MSE 回帰）の従来挙動そのもの。execute() 本体を共有しつつ、
@@ -821,9 +808,7 @@ class MacroGbdtPlugin(AnalysisPlugin):
         で override する（Issue #362・下流統合は「順位→分位期待リターン写像」を別途定義
         するまで見送り）。"""
         from database import replace_macro_gbdt_scores
-        rows = [{"edinet_code": it["edinet_code"], "mu": it["mu_raw"], "r1_prime": it.get("r1")}
-                for it in raw_items]
-        return save_scores(db, replace_macro_gbdt_scores, rows, asof, "M-2 の予測")[1]
+        return save_raw_items(db, replace_macro_gbdt_scores, raw_items, asof, "M-2 の予測")
 
     def execute(self, params: dict, db: Any) -> dict:
         lambda_risk  = params["lambda_risk"]
@@ -988,19 +973,9 @@ class MacroGbdtPlugin(AnalysisPlugin):
             embargo_months=LABEL_HORIZON_MONTHS,  # XGB と同一 fold を保つ（比較の公平性）
         )
 
-        def _cv_summary(folds):
-            if not folds:
-                return {"folds": [], "mean_r2": None, "mean_rmse": None, "n_folds": 0}
-            return {
-                "folds":     folds,
-                "mean_r2":   round(statistics.mean(f["r2"]   for f in folds), 4),
-                "mean_rmse": round(statistics.mean(f["rmse"] for f in folds), 4),
-                "n_folds":   len(folds),
-            }
-
         cv_metrics = {
-            "xgb":          _cv_summary(cv_folds_xgb),
-            "ols_baseline": _cv_summary(cv_folds_ols),
+            "xgb":          cv_summary(cv_folds_xgb),
+            "ols_baseline": cv_summary(cv_folds_ols),
         }
 
         # ── R3 バケット CV-RMSE（M-1・M-6・M-7 と同じ関数）─────────────────────

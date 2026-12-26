@@ -1008,53 +1008,33 @@ def wants_display_scoring() -> bool:
     return (not _tuning_objective_only.get()) or _display_scoring.get()
 
 
-# ── 5c. M-2 per-stock 勾配ブースティング予測 μ̂（ADR-0004 / Issue #234）───────────
-# M-2（macro_gbdt）プラグインが execute() 末尾で書き込む。誰が読むかは 5f-2 の一覧。
-# XGBoost は線形 β 表現を持たないため、M-1 の macro_beta（β 縦持ち・read 時 μ 復元）と異なり
-# per-stock μ̂ を直接保存する。最新スナップショットのみ保持（履歴不要）＝ replace 方式。
-# 「producer.execute() が直書き」は sector_ols→regression_results と同じパターン（ADR-0004）。
+# ── 5c-0. 予測の表（`*_scores`）の書き込みと読み出しの共通部分 ──────────────────
+# モデルごとの `replace_*_scores` / `get_*_scores` は、どの表かを決めるだけの薄い関数。
 
-class MacroGbdtScore(Base):
-    """M-2 の per-stock 期待リターン μ̂（最新実行スナップショット）。
+def _replace_scores(db, model, rows: list, snapshot_date: str | None, snapshot_date_min: str | None,
+                    n_stale: int | None, *, value: str = "mu") -> int:
+    """1 社 1 行の予測の表を全置換する（最新スナップショットのみ保持）。`replace_*_scores` の本体。
 
-    R_macro は共有 macro_beta から `read_producer_scores` がマージするため、本テーブルには持たない。"""
-    __tablename__ = "macro_gbdt_scores"
+    rows = [{"edinet_code": str, value: float, ("r1_prime": float|None)}, ...]。1 txn で全削除→一括 insert。
+    予測が None の行は保存しない。`r1_prime` は表に列があるときだけ書く（無ければ None・Issue #365）。
+    戻り値は保存件数。`tuning_dry_run()` 内では no-op（0 を返す・Issue #264）。
 
-    edinet_code   = Column(String(10), primary_key=True)
-    mu            = Column(Float, nullable=False)   # XGBoost 予測 52週先対数リターン（無次元）
-    r1_prime      = Column(Float)                    # コンフォーマル区間半幅＝確実性軸（Issue #365・None 可）
-    snapshot_date = Column(String(10))              # "YYYY-MM-DD"（銘柄別スナップ日の中央値＝代表値・Issue #417）
-    snapshot_date_min = Column(String(10))          # 最古の銘柄のスナップ日（Issue #417）
-    n_stale       = Column(Integer)                  # 代表値より古いスナップ日を持つ銘柄数（Issue #417）
-    created_at    = Column(DateTime, default=lambda: datetime.now(timezone.utc))
-
-
-def replace_macro_gbdt_scores(db, rows: list, snapshot_date: str | None = None,
-                              snapshot_date_min: str | None = None,
-                              n_stale: int | None = None) -> int:
-    """M-2 producer μ̂ を全置換する（最新スナップショットのみ保持）。
-
-    rows = [{"edinet_code": str, "mu": float, "r1_prime": float|None}, ...]。1 txn で
-    全削除→一括 insert。mu が None の行はスキップ（予測不能銘柄を保存しない）。r1_prime は
-    任意（無ければ None・Issue #365）。戻り値は保存件数。
-    `tuning_dry_run()` 内では no-op（0 を返す・Issue #264）。
-
-    snapshot_date は銘柄別スナップ日の**代表値（中央値）**、snapshot_date_min は最古、
-    n_stale は代表値より古い銘柄数（`representative_snapshot_date`・Issue #417）。
+    snapshot_date は銘柄別スナップ日の**代表値（中央値）**、snapshot_date_min は最古、n_stale は代表値より
+    古い銘柄数（`plugins.macro_snapshots.representative_snapshot_date`・Issue #417）。
     """
     if _tuning_dry_run.get():
         return 0
-    db.query(MacroGbdtScore).delete()
-    objs = [
-        MacroGbdtScore(
-            edinet_code=r["edinet_code"], mu=float(r["mu"]),
-            r1_prime=(float(r["r1_prime"]) if r.get("r1_prime") is not None else None),
-            snapshot_date=snapshot_date, snapshot_date_min=snapshot_date_min,
-            n_stale=n_stale,
-        )
-        for r in rows
-        if r.get("edinet_code") and r.get("mu") is not None
-    ]
+    has_r1 = "r1_prime" in model.__table__.columns
+    db.query(model).delete()
+    objs = []
+    for r in rows:
+        if not r.get("edinet_code") or r.get(value) is None:
+            continue
+        cols = {value: float(r[value])}
+        if has_r1:
+            cols["r1_prime"] = float(r["r1_prime"]) if r.get("r1_prime") is not None else None
+        objs.append(model(edinet_code=r["edinet_code"], snapshot_date=snapshot_date,
+                          snapshot_date_min=snapshot_date_min, n_stale=n_stale, **cols))
     if objs:
         db.add_all(objs)
     db.commit()
@@ -1082,15 +1062,40 @@ def _producer_score_map(db, model, *, with_r1: bool = False) -> dict:
         return {}
 
 
+# ── 5c. M-2 per-stock 勾配ブースティング予測 μ̂（ADR-0004 / Issue #234）───────────
+# M-2（macro_gbdt）プラグインが execute() 末尾で書き込む。誰が読むかは 5f-2 の一覧。
+# XGBoost は線形 β 表現を持たないため、M-1 の macro_beta（β 縦持ち・read 時 μ 復元）と異なり
+# per-stock μ̂ を直接保存する。最新スナップショットのみ保持（履歴不要）＝ replace 方式。
+# 「producer.execute() が直書き」は sector_ols→regression_results と同じパターン（ADR-0004）。
+
+class MacroGbdtScore(Base):
+    """M-2 の per-stock 期待リターン μ̂（最新実行スナップショット）。
+
+    R_macro は共有 macro_beta から `read_producer_scores` がマージするため、本テーブルには持たない。"""
+    __tablename__ = "macro_gbdt_scores"
+
+    edinet_code   = Column(String(10), primary_key=True)
+    mu            = Column(Float, nullable=False)   # XGBoost 予測 52週先対数リターン（無次元）
+    r1_prime      = Column(Float)                    # コンフォーマル区間半幅＝確実性軸（Issue #365・None 可）
+    snapshot_date = Column(String(10))              # "YYYY-MM-DD"（銘柄別スナップ日の中央値＝代表値・Issue #417）
+    snapshot_date_min = Column(String(10))          # 最古の銘柄のスナップ日（Issue #417）
+    n_stale       = Column(Integer)                  # 代表値より古いスナップ日を持つ銘柄数（Issue #417）
+    created_at    = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+def replace_macro_gbdt_scores(db, rows: list, snapshot_date: str | None = None,
+                              snapshot_date_min: str | None = None,
+                              n_stale: int | None = None) -> int:
+    """M-2 producer μ̂ を全置換する（契約は `_replace_scores`）。"""
+    return _replace_scores(db, MacroGbdtScore, rows, snapshot_date, snapshot_date_min, n_stale)
+
+
 def get_macro_gbdt_scores(db) -> dict:
     """M-2 producer μ̂ を {edinet_code: mu} で返す（未蓄積なら {}・graceful degrade）。
 
     後方互換のため mu のみを返す（produced_output 判定・既存呼出し用）。確実性軸 r1_prime も
     含めた producer 全体は get_macro_gbdt_producer を使う（Issue #365）。"""
-    try:
-        return _producer_score_map(db, MacroGbdtScore)
-    except Exception:
-        return {}
+    return _producer_score_map(db, MacroGbdtScore)
 
 
 def get_macro_gbdt_producer(db) -> dict:
@@ -1098,10 +1103,7 @@ def get_macro_gbdt_producer(db) -> dict:
 
     `read_producer_scores` の契約（ADR-0004）に要る r1_prime（コンフォーマル区間半幅）も返す拡張版。
     未蓄積・列未migration なら {}（graceful degrade）。"""
-    try:
-        return _producer_score_map(db, MacroGbdtScore, with_r1=True)
-    except Exception:
-        return {}
+    return _producer_score_map(db, MacroGbdtScore, with_r1=True)
 
 
 # ── 5d. M-3 per-stock ベイズ DLM 年率化アルファ μ̂（Issue #238）────────────────
@@ -1125,36 +1127,13 @@ class MacroDlmScore(Base):
 def replace_macro_dlm_scores(db, rows: list, snapshot_date: str | None = None,
                              snapshot_date_min: str | None = None,
                              n_stale: int | None = None) -> int:
-    """M-3 producer μ̂ を全置換する（最新スナップショットのみ保持）。
-
-    rows = [{"edinet_code": str, "mu": float}, ...]。1 txn で全削除→一括 insert。
-    mu が None の行はスキップ（推定不能銘柄を保存しない）。戻り値は保存件数。
-    `tuning_dry_run()` 内では no-op（0 を返す・Issue #264）。
-    snapshot_date は代表値（中央値）・snapshot_date_min は最古・n_stale は代表値より
-    古い銘柄数（Issue #417）。
-    """
-    if _tuning_dry_run.get():
-        return 0
-    db.query(MacroDlmScore).delete()
-    objs = [
-        MacroDlmScore(edinet_code=r["edinet_code"], mu=float(r["mu"]),
-                      snapshot_date=snapshot_date,
-                      snapshot_date_min=snapshot_date_min, n_stale=n_stale)
-        for r in rows
-        if r.get("edinet_code") and r.get("mu") is not None
-    ]
-    if objs:
-        db.add_all(objs)
-    db.commit()
-    return len(objs)
+    """M-3 producer μ̂ を全置換する（契約は `_replace_scores`・この表に `r1_prime` は無い）。"""
+    return _replace_scores(db, MacroDlmScore, rows, snapshot_date, snapshot_date_min, n_stale)
 
 
 def get_macro_dlm_scores(db) -> dict:
     """M-3 producer μ̂ を {edinet_code: mu} で返す（未蓄積なら {}・graceful degrade）。"""
-    try:
-        return _producer_score_map(db, MacroDlmScore)
-    except Exception:
-        return {}
+    return _producer_score_map(db, MacroDlmScore)
 
 
 # ── 5e. M-4 兄弟μ̂スタッキング・アンサンブル μ̂（Issue #367）──────────────────
@@ -1178,35 +1157,13 @@ class MacroEnsembleScore(Base):
 def replace_macro_ensemble_scores(db, rows: list, snapshot_date: str | None = None,
                                   snapshot_date_min: str | None = None,
                                   n_stale: int | None = None) -> int:
-    """M-4 producer μ̂ を全置換する（最新スナップショットのみ保持）。
-
-    rows = [{"edinet_code": str, "mu": float}, ...]。1 txn で全削除→一括 insert。
-    mu が None の行はスキップ。戻り値は保存件数。`tuning_dry_run()` 内では no-op（0 を返す）。
-    snapshot_date は代表値（中央値）・snapshot_date_min は最古・n_stale は代表値より
-    古い銘柄数（Issue #417）。
-    """
-    if _tuning_dry_run.get():
-        return 0
-    db.query(MacroEnsembleScore).delete()
-    objs = [
-        MacroEnsembleScore(edinet_code=r["edinet_code"], mu=float(r["mu"]),
-                           snapshot_date=snapshot_date,
-                           snapshot_date_min=snapshot_date_min, n_stale=n_stale)
-        for r in rows
-        if r.get("edinet_code") and r.get("mu") is not None
-    ]
-    if objs:
-        db.add_all(objs)
-    db.commit()
-    return len(objs)
+    """M-4 producer μ̂ を全置換する（契約は `_replace_scores`・この表に `r1_prime` は無い）。"""
+    return _replace_scores(db, MacroEnsembleScore, rows, snapshot_date, snapshot_date_min, n_stale)
 
 
 def get_macro_ensemble_scores(db) -> dict:
     """M-4 producer μ̂ を {edinet_code: mu} で返す（未蓄積なら {}・graceful degrade）。"""
-    try:
-        return _producer_score_map(db, MacroEnsembleScore)
-    except Exception:
-        return {}
+    return _producer_score_map(db, MacroEnsembleScore)
 
 
 # ── 5f. M-6 per-stock ElasticNet 予測 μ̂（Issue #396 / ADR-0021）──────────────
@@ -1233,32 +1190,8 @@ class MacroEnetScore(Base):
 def replace_macro_enet_scores(db, rows: list, snapshot_date: str | None = None,
                               snapshot_date_min: str | None = None,
                               n_stale: int | None = None) -> int:
-    """M-6 producer μ̂ を全置換する（最新スナップショットのみ保持）。
-
-    rows = [{"edinet_code": str, "mu": float, "r1_prime": float|None}, ...]。1 txn で
-    全削除→一括 insert。mu が None の行はスキップ（予測不能銘柄を保存しない）。r1_prime は
-    任意（無ければ None）。戻り値は保存件数。
-    `tuning_dry_run()` 内では no-op（0 を返す・Issue #264）。
-    snapshot_date は代表値（中央値）・snapshot_date_min は最古・n_stale は代表値より
-    古い銘柄数（Issue #417）。
-    """
-    if _tuning_dry_run.get():
-        return 0
-    db.query(MacroEnetScore).delete()
-    objs = [
-        MacroEnetScore(
-            edinet_code=r["edinet_code"], mu=float(r["mu"]),
-            r1_prime=(float(r["r1_prime"]) if r.get("r1_prime") is not None else None),
-            snapshot_date=snapshot_date, snapshot_date_min=snapshot_date_min,
-            n_stale=n_stale,
-        )
-        for r in rows
-        if r.get("edinet_code") and r.get("mu") is not None
-    ]
-    if objs:
-        db.add_all(objs)
-    db.commit()
-    return len(objs)
+    """M-6 producer μ̂ を全置換する（契約は `_replace_scores`）。"""
+    return _replace_scores(db, MacroEnetScore, rows, snapshot_date, snapshot_date_min, n_stale)
 
 
 def get_macro_enet_scores(db) -> dict:
@@ -1266,10 +1199,7 @@ def get_macro_enet_scores(db) -> dict:
 
     後方互換のため mu のみを返す（produced_output 判定用）。確実性軸 r1_prime も含めた
     producer 全体は get_macro_enet_producer を使う（M-2 の get_macro_gbdt_scores と同型）。"""
-    try:
-        return _producer_score_map(db, MacroEnetScore)
-    except Exception:
-        return {}
+    return _producer_score_map(db, MacroEnetScore)
 
 
 def get_macro_enet_producer(db) -> dict:
@@ -1277,10 +1207,7 @@ def get_macro_enet_producer(db) -> dict:
 
     `read_producer_scores` の契約（ADR-0004）に要る r1_prime（コンフォーマル区間半幅）も返す拡張版。
     未蓄積・列未migration なら {}（graceful degrade）。"""
-    try:
-        return _producer_score_map(db, MacroEnetScore, with_r1=True)
-    except Exception:
-        return {}
+    return _producer_score_map(db, MacroEnetScore, with_r1=True)
 
 
 # ── 5f-1a. M-7 時系列 Transformer の μ̂（#1317・ADR-0079）──────────────────────────
@@ -1304,43 +1231,21 @@ class MacroTransformerScore(Base):
 def replace_macro_transformer_scores(db, rows: list, snapshot_date: str | None = None,
                                      snapshot_date_min: str | None = None,
                                      n_stale: int | None = None) -> int:
-    """M-7 producer μ̂ を全置換する（契約は `replace_macro_enet_scores` と同じ）。
+    """M-7 producer μ̂ を全置換する（契約は `_replace_scores`）。
 
-    `tuning_dry_run()` 内では no-op（0 を返す）＝モデル比較・計測の中では本番の表を書かない。
+    探索・モデル比較・計測の中（`tuning_dry_run()`）では本番の表を書かない。
     """
-    if _tuning_dry_run.get():
-        return 0
-    db.query(MacroTransformerScore).delete()
-    objs = [
-        MacroTransformerScore(
-            edinet_code=r["edinet_code"], mu=float(r["mu"]),
-            r1_prime=(float(r["r1_prime"]) if r.get("r1_prime") is not None else None),
-            snapshot_date=snapshot_date, snapshot_date_min=snapshot_date_min,
-            n_stale=n_stale,
-        )
-        for r in rows
-        if r.get("edinet_code") and r.get("mu") is not None
-    ]
-    if objs:
-        db.add_all(objs)
-    db.commit()
-    return len(objs)
+    return _replace_scores(db, MacroTransformerScore, rows, snapshot_date, snapshot_date_min, n_stale)
 
 
 def get_macro_transformer_scores(db) -> dict:
     """M-7 producer μ̂ を {edinet_code: mu} で返す（未蓄積なら {}）。"""
-    try:
-        return _producer_score_map(db, MacroTransformerScore)
-    except Exception:
-        return {}
+    return _producer_score_map(db, MacroTransformerScore)
 
 
 def get_macro_transformer_producer(db) -> dict:
     """M-7 producer を {edinet_code: {"mu": float, "r1_prime": float|None}} で返す（未蓄積なら {}）。"""
-    try:
-        return _producer_score_map(db, MacroTransformerScore, with_r1=True)
-    except Exception:
-        return {}
+    return _producer_score_map(db, MacroTransformerScore, with_r1=True)
 
 
 # ── 5f-1b. 売り専用の候補 S2 の現断面予測（#1202）──────────────────────────────
@@ -1368,26 +1273,11 @@ class SellQuantileScore(Base):
 def replace_sell_quantile_scores(db, rows: list, snapshot_date: str | None = None,
                                  snapshot_date_min: str | None = None,
                                  n_stale: int | None = None) -> int:
-    """S2 の予測を全置換する（rows = [{"edinet_code": str, "q20": float}, ...]・#1202）。
+    """S2 の予測を全置換する（rows = [{"edinet_code": str, "q20": float}, ...]・#1202・契約は `_replace_scores`）。
 
-    `replace_macro_enet_scores` と同じ規則: 1 txn で全削除→一括 insert、q20 が None の行は保存しない、
-    `tuning_dry_run()` 内では no-op（0 を返す）。rows が空なら表を空にする（全社同値の月・#1202）。
+    rows が空なら表を空にする（全社同値の月）。
     """
-    if _tuning_dry_run.get():
-        return 0
-    db.query(SellQuantileScore).delete()
-    objs = [
-        SellQuantileScore(
-            edinet_code=r["edinet_code"], q20=float(r["q20"]),
-            snapshot_date=snapshot_date, snapshot_date_min=snapshot_date_min, n_stale=n_stale,
-        )
-        for r in rows
-        if r.get("edinet_code") and r.get("q20") is not None
-    ]
-    if objs:
-        db.add_all(objs)
-    db.commit()
-    return len(objs)
+    return _replace_scores(db, SellQuantileScore, rows, snapshot_date, snapshot_date_min, n_stale, value="q20")
 
 
 def get_sell_quantile_scores(db) -> dict:

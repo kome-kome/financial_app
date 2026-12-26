@@ -51,6 +51,50 @@ class TestSaveScores:
         assert got == (0, None)
 
 
+# 保存の関数 → (表, 予測の列, 予測の幅の列を持つか, 読み出しの関数)
+TABLES = {
+    "replace_macro_gbdt_scores":        ("MacroGbdtScore", "mu", True, "get_macro_gbdt_scores"),
+    "replace_macro_dlm_scores":         ("MacroDlmScore", "mu", False, "get_macro_dlm_scores"),
+    "replace_macro_ensemble_scores":    ("MacroEnsembleScore", "mu", False, "get_macro_ensemble_scores"),
+    "replace_macro_enet_scores":        ("MacroEnetScore", "mu", True, "get_macro_enet_scores"),
+    "replace_macro_transformer_scores": ("MacroTransformerScore", "mu", True, "get_macro_transformer_scores"),
+    "replace_sell_quantile_scores":     ("SellQuantileScore", "q20", False, None),
+}
+
+
+class TestEveryTableFollowsTheSameContract:
+    """本体は `database._replace_scores` の 1 本。表を取り違えて渡しても例外は出ないので、表ごとに確かめる。"""
+
+    @pytest.mark.parametrize("fn", sorted(TABLES))
+    def test_replaces_its_own_table_only(self, db, fn):
+        name, col, has_r1, getter = TABLES[fn]
+        model, replace = getattr(database, name), getattr(database, fn)
+        replace(db, [{"edinet_code": "OLD", col: 9.0}], "2026-12-11")
+        rows = [{"edinet_code": "E1", col: 0.1, "r1_prime": 0.2}, {"edinet_code": "E2", col: 0},
+                {"edinet_code": "E3", col: None}, {"edinet_code": None, col: 0.4}]
+        assert replace(db, rows, "2026-12-18", snapshot_date_min="2026-12-04", n_stale=3) == 2
+        saved = {r.edinet_code: r for r in db.query(model)}
+        assert {ec: getattr(r, col) for ec, r in saved.items()} == {"E1": 0.1, "E2": 0.0}
+        assert {(r.snapshot_date, r.snapshot_date_min, r.n_stale) for r in saved.values()} == {
+            ("2026-12-18", "2026-12-04", 3)}
+        assert hasattr(model, "r1_prime") is has_r1
+        if has_r1:
+            assert (saved["E1"].r1_prime, saved["E2"].r1_prime) == (0.2, None)
+        others = [getattr(database, t[0]) for t in TABLES.values() if t[0] != name]
+        assert not any(db.query(m).count() for m in others)
+        if getter:
+            assert getattr(database, getter)(db) == {"E1": 0.1, "E2": 0.0}
+
+    @pytest.mark.parametrize("fn", sorted(TABLES))
+    def test_a_dry_run_keeps_the_saved_rows(self, db, fn):
+        name, col, _, _ = TABLES[fn]
+        model, replace = getattr(database, name), getattr(database, fn)
+        replace(db, [{"edinet_code": "E1", col: 0.1}], "2026-12-11")
+        with database.tuning_dry_run():
+            assert replace(db, [{"edinet_code": "E2", col: 0.2}], "2026-12-18") == 0
+        assert [r.edinet_code for r in db.query(model)] == ["E1"]
+
+
 # ── モデルごと ──────────────────────────────────────────────────────────────
 # 学習まで通す検体は各モデルのテストから借りる（ここで作り直すと、本番の引数が増えたときに片方だけ古くなる）
 

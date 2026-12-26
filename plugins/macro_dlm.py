@@ -190,6 +190,7 @@ from .macro_snapshots import (  # noqa: E402
     display_ordering_defaults,
     display_ordering_oof,
     save_scores,
+    with_r_macro,
     tradable_results,
     tradable_snapshot_asof,
     # テストが plugins.macro_dlm から参照する再エクスポート（`X as X`＝ruff F401 の対象外・#825）
@@ -581,11 +582,8 @@ class MacroDlmPlugin(AnalysisPlugin):
 
     def produced_output(self, db: Any) -> bool:
         """M-3 producer μ̂（macro_dlm_scores）を DB に永続化済みか（producer の契約・ADR-0004）。"""
-        try:
-            from database import get_macro_dlm_scores
-            return bool(get_macro_dlm_scores(db))
-        except Exception:
-            return False
+        from database import get_macro_dlm_scores
+        return bool(get_macro_dlm_scores(db))
 
     def read_producer_scores(self, db: Any, macro_snapshot: dict | None = None) -> dict:
         """M-1 と同一形 {edinet_code: {mu, r_macro, r1_prime}} を返す（producer の契約・ADR-0004）。
@@ -593,20 +591,8 @@ class MacroDlmPlugin(AnalysisPlugin):
         mu は永続化済み macro_dlm_scores、r_macro は共有 macro_beta producer から
         マージ、r1_prime は常に None（DLM は OLS 予測SE を持たない）。"""
         from database import get_macro_dlm_scores
-        from .macro_snapshots import get_producer_scores
-        mus = get_macro_dlm_scores(db)
-        if not mus:
-            return {}
-        r_macro_src = get_producer_scores(db, macro_snapshot)
-        out: dict = {}
-        for ec, mu in mus.items():
-            prod = r_macro_src.get(ec) or {}
-            out[ec] = {
-                "mu":       float(mu),
-                "r_macro":  prod.get("r_macro"),
-                "r1_prime": None,
-            }
-        return out
+        saved = {ec: {"mu": mu} for ec, mu in get_macro_dlm_scores(db).items()}
+        return with_r_macro(db, saved, macro_snapshot)
 
     def execute(self, params: dict, db: Any) -> dict:
         factors: list[str] = params["macro_features"]

@@ -122,6 +122,8 @@ class TestOneSwitchStopsEverySaver:
     @pytest.mark.parametrize("fn", sorted({f for fns in SAVERS.values() for f in fns}))
     def test_saver_honors_the_dry_run(self, fn):
         src = inspect.getsource(getattr(database, fn))
+        if "_replace_scores(" in src:       # `replace_*_scores` の本体は 1 本（どの表かを渡すだけの薄い関数）
+            src = inspect.getsource(database._replace_scores)
         assert "_tuning_dry_run.get()" in src, f"{fn} が tuning_dry_run() を見ていない"
 
     def test_regression_results_writes_are_no_ops_inside(self, db):
