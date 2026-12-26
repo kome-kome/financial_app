@@ -7,8 +7,9 @@ import asyncio
 import csv
 import io
 import os
+from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Callable, Optional
+from typing import Awaitable, Callable, Optional
 from urllib.parse import quote as urlquote
 
 import httpx
@@ -1375,6 +1376,159 @@ def drop_isolated_spikes(rows: list[dict]) -> tuple[list[dict], list[dict]]:
     return kept, dropped
 
 
+@dataclass(frozen=True)
+class _Channel:
+    """「1 系列 = 1 回の取得」で済む取得元。`collect_macro_data` が表にして順に回す。"""
+    label: str                      # 進捗の見出し（`[FRED 3/37] …`）
+    series: list[dict]
+    fetch: Callable[[httpx.AsyncClient, dict], Awaitable[list[dict]]]
+    pause: Optional[float] = None   # 1 回取るごとの待ち（秒・相手のレート制限）。None は待たない
+
+
+class _MacroRun:
+    """収集 1 回ぶんの進捗・停止・保存。どの取得元も、系列の区切りではここを通る。"""
+
+    def __init__(self, db, total: int, on_progress, cancel_check):
+        self.db, self.total = db, total
+        self.on_progress, self.cancel_check = on_progress, cancel_check
+        self.done = 0    # 終えた系列の数（進捗の分子）
+        self.saved = 0   # 保存した行数
+
+    def report(self, msg: str, at: Optional[int] = None) -> None:
+        if self.on_progress:
+            self.on_progress(self.done if at is None else at, self.total, msg)
+
+    def stopped(self) -> bool:
+        """ユーザーが止めたか。止めたなら進捗に出す（呼び手はそこで打ち切る）。"""
+        if not (self.cancel_check and self.cancel_check()):
+            return False
+        self.report("[マクロ収集] ユーザー停止")
+        return True
+
+    def finish(self, head: str, series: dict, rows: list[dict]) -> None:
+        """1 系列を終える。行があれば保存し、無ければその旨を進捗に出す。"""
+        self.done += 1
+        if not rows:
+            self.report(f"{head} データ無し")
+            return
+        # 系列単位のバルク upsert（(series_code, trade_date) 競合で最新値上書き）。
+        # 旧実装は行ごとに INSERT/UPDATE を発行していたが N+1 解消のため 1 文に圧縮。
+        n = upsert_macro_batch(self.db, [{
+            "series_code": series["code"],
+            "series_name": series["name"],
+            "category":    series["category"],
+            "trade_date":  r["trade_date"],
+            "open": r["open"], "high": r["high"], "low": r["low"],
+            "close": r["close"], "volume": r["volume"],
+        } for r in rows])
+        self.db.commit()
+        self.saved += n
+        self.report(f"{head}: {n}件処理")
+
+
+async def _collect_channel(run: _MacroRun, session: httpx.AsyncClient, ch: _Channel) -> bool:
+    """`_Channel` の系列を順に取って保存する。途中で止められたら False。"""
+    for i, series in enumerate(ch.series, 1):
+        if run.stopped():
+            return False
+        head = f"[{ch.label} {i}/{len(ch.series)}] {series['name']}"
+        run.report(f"{head} 取得中")
+        rows = await ch.fetch(session, series)
+        if ch.pause is not None:
+            await asyncio.sleep(ch.pause)
+        run.finish(head, series, rows)
+    return True
+
+
+async def _collect_yahoo(run: _MacroRun, session: httpx.AsyncClient, series_list: list[dict],
+                         d1: str, d2: str) -> bool:
+    """市場系（Yahoo Finance のみ）。1〜2 日だけ跳んで戻る値を外してから保存する。"""
+    for i, series in enumerate(series_list, 1):
+        if run.stopped():
+            return False
+        head = f"[マクロ {i}/{run.total}] {series['name']}"
+        # stooq フォールバックは #736 で撤去した（どの実行環境からも取れず、ボット検証の HTML を
+        # 0 行として返して「データ無し」に化けていた）。
+        rows = await fetch_yahoo_history(session, series["yf_ticker"], d1, d2)
+        run.report(f"{head} (Yahoo Finance) 取得中")
+        if rows:
+            # 1〜2 日だけ跳んで戻る行は書かず、既に DB にあるその日の行も消す（#1283）。
+            # 弾くだけだと過去の晩に書いた行が残り続ける。消した日はログに出す（黙って消さない）。
+            rows, spikes = drop_isolated_spikes(rows)
+            if spikes:
+                spike_dates = [r["trade_date"] for r in spikes]
+                n_del = (run.db.query(MacroData)
+                         .filter(MacroData.series_code == series["code"],
+                                 MacroData.trade_date.in_(spike_dates))
+                         .delete(synchronize_session=False))
+                log.warning(f"[マクロ] {series['code']}（{series['yf_ticker']}）: 前後の日から"
+                    f" {MACRO_SPIKE_RATIO:g} 倍以上離れて戻る {len(spikes)} 日を書かない"
+                    f"（{', '.join(spike_dates)}・DB から {n_del} 行を消した・#1283）")
+        run.finish(head, series, rows)
+    return True
+
+
+async def _collect_esri(run: _MacroRun, session: httpx.AsyncClient, series_list: list[dict]) -> bool:
+    """内閣府 ESRI の GDP 需要項目。1 回の取得で全系列ぶんが返る。"""
+    if run.stopped():
+        return False
+    # only で全系列が外れたら fetch ごと省く。
+    if not series_list:
+        return True
+    run.report(f"[ESRI 1/{len(series_list)}] GDP需要項目CSV 取得中")
+    by_column = await fetch_esri_gdp_csv(session)
+    for i, series in enumerate(series_list, 1):
+        if run.stopped():
+            return False
+        rows = _esri_apply_lag(by_column.get(series["esri_column"], []), series.get("lag_days", 0))
+        run.finish(f"[ESRI {i}/{len(series_list)}] {series['name']}", series, rows)
+    return True
+
+
+async def _collect_imf(run: _MacroRun, session: httpx.AsyncClient, series_list: list[dict]) -> bool:
+    """IMF WEO の見通し。過去分は 1 回の取得で全系列ぶん、今期分は系列ごとに取る。"""
+    if run.stopped():
+        return False
+    if not series_list:
+        return True
+    run.report(f"[IMF 1/{len(series_list)}] WEO historical 取得中")
+    history = await fetch_imf_weo_historical(session)
+    for i, series in enumerate(series_list, 1):
+        if run.stopped():
+            return False
+        rows = history.get(series["code"], []) + await fetch_imf_weo_current(session, series["indicator"])
+        run.finish(f"[IMF {i}/{len(series_list)}] {series['name']}", series, rows)
+    return True
+
+
+async def _collect_mof(run: _MacroRun, session: httpx.AsyncClient, series_list: list[dict],
+                       start: date) -> bool:
+    """財務省の国債金利（#458）。
+
+    全期間版は月次更新で当月分を含まないため、**初回だけ全期間版で埋め、以降は当月版で差分**を取る。
+    判定は「DB の最古 trade_date が要求窓の起点より新しいか」＝years_back を伸ばしたときも自然に
+    埋め直しが走る（件数0固定の判定にしない）。
+    """
+    for i, series in enumerate(series_list, 1):
+        if run.stopped():
+            return False
+        existing_min = (
+            run.db.query(sqla_func.min(MacroData.trade_date))
+            .filter(MacroData.series_code == series["code"]).scalar()
+        )
+        need_full = existing_min is None or existing_min > start.isoformat()
+        head = f"[MOF {i}/{len(series_list)}] {series['name']}"
+        run.report(f"{head} {'全期間版' if need_full else '当月版'} 取得中")
+        # 初回は当月版も併せて取る（そうしないと初回収集直後だけ最大1か月ぶん古いまま＝鮮度ゲートが鳴る）。
+        rows = await fetch_mof_jgb_csv(session, series["mof_column"], full=need_full)
+        if need_full:
+            rows = rows + await fetch_mof_jgb_csv(session, series["mof_column"], full=False)
+        # 基準日は観測日そのもの。公表は翌営業日なので lag_days 分だけ後ろへ寄せて
+        # 「この日には知れた値」へ正規化する（ESRI と同じ扱い・ADR-0028）。
+        run.finish(head, series, _esri_apply_lag(rows, series.get("lag_days", 0)))
+    return True
+
+
 async def collect_macro_data(
     db,
     years_back: int = 5,
@@ -1382,542 +1536,103 @@ async def collect_macro_data(
     cancel_check: Optional[Callable[[], bool]] = None,
     only: Optional[list[str]] = None,
 ):
-    """MACRO_SERIES（Yahoo）+ FRED_SERIES + BOJ_SERIES + OECD_SERIES + ESRI_SERIES +
-    IMF_SERIES + ESTAT_SERIES + GDELT_SERIES + WIKIMEDIA_SERIES + MOF_SERIES を macro_data
-    に upsert。
-    MACRO_SERIES は Yahoo Finance のみ（stooq フォールバックは #736 で撤去）。FRED:
-    FRED_API_KEY 設定時のみ。BOJ・OECD・ESRI・IMF・GDELT・Wikimedia・MOF: 常時収集（認証不要）。
-    e-Stat: ESTAT_API_KEY 設定時のみ。既存レコードは close 等を上書き（最新値で更新）。
+    """`SERIES_ANCHOR` に挙げた全群の系列を macro_data に upsert し、保存した行数を返す。
+    MACRO_SERIES は Yahoo Finance のみ。FRED は FRED_API_KEY、e-Stat は ESTAT_API_KEY の設定時のみ。
+    ほかは認証不要で常に収集する。既存レコードは close 等を上書き（最新値で更新）。
+
+    取得元を足すとき: 1 系列 1 回の取得で済むなら下の表へ `_Channel` を 1 行。まとめて取るなど形が違うなら
+    `_collect_*` を 1 本書く。進捗・停止・保存は `_MacroRun` が受け持つ。
 
     only: series_code のリスト。指定時はグループ横断で対象系列だけを収集する（#444）。
     1 系列の定義是正（freq/lag_days の修正など）に伴う再収集で全外部 API を叩き直す
     副作用——特に GDELT の累積クエリ制限の消費——を避けるための絞り込み。"""
-    # グループ単位で先に絞る。ESRI/IMF は 1 リクエストで全系列ぶんを取るため、
-    # ループ内スキップだけでは重い fetch が残る＝リストを空にして丸ごと回避する。
     only_codes = set(only) if only else None
-
-    def _sel(series_list: list[dict]) -> list[dict]:
-        """only 指定時は対象 code だけへ絞る（未指定ならそのまま全件）。"""
-        if only_codes is None:
-            return series_list
-        return [s for s in series_list if s["code"] in only_codes]
-
-    macro_list     = _sel(MACRO_SERIES)
-    fred_list      = _sel(FRED_SERIES)
-    boj_list       = _sel(BOJ_SERIES)
-    oecd_list      = _sel(OECD_SERIES)
-    esri_list      = _sel(ESRI_SERIES)
-    imf_list       = _sel(IMF_SERIES)
-    estat_list     = _sel(ESTAT_SERIES)
-    estat_idx_list = _sel(ESTAT_INDEX_SERIES)
-    gdelt_list     = _sel(GDELT_SERIES)
-    wiki_list      = _sel(WIKIMEDIA_SERIES)
-    mof_list       = _sel(MOF_SERIES)
     if only_codes:
-        known = {s["code"] for s in (
-            MACRO_SERIES + FRED_SERIES + BOJ_SERIES + OECD_SERIES + ESRI_SERIES
-            + IMF_SERIES + ESTAT_SERIES + ESTAT_INDEX_SERIES + GDELT_SERIES + WIKIMEDIA_SERIES
-            + MOF_SERIES
-        )}
-        unknown = sorted(only_codes - known)
+        unknown = sorted(only_codes - {s["code"] for s in all_macro_series()})
         if unknown:
             # 打ち間違いを「0 件収集・成功」で黙って返さない（fail fast）。
             raise ValueError(f"未知の series_code: {', '.join(unknown)}")
 
-    today      = date.today()
-    start      = today - timedelta(days=int(years_back * 365.25))
-    d1         = start.strftime("%Y%m%d")
-    d2         = today.strftime("%Y%m%d")
-    # FRED は市場系より長く遡る（四半期系列の zscore に ≥20 点を確保）。
-    fred_start = today - timedelta(days=int(max(years_back, FRED_MIN_YEARS_BACK) * 365.25))
-    d1_iso     = fred_start.strftime("%Y-%m-%d")
-    d2_iso     = today.strftime("%Y-%m-%d")
-    # BOJ: 短観は四半期なので FRED と同じく長めに遡る（zscore ≥20 点確保）。
-    boj_start  = today - timedelta(days=int(max(years_back, FRED_MIN_YEARS_BACK) * 365.25))
-    d1_boj     = boj_start.strftime("%Y%m")   # "YYYYMM"
-    d2_boj     = today.strftime("%Y%m")
-    # e-Stat: @time フォーマット YYYYMM000000。
-    d1_estat   = boj_start.strftime("%Y%m") + "000000"
-    d2_estat   = today.strftime("%Y%m") + "000000"
-    # OECD: startPeriod は "YYYY-MM"。FRED/BOJ 同様に長めに遡る（zscore ≥20 点確保）。
-    oecd_start = today - timedelta(days=int(max(years_back, FRED_MIN_YEARS_BACK) * 365.25))
-    d1_oecd    = oecd_start.strftime("%Y-%m")
-    # GDELT / Wikimedia（#406）: FRED と同じ窓で遡りつつ、各ソースの配信開始日で下限を切る
+    def _sel(series_list: list[dict]) -> list[dict]:
+        """only 指定時は対象 code だけへ絞る（未指定ならそのまま全件）。
+
+        群ごとに先に絞る。ESRI/IMF は 1 リクエストで全系列ぶんを取るため、ループ内スキップだけでは
+        重い fetch が残る＝リストを空にして丸ごと回避する。
+        """
+        if only_codes is None:
+            return series_list
+        return [s for s in series_list if s["code"] in only_codes]
+
+    today = date.today()
+    start = today - timedelta(days=int(years_back * 365.25))
+    # Yahoo 以外は市場系より長く遡る（四半期系列の zscore に ≥20 点を確保）。
+    long_start = today - timedelta(days=int(max(years_back, FRED_MIN_YEARS_BACK) * 365.25))
+    # GDELT / Wikimedia（#406）は各ソースの配信開始日で下限を切る
     # （それ以前を要求すると GDELT は "Invalid query start date" を返す）。
-    d1_gdelt   = max(fred_start.strftime("%Y%m%d") + "000000", GDELT_START)
-    d2_gdelt   = today.strftime("%Y%m%d") + "000000"
-    d1_wiki    = max(fred_start.strftime("%Y%m%d"), WIKIMEDIA_START)
-    d2_wiki    = today.strftime("%Y%m%d")
-    total      = (
-        len(macro_list)
-        + (len(fred_list)  if FRED_API_KEY  else 0)
-        + len(boj_list)
-        + len(oecd_list)
-        + len(esri_list)
-        + len(imf_list)
-        + (len(estat_list) + len(estat_idx_list) if ESTAT_API_KEY else 0)
-        + len(gdelt_list)
-        + len(wiki_list)
-        + len(mof_list)
-    )
-    saved      = 0
+    gdelt_from = max(long_start.strftime("%Y%m%d") + "000000", GDELT_START)
+    wiki_from = max(long_start.strftime("%Y%m%d"), WIKIMEDIA_START)
+
+    fred = _Channel(
+        "FRED", _sel(FRED_SERIES) if FRED_API_KEY else [],
+        lambda session, s: fetch_fred_series(
+            session, s["fred_id"], long_start.strftime("%Y-%m-%d"), today.strftime("%Y-%m-%d"),
+            s.get("lag_days", 0)),
+        FRED_RATE_SLEEP)
+    boj = _Channel(
+        "BOJ", _sel(BOJ_SERIES),
+        lambda session, s: fetch_boj_series(
+            session, s["db"], s["boj_code"], long_start.strftime("%Y%m"), today.strftime("%Y%m"),
+            s.get("lag_days", 0), s.get("freq", "monthly")),
+        BOJ_RATE_SLEEP)
+    oecd = _Channel(
+        "OECD", _sel(OECD_SERIES),
+        lambda session, s: fetch_oecd_series(
+            session, s["dataflow"], s["series_key"], long_start.strftime("%Y-%m"), s.get("lag_days", 0)),
+        OECD_RATE_SLEEP)
+    estat = _Channel(
+        "e-Stat", _sel(ESTAT_SERIES) if ESTAT_API_KEY else [],
+        # @time は YYYYMM000000。
+        lambda session, s: fetch_estat_series(
+            session, s["stats_data_id"], s["cd_tab"], s["cd_cat01"], s["cd_area"],
+            long_start.strftime("%Y%m") + "000000", today.strftime("%Y%m") + "000000",
+            s.get("lag_days", 0)))
+    # 鉱工業指数は time 軸が連番コードで、日付の範囲を渡せない。
+    estat_index = _Channel(
+        "e-Stat-idx", _sel(ESTAT_INDEX_SERIES) if ESTAT_API_KEY else [],
+        lambda session, s: fetch_estat_index_series(
+            session, s["stats_data_id"], s["cd_cat01"], s.get("lag_days", 0)))
+    # 1系列＝1リクエストで全履歴が返る。レート制限（1req/5s）は fetch 側でもリトライする。
+    gdelt = _Channel(
+        "GDELT", _sel(GDELT_SERIES),
+        lambda session, s: fetch_gdelt_timeline(
+            session, s["query"], s["mode"], gdelt_from, today.strftime("%Y%m%d") + "000000"),
+        GDELT_RATE_SLEEP)
+    wikimedia = _Channel(
+        "Wikimedia", _sel(WIKIMEDIA_SERIES),
+        lambda session, s: fetch_wikimedia_pageviews(
+            session, s["articles"], wiki_from, today.strftime("%Y%m%d")),
+        WIKIMEDIA_RATE_SLEEP)
+
+    yahoo, esri, imf, mof = (_sel(g) for g in (MACRO_SERIES, ESRI_SERIES, IMF_SERIES, MOF_SERIES))
+    total = (sum(map(len, (yahoo, esri, imf, mof)))
+             + sum(len(ch.series) for ch in (fred, boj, oecd, estat, estat_index, gdelt, wikimedia)))
+    run = _MacroRun(db, total, on_progress, cancel_check)
 
     async with httpx.AsyncClient(timeout=60) as session:
-        for i, series in enumerate(macro_list, 1):
-            if cancel_check and cancel_check():
-                if on_progress:
-                    on_progress(i-1, total, "[マクロ収集] ユーザー停止")
-                return saved
-
-            # Yahoo Finance のみ。stooq フォールバックは #736 で撤去した（どの実行環境からも
-            # 取れず、ボット検証の HTML を 0 行として返して「データ無し」に化けていた）。
-            rows = await fetch_yahoo_history(session, series["yf_ticker"], d1, d2)
-            if on_progress:
-                on_progress(i-1, total, f"[マクロ {i}/{total}] {series['name']} (Yahoo Finance) 取得中")
-            if not rows:
-                if on_progress:
-                    on_progress(i, total, f"[マクロ {i}/{total}] {series['name']} データ無し")
-                continue
-
-            # 1〜2 日だけ跳んで戻る行は書かず、既に DB にあるその日の行も消す（#1283）。
-            # 弾くだけだと過去の晩に書いた行が残り続ける。消した日はログに出す（黙って消さない）。
-            rows, spikes = drop_isolated_spikes(rows)
-            if spikes:
-                spike_dates = [r["trade_date"] for r in spikes]
-                n_del = (db.query(MacroData)
-                         .filter(MacroData.series_code == series["code"],
-                                 MacroData.trade_date.in_(spike_dates))
-                         .delete(synchronize_session=False))
-                log.warning(f"[マクロ] {series['code']}（{series['yf_ticker']}）: 前後の日から"
-                    f" {MACRO_SPIKE_RATIO:g} 倍以上離れて戻る {len(spikes)} 日を書かない"
-                    f"（{', '.join(spike_dates)}・DB から {n_del} 行を消した・#1283）")
-
-            # 系列単位のバルク upsert（(series_code, trade_date) 競合で最新値上書き）。
-            # 旧実装は行ごとに INSERT/UPDATE を発行していたが N+1 解消のため 1 文に圧縮。
-            vals = [{
-                "series_code": series["code"],
-                "series_name": series["name"],
-                "category":    series["category"],
-                "trade_date":  r["trade_date"],
-                "open": r["open"], "high": r["high"], "low": r["low"],
-                "close": r["close"], "volume": r["volume"],
-            } for r in rows]
-            n = upsert_macro_batch(db, vals)
-            db.commit()
-            saved += n
-            if on_progress:
-                on_progress(i, total, f"[マクロ {i}/{total}] {series['name']}: {n}件処理")
-
-        # ── FRED 収集（FRED_API_KEY が設定されている場合のみ）──────────────────
+        if not await _collect_yahoo(run, session, yahoo, start.strftime("%Y%m%d"), today.strftime("%Y%m%d")):
+            return run.saved
         if not FRED_API_KEY:
-            if on_progress:
-                on_progress(len(macro_list), total, "[FRED] FRED_API_KEY 未設定のためスキップ")
-        else:
-            base_i = len(macro_list)
-            for j, series in enumerate(fred_list, 1):
-                idx = base_i + j
-                if cancel_check and cancel_check():
-                    if on_progress:
-                        on_progress(idx - 1, total, "[マクロ収集] ユーザー停止")
-                    return saved
-
-                if on_progress:
-                    on_progress(idx - 1, total, f"[FRED {j}/{len(fred_list)}] {series['name']} 取得中")
-                rows = await fetch_fred_series(
-                    session, series["fred_id"], d1_iso, d2_iso, series.get("lag_days", 0)
-                )
-                await asyncio.sleep(FRED_RATE_SLEEP)
-
-                if not rows:
-                    if on_progress:
-                        on_progress(idx, total, f"[FRED {j}/{len(fred_list)}] {series['name']} データ無し")
-                    continue
-
-                vals = [{
-                    "series_code": series["code"],
-                    "series_name": series["name"],
-                    "category":    series["category"],
-                    "trade_date":  r["trade_date"],
-                    "open": r["open"], "high": r["high"], "low": r["low"],
-                    "close": r["close"], "volume": r["volume"],
-                } for r in rows]
-                n = upsert_macro_batch(db, vals)
-                db.commit()
-                saved += n
-                if on_progress:
-                    on_progress(idx, total, f"[FRED {j}/{len(fred_list)}] {series['name']}: {n}件処理")
-
-        # ── 日銀 収集（認証不要・常時）──────────────────────────────────────────
-        boj_base_i = len(macro_list) + (len(fred_list) if FRED_API_KEY else 0)
-        for k, series in enumerate(boj_list, 1):
-            idx = boj_base_i + k
-            if cancel_check and cancel_check():
-                if on_progress:
-                    on_progress(idx - 1, total, "[マクロ収集] ユーザー停止")
-                return saved
-
-            if on_progress:
-                on_progress(idx - 1, total, f"[BOJ {k}/{len(boj_list)}] {series['name']} 取得中")
-            rows = await fetch_boj_series(
-                session,
-                series["db"],
-                series["boj_code"],
-                d1_boj,
-                d2_boj,
-                series.get("lag_days", 0),
-                series.get("freq", "monthly"),
-            )
-            await asyncio.sleep(BOJ_RATE_SLEEP)
-
-            if not rows:
-                if on_progress:
-                    on_progress(idx, total, f"[BOJ {k}/{len(boj_list)}] {series['name']} データ無し")
-                continue
-
-            vals = [{
-                "series_code": series["code"],
-                "series_name": series["name"],
-                "category":    series["category"],
-                "trade_date":  r["trade_date"],
-                "open": r["open"], "high": r["high"], "low": r["low"],
-                "close": r["close"], "volume": r["volume"],
-            } for r in rows]
-            n = upsert_macro_batch(db, vals)
-            db.commit()
-            saved += n
-            if on_progress:
-                on_progress(idx, total, f"[BOJ {k}/{len(boj_list)}] {series['name']}: {n}件処理")
-
-        # ── OECD 収集（認証不要・常時）────────────────────────────────────────
-        oecd_base_i = boj_base_i + len(boj_list)
-        for q, series in enumerate(oecd_list, 1):
-            idx = oecd_base_i + q
-            if cancel_check and cancel_check():
-                if on_progress:
-                    on_progress(idx - 1, total, "[マクロ収集] ユーザー停止")
-                return saved
-
-            if on_progress:
-                on_progress(idx - 1, total, f"[OECD {q}/{len(oecd_list)}] {series['name']} 取得中")
-            rows = await fetch_oecd_series(
-                session,
-                series["dataflow"],
-                series["series_key"],
-                d1_oecd,
-                series.get("lag_days", 0),
-            )
-            await asyncio.sleep(OECD_RATE_SLEEP)
-
-            if not rows:
-                if on_progress:
-                    on_progress(idx, total, f"[OECD {q}/{len(oecd_list)}] {series['name']} データ無し")
-                continue
-
-            vals = [{
-                "series_code": series["code"],
-                "series_name": series["name"],
-                "category":    series["category"],
-                "trade_date":  r["trade_date"],
-                "open": r["open"], "high": r["high"], "low": r["low"],
-                "close": r["close"], "volume": r["volume"],
-            } for r in rows]
-            n = upsert_macro_batch(db, vals)
-            db.commit()
-            saved += n
-            if on_progress:
-                on_progress(idx, total, f"[OECD {q}/{len(oecd_list)}] {series['name']}: {n}件処理")
-
-        # ── 内閣府ESRI GDP需要項目 収集（認証不要・常時、1回のfetchで4系列取得）──────
-        esri_base_i = oecd_base_i + len(oecd_list)
-        if cancel_check and cancel_check():
-            if on_progress:
-                on_progress(esri_base_i, total, "[マクロ収集] ユーザー停止")
-            return saved
-
-        if esri_list and on_progress:
-            on_progress(esri_base_i, total, f"[ESRI 1/{len(esri_list)}] GDP需要項目CSV 取得中")
-        # 1 リクエストで 4 系列ぶんを取る＝ only で全系列が外れたら fetch ごと省く。
-        esri_cache = await fetch_esri_gdp_csv(session) if esri_list else {}
-        for r_i, series in enumerate(esri_list, 1):
-            idx = esri_base_i + r_i
-            if cancel_check and cancel_check():
-                if on_progress:
-                    on_progress(idx - 1, total, "[マクロ収集] ユーザー停止")
-                return saved
-
-            base_rows = esri_cache.get(series["esri_column"], [])
-            rows = _esri_apply_lag(base_rows, series.get("lag_days", 0))
-
-            if not rows:
-                if on_progress:
-                    on_progress(idx, total, f"[ESRI {r_i}/{len(esri_list)}] {series['name']} データ無し")
-                continue
-
-            vals = [{
-                "series_code": series["code"],
-                "series_name": series["name"],
-                "category":    series["category"],
-                "trade_date":  r["trade_date"],
-                "open": r["open"], "high": r["high"], "low": r["low"],
-                "close": r["close"], "volume": r["volume"],
-            } for r in rows]
-            n = upsert_macro_batch(db, vals)
-            db.commit()
-            saved += n
-            if on_progress:
-                on_progress(idx, total, f"[ESRI {r_i}/{len(esri_list)}] {series['name']}: {n}件処理")
-
-        # ── IMF WEO 見通し 収集（認証不要・常時、バックフィルは1回のfetchで全系列取得）──
-        imf_base_i = esri_base_i + len(esri_list)
-        if cancel_check and cancel_check():
-            if on_progress:
-                on_progress(imf_base_i, total, "[マクロ収集] ユーザー停止")
-            return saved
-
-        if imf_list and on_progress:
-            on_progress(imf_base_i, total, f"[IMF 1/{len(imf_list)}] WEO historical 取得中")
-        # ESRI と同型：バックフィルは 1 回の fetch で全系列ぶん取るので only で空なら省く。
-        imf_hist_cache = await fetch_imf_weo_historical(session) if imf_list else {}
-        for h_i, series in enumerate(imf_list, 1):
-            idx = imf_base_i + h_i
-            if cancel_check and cancel_check():
-                if on_progress:
-                    on_progress(idx - 1, total, "[マクロ収集] ユーザー停止")
-                return saved
-
-            hist_rows = imf_hist_cache.get(series["code"], [])
-            current_rows = await fetch_imf_weo_current(session, series["indicator"])
-            rows = hist_rows + current_rows
-
-            if not rows:
-                if on_progress:
-                    on_progress(idx, total, f"[IMF {h_i}/{len(imf_list)}] {series['name']} データ無し")
-                continue
-
-            vals = [{
-                "series_code": series["code"],
-                "series_name": series["name"],
-                "category":    series["category"],
-                "trade_date":  r["trade_date"],
-                "open": r["open"], "high": r["high"], "low": r["low"],
-                "close": r["close"], "volume": r["volume"],
-            } for r in rows]
-            n = upsert_macro_batch(db, vals)
-            db.commit()
-            saved += n
-            if on_progress:
-                on_progress(idx, total, f"[IMF {h_i}/{len(imf_list)}] {series['name']}: {n}件処理")
-
-        # ── e-Stat 収集（ESTAT_API_KEY が設定されている場合のみ）────────────────
+            run.report("[FRED] FRED_API_KEY 未設定のためスキップ")
+        for ch in (fred, boj, oecd):
+            if not await _collect_channel(run, session, ch):
+                return run.saved
+        if not await _collect_esri(run, session, esri) or not await _collect_imf(run, session, imf):
+            return run.saved
         if not ESTAT_API_KEY:
-            if on_progress:
-                on_progress(total, total, "[e-Stat] ESTAT_API_KEY 未設定のためスキップ")
-        else:
-            estat_base_i = imf_base_i + len(imf_list)
-            for m, series in enumerate(estat_list, 1):
-                idx = estat_base_i + m
-                if cancel_check and cancel_check():
-                    if on_progress:
-                        on_progress(idx - 1, total, "[マクロ収集] ユーザー停止")
-                    return saved
+            run.report("[e-Stat] ESTAT_API_KEY 未設定のためスキップ", at=total)
+        for ch in (estat, estat_index, gdelt, wikimedia):
+            if not await _collect_channel(run, session, ch):
+                return run.saved
+        await _collect_mof(run, session, mof, start)
 
-                if on_progress:
-                    on_progress(idx - 1, total, f"[e-Stat {m}/{len(estat_list)}] {series['name']} 取得中")
-                rows = await fetch_estat_series(
-                    session,
-                    series["stats_data_id"],
-                    series["cd_tab"],
-                    series["cd_cat01"],
-                    series["cd_area"],
-                    d1_estat,
-                    d2_estat,
-                    series.get("lag_days", 0),
-                )
-
-                if not rows:
-                    if on_progress:
-                        on_progress(idx, total, f"[e-Stat {m}/{len(estat_list)}] {series['name']} データ無し")
-                    continue
-
-                vals = [{
-                    "series_code": series["code"],
-                    "series_name": series["name"],
-                    "category":    series["category"],
-                    "trade_date":  r["trade_date"],
-                    "open": r["open"], "high": r["high"], "low": r["low"],
-                    "close": r["close"], "volume": r["volume"],
-                } for r in rows]
-                n = upsert_macro_batch(db, vals)
-                db.commit()
-                saved += n
-                if on_progress:
-                    on_progress(idx, total, f"[e-Stat {m}/{len(estat_list)}] {series['name']}: {n}件処理")
-
-            # ── e-Stat 鉱工業指数（time 軸が連番コード・日付範囲パラメータ無し）────
-            estat_idx_base_i = estat_base_i + len(estat_list)
-            for p, series in enumerate(estat_idx_list, 1):
-                idx = estat_idx_base_i + p
-                if cancel_check and cancel_check():
-                    if on_progress:
-                        on_progress(idx - 1, total, "[マクロ収集] ユーザー停止")
-                    return saved
-
-                if on_progress:
-                    on_progress(idx - 1, total, f"[e-Stat-idx {p}/{len(estat_idx_list)}] {series['name']} 取得中")
-                rows = await fetch_estat_index_series(
-                    session,
-                    series["stats_data_id"],
-                    series["cd_cat01"],
-                    series.get("lag_days", 0),
-                )
-
-                if not rows:
-                    if on_progress:
-                        on_progress(idx, total, f"[e-Stat-idx {p}/{len(estat_idx_list)}] {series['name']} データ無し")
-                    continue
-
-                vals = [{
-                    "series_code": series["code"],
-                    "series_name": series["name"],
-                    "category":    series["category"],
-                    "trade_date":  r["trade_date"],
-                    "open": r["open"], "high": r["high"], "low": r["low"],
-                    "close": r["close"], "volume": r["volume"],
-                } for r in rows]
-                n = upsert_macro_batch(db, vals)
-                db.commit()
-                saved += n
-                if on_progress:
-                    on_progress(idx, total, f"[e-Stat-idx {p}/{len(estat_idx_list)}] {series['name']}: {n}件処理")
-
-        # ── GDELT 収集（認証不要・常時・#406）───────────────────────────────────
-        # 1系列＝1リクエストで全履歴が返る。レート制限（1req/5s）は fetch 側でリトライ、
-        # 系列間にも GDELT_RATE_SLEEP を挟む。
-        gdelt_base_i = (
-            imf_base_i + len(imf_list)
-            + (len(estat_list) + len(estat_idx_list) if ESTAT_API_KEY else 0)
-        )
-        for g, series in enumerate(gdelt_list, 1):
-            idx = gdelt_base_i + g
-            if cancel_check and cancel_check():
-                if on_progress:
-                    on_progress(idx - 1, total, "[マクロ収集] ユーザー停止")
-                return saved
-
-            if on_progress:
-                on_progress(idx - 1, total, f"[GDELT {g}/{len(gdelt_list)}] {series['name']} 取得中")
-            rows = await fetch_gdelt_timeline(
-                session, series["query"], series["mode"], d1_gdelt, d2_gdelt
-            )
-            await asyncio.sleep(GDELT_RATE_SLEEP)
-
-            if not rows:
-                if on_progress:
-                    on_progress(idx, total, f"[GDELT {g}/{len(gdelt_list)}] {series['name']} データ無し")
-                continue
-
-            vals = [{
-                "series_code": series["code"],
-                "series_name": series["name"],
-                "category":    series["category"],
-                "trade_date":  r["trade_date"],
-                "open": r["open"], "high": r["high"], "low": r["low"],
-                "close": r["close"], "volume": r["volume"],
-            } for r in rows]
-            n = upsert_macro_batch(db, vals)
-            db.commit()
-            saved += n
-            if on_progress:
-                on_progress(idx, total, f"[GDELT {g}/{len(gdelt_list)}] {series['name']}: {n}件処理")
-
-        # ── Wikimedia Pageviews 収集（認証不要・常時・#406）──────────────────────
-        wiki_base_i = gdelt_base_i + len(gdelt_list)
-        for w, series in enumerate(wiki_list, 1):
-            idx = wiki_base_i + w
-            if cancel_check and cancel_check():
-                if on_progress:
-                    on_progress(idx - 1, total, "[マクロ収集] ユーザー停止")
-                return saved
-
-            if on_progress:
-                on_progress(idx - 1, total,
-                            f"[Wikimedia {w}/{len(wiki_list)}] {series['name']} 取得中")
-            rows = await fetch_wikimedia_pageviews(
-                session, series["articles"], d1_wiki, d2_wiki
-            )
-            await asyncio.sleep(WIKIMEDIA_RATE_SLEEP)
-
-            if not rows:
-                if on_progress:
-                    on_progress(idx, total,
-                                f"[Wikimedia {w}/{len(wiki_list)}] {series['name']} データ無し")
-                continue
-
-            vals = [{
-                "series_code": series["code"],
-                "series_name": series["name"],
-                "category":    series["category"],
-                "trade_date":  r["trade_date"],
-                "open": r["open"], "high": r["high"], "low": r["low"],
-                "close": r["close"], "volume": r["volume"],
-            } for r in rows]
-            n = upsert_macro_batch(db, vals)
-            db.commit()
-            saved += n
-            if on_progress:
-                on_progress(idx, total,
-                            f"[Wikimedia {w}/{len(wiki_list)}] {series['name']}: {n}件処理")
-
-        # ── 財務省 国債金利 収集（認証不要・常時・#458）────────────────────────
-        # 全期間版は月次更新で当月分を含まないため、**初回だけ全期間版で埋め、以降は
-        # 当月版で差分**を取る。判定は「DB の最古 trade_date が要求窓の起点より新しいか」
-        # ＝years_back を伸ばしたときも自然に埋め直しが走る（件数0固定の判定にしない）。
-        mof_base_i = wiki_base_i + len(wiki_list)
-        for f_i, series in enumerate(mof_list, 1):
-            idx = mof_base_i + f_i
-            if cancel_check and cancel_check():
-                if on_progress:
-                    on_progress(idx - 1, total, "[マクロ収集] ユーザー停止")
-                return saved
-
-            existing_min = (
-                db.query(sqla_func.min(MacroData.trade_date))
-                .filter(MacroData.series_code == series["code"]).scalar()
-            )
-            need_full = existing_min is None or existing_min > start.isoformat()
-            if on_progress:
-                on_progress(idx - 1, total,
-                            f"[MOF {f_i}/{len(mof_list)}] {series['name']} "
-                            f"{'全期間版' if need_full else '当月版'} 取得中")
-            # 全期間版は**月次更新で当月分を含まない**ため、初回は当月版も併せて取る
-            # （そうしないと初回収集直後だけ最大1か月ぶん古いまま＝鮮度ゲートが鳴る）。
-            rows = await fetch_mof_jgb_csv(session, series["mof_column"], full=need_full)
-            if need_full:
-                rows = rows + await fetch_mof_jgb_csv(
-                    session, series["mof_column"], full=False)
-            # 基準日は観測日そのもの。公表は翌営業日なので lag_days 分だけ後ろへ寄せて
-            # 「この日には知れた値」へ正規化する（ESRI と同じ扱い・ADR-0028）。
-            rows = _esri_apply_lag(rows, series.get("lag_days", 0))
-
-            if not rows:
-                if on_progress:
-                    on_progress(idx, total,
-                                f"[MOF {f_i}/{len(mof_list)}] {series['name']} データ無し")
-                continue
-
-            vals = [{
-                "series_code": series["code"],
-                "series_name": series["name"],
-                "category":    series["category"],
-                "trade_date":  r["trade_date"],
-                "open": r["open"], "high": r["high"], "low": r["low"],
-                "close": r["close"], "volume": r["volume"],
-            } for r in rows]
-            n = upsert_macro_batch(db, vals)
-            db.commit()
-            saved += n
-            if on_progress:
-                on_progress(idx, total,
-                            f"[MOF {f_i}/{len(mof_list)}] {series['name']}: {n}件処理")
-
-    return saved
+    return run.saved
