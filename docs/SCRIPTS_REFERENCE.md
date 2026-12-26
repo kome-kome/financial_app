@@ -84,6 +84,7 @@
 | [`scripts/refetch_financials.py`](#scriptsrefetch_financialspy) | ユーティリティ |
 | [`scripts/check_nightly_collect.py`](#scriptscheck_nightly_collectpy) | ユーティリティ |
 | [`scripts/_textwidth.py`](#scripts_textwidthpy) | ユーティリティ |
+| [`scripts/_ic_report.py`](#scripts_ic_reportpy) | ユーティリティ |
 | [`run_watchdog.ps1`](#run_watchdogps1) | ユーティリティ |
 | [`scripts/install_watchdog_task.ps1`](#scriptsinstall_watchdog_taskps1) | ユーティリティ |
 | [`scripts/batch_common.py`](#scriptsbatch_commonpy) | ユーティリティ |
@@ -645,6 +646,12 @@ NUTS 軌道長（`max_tree_depth`）× `target_accept` の格子ドライバ（I
 端末の表示幅（`f"{s:<14}"` は文字数で数えるので全角混じりだと列が崩れる）。**East Asian Width の Ambiguous は端末依存**（cp932 コンソールで2幅・UTF-8 の Windows Terminal で1幅）なので、`display_width(s, ambiguous=1|2)` として**呼び出し側が決める**。寄せる前は `check_batch_freshness`（`"FWA"`）と `preset_ic_gate`（`"WF"`）が同じ2行を各自で持ち、**Ambiguous の扱いだけが割れていた**——列がわずかにずれるだけなので失敗としては現れない（#623 と同型）
 
 種別: ユーティリティ ／ 依存先: —
+
+## `scripts/_ic_report.py`
+
+計測の道具（`*_bakeoff.py`・`*_gate.py`・`measure_*.py`）が共有する、結果の表示の部品。`fmt_sig` は対比較の検定 1 本を 1 行にし、`sign_verdict` は判定を `+` / `-` / `0` で返し、`months_between` は年月の差を返す。守ること: **区間の水準の文字は、計算に使った `sig["alpha"]` から作る**（`95%CI` と直書きしない。判定に使う α とは別の値になりうる。`tests/test_ic_report.py` が直書きを止める）／**`alpha` の無い結果は 95% とみなさず落とす**／**道具ごとに規則が違う判定の関数（`decide` など）はここへまとめない**。1 本にする前は 6 通りあり、`sell_mu_source_bakeoff` だけが 97.5% の区間を「95%CI」と出し、その表が事前登録の結果と ADR-0076 へ写っていた
+
+種別: ユーティリティ ／ 依存先: model_stats.py
 
 ## `run_watchdog.ps1`
 

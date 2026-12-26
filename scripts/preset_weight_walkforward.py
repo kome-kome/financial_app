@@ -63,9 +63,10 @@ from plugins.recommend import PRESETS, standardize_metric   # noqa: E402
 from plugins.utils import PREPROCESS_VERSION   # noqa: E402
 from scripts.preset_ic_gate import (   # noqa: E402
     DEFAULT_MIN_COMPANIES, DEFAULT_N_BOOT,
-    _panel_rows, build_view_stats, fmt_sig, gap_coverage_summary, ic_series, load_panel,
+    _panel_rows, build_view_stats, gap_coverage_summary, ic_series, load_panel,
     panel_info, print_gap_summary, print_panel_info,
 )
+from scripts._ic_report import fmt_sig   # noqa: E402
 from scripts._textwidth import pad as _pad   # noqa: E402
 
 _OUT_DIR = Path(__file__).resolve().parent / ".cache"
@@ -361,7 +362,7 @@ def print_preset(name: str, res: dict, alpha: float, p_floor: float) -> None:
     if res["n_failed"]:
         print(f"  !! 未収束の月 {res['n_failed']} 件を OOF 系列から外した（静的で埋めない）",
               flush=True)
-    print(f"  wf - static: {fmt_sig(res['significance'], alpha, p_floor)}", flush=True)
+    print(f"  wf - static: {fmt_sig(res['significance'], alpha, p_floor=p_floor)}", flush=True)
     final = res["final"]
     print(f"  final weights (train months={final['n_train']} success={final['success']} "
           f"surrogate {final['static_objective']:+.4f} -> {final['train_objective']:+.4f}):",

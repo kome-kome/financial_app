@@ -135,6 +135,7 @@ from plugins.sell_ranking import n_to_sell  # noqa: E402
 from portfolio_ledger import BENCHMARK_SERIES  # noqa: E402
 from scripts import prereg  # noqa: E402
 from scripts._cache import set_refresh  # noqa: E402
+from scripts._ic_report import months_between  # noqa: E402
 from scripts.ensemble_base_bakeoff import _load_panel, _run_config  # noqa: E402
 from scripts.sell_mu_source_bakeoff import (  # noqa: E402
     BASES, CANDIDATE, M4_BASES_CAVEAT, SELL_S2, SHORT, buy_scores, candidate_on_common, common_to_dicts,
@@ -329,12 +330,6 @@ class PriceBook:
         if c1 is None:
             return None, False
         return c1 / c0 - 1.0, stale1
-
-
-def months_between(ym0: str, ym1: str) -> int:
-    y0, m0 = map(int, ym0.split("-"))
-    y1, m1 = map(int, ym1.split("-"))
-    return (y1 - y0) * 12 + (m1 - m0)
 
 
 def tie_order(ym: str, ec: str) -> bytes:

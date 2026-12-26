@@ -58,6 +58,7 @@ from plugins.macro_snapshots import (  # noqa: E402
     HORIZON_WEEKS, OPERATIONAL_TOP_K, _add_days, in_layer_short_side, month_end_indices, oof_backtest,
 )
 from scripts import prereg  # noqa: E402
+from scripts._ic_report import sign_verdict  # noqa: E402
 
 PREREG = "docs/prereg/label-audit.md"
 _OUT = ROOT / "scripts" / ".cache" / "label_audit.json"
@@ -365,13 +366,6 @@ def in_layer_means(preds: dict, y: dict) -> dict:
     return {name: res["by_condition"][name]["mean"] for name in BASES}
 
 
-def _verdict(sig: dict | None) -> str:
-    """対比較の判定: "+"（正に有意）/ "-"（負に有意）/ "0"（有意でない・検定が出ない）。"""
-    if not sig or not sig.get("significant"):
-        return "0"
-    return "+" if sig["mean"] > 0 else "-"
-
-
 def _top_k_diff(a: dict, b: dict) -> float | None:
     """上位10社超過の期別系列の差 a − b の、両側に共通する期での平均。"""
     sa = (a.get("top_k_excess_return_by_period") or {}).get(str(TOP_K)) or {}
@@ -388,7 +382,7 @@ def dividend_decision(price_only: dict, total: dict) -> dict:
     for series in PRIMARY_SERIES:
         sp = paired_ic_significance(price_only[a].get(series) or {}, price_only[b].get(series) or {}, alpha=ALPHA)
         st = paired_ic_significance(total[a].get(series) or {}, total[b].get(series) or {}, alpha=ALPHA)
-        vp, vt = _verdict(sp), _verdict(st)
+        vp, vt = sign_verdict(sp), sign_verdict(st)
         tests[series] = {"price_only": sp, "total": st, "verdict_price_only": vp, "verdict_total": vt,
                          "flipped": vp != vt}
         flip_i = flip_i or vp != vt

@@ -71,6 +71,7 @@ from plugins.recommend import (   # noqa: E402
 from plugins.utils import PREPROCESS_VERSION, fit_zscore_stats   # noqa: E402
 from recommend_factor_premia import build_period_panel   # noqa: E402
 from scripts._cache import cached   # noqa: E402
+from scripts._ic_report import fmt_sig   # noqa: E402
 from scripts._textwidth import display_width as _w, pad as _pad   # noqa: E402
 
 _OUT_DIR = Path(__file__).resolve().parent / ".cache"
@@ -313,17 +314,6 @@ def collect_weights(db, args) -> dict:
 
 # ── 出力 ──────────────────────────────────────────────────────────────────
 
-def fmt_sig(sig, alpha: float, p_floor: float) -> str:
-    if not sig:
-        return "n/a (common periods < 2)"
-    p = sig.get("p_value")
-    star = "SIG" if (p is not None and p < alpha) else "ns"
-    # p 値は bootstrap_mean_ci が 4 桁へ丸めて返すので、下限も同じ桁で比べる。
-    floor_mark = " [p at floor]" if (p is not None and p <= round(p_floor, 4)) else ""
-    return (f"diff={sig['mean']:+.4f} 95%CI[{sig['ci_lo']:+.4f},{sig['ci_hi']:+.4f}] "
-            f"p={p:.4f} n={sig['n_common']} {star}(alpha={alpha:.4f}){floor_mark}")
-
-
 def report_rows(rows: list, max_missing: float) -> None:
     label_w = max([_w(r["label"]) for r in rows] + [_w("label")])
     print("")
@@ -470,23 +460,23 @@ def main() -> None:
             sigs[key] = sig
             if sig and sig.get("p_value") is not None and sig["p_value"] < alpha:
                 passed.append(key)
-            print(f"  {_pad(label, 46)} {fmt_sig(sig, alpha, p_floor)}", flush=True)
+            print(f"  {_pad(label, 46)} {fmt_sig(sig, alpha, p_floor=p_floor)}", flush=True)
     elif args.all_pairs:
         print(f"\n=== all pairs (Bonferroni alpha={alpha:.4f}, {n_tests} tests) ===",
               flush=True)
-        # 判定は下の自前の p < alpha（補正後）で行い、行の CI は他のモードと同じ 95% で出す
-        # （`fmt_sig` の表記）。matrix へ alpha を渡すと CI が補正後の幅になり表記とずれるので、
+        # 判定は下の自前の p < alpha（補正後）で行い、行の CI は他のモードと同じ 95% で出す。
+        # matrix へ alpha を渡すと、このモードの CI だけが補正後の幅になって並べて読めないので、
         # 補正なし・既定 alpha で呼ぶ（#741・ADR-0063。matrix の `significant` はここでは読まない）。
         matrix = significance_matrix(ic_by_label, correction="none", n_boot=args.n_boot)
         for key, res in matrix["pairs"].items():
             sig = None if res.get("mean_diff") is None else {
                 "mean": res["mean_diff"], "ci_lo": res["ci_lo"], "ci_hi": res["ci_hi"],
-                "p_value": res["p_value"], "n_common": res["n_common"],
+                "p_value": res["p_value"], "n_common": res["n_common"], "alpha": matrix["alpha"],
             }
             sigs[key] = sig
             if sig and sig["p_value"] is not None and sig["p_value"] < alpha:
                 passed.append(key)
-            print(f"  {_pad(key, 46)} {fmt_sig(sig, alpha, p_floor)}", flush=True)
+            print(f"  {_pad(key, 46)} {fmt_sig(sig, alpha, p_floor=p_floor)}", flush=True)
     else:
         print(f"\n=== diff vs baseline {baseline!r} "
               f"(Bonferroni alpha={alpha:.4f}, {n_tests} tests) ===", flush=True)
@@ -499,7 +489,7 @@ def main() -> None:
             sigs[key] = sig
             if sig and sig.get("p_value") is not None and sig["p_value"] < alpha:
                 passed.append(key)
-            print(f"  {_pad(label, 46)} {fmt_sig(sig, alpha, p_floor)}", flush=True)
+            print(f"  {_pad(label, 46)} {fmt_sig(sig, alpha, p_floor=p_floor)}", flush=True)
 
     # 判定は符号ではなく補正後 α で書く（ADR-0028 規則2）。測れない重みが閾値を超えた行は
     # そもそも結論に載せない（rank-IC は出すが判定には使わない）。

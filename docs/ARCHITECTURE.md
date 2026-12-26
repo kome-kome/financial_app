@@ -1451,6 +1451,7 @@ graph TB
 | [`scripts/refetch_financials.py`](SCRIPTS_REFERENCE.md#scriptsrefetch_financialspy) | ユーティリティ | **誤った値の入った過去の財務行を、`doc_id` から書類を取り直して上書きする**（`python -m scripts.refetch_financials [--apply]`・#870・#858）。既定は試運転。`--clear-nonconsolidated` で連結を作る書類の単体の値で入った列を NULL へ戻す（#896）。 | collector_financials, collector_interim, database |
 | [`scripts/check_nightly_collect.py`](SCRIPTS_REFERENCE.md#scriptscheck_nightly_collectpy) | ユーティリティ | **夜間バッチの収集ログを晩ごとに並べて読む**（`python -m scripts.check_nightly_collect`・#556 / #620）。 | collector_utils.py, scripts/_textwidth.py |
 | [`scripts/_textwidth.py`](SCRIPTS_REFERENCE.md#scripts_textwidthpy) | ユーティリティ | 端末の表示幅（`f"{s:<14}"` は文字数で数えるので全角混じりだと列が崩れる）。 | — |
+| [`scripts/_ic_report.py`](SCRIPTS_REFERENCE.md#scripts_ic_reportpy) | ユーティリティ | 計測の道具が共有する結果の表示（検定 1 本を 1 行に・区間の水準は計算に使った値から作る）。 | model_stats.py |
 | [`run_watchdog.ps1`](SCRIPTS_REFERENCE.md#run_watchdogps1) | ユーティリティ | `scripts/check_batch_freshness.py` の薄い起動口（タスクスケジューラから呼ばれる）。 | scripts/check_batch_freshness.py |
 | [`scripts/install_watchdog_task.ps1`](SCRIPTS_REFERENCE.md#scriptsinstall_watchdog_taskps1) | ユーティリティ | watchdog をタスクスケジューラへ登録する（毎日 JST 20:00・上限15分・`LogonType S4U`）。 | run_watchdog.ps1 |
 | [`scripts/batch_common.py`](SCRIPTS_REFERENCE.md#scriptsbatch_commonpy) | ユーティリティ | **ローカル駆動バッチの共通骨格**（#504）。 | database, sysmem, batch_gate |

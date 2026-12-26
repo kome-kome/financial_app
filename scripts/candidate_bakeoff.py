@@ -142,6 +142,14 @@ def _thin(samples_by_ym: dict, meta_by_ym: dict, ids_by_ym: dict, stride: int) -
     return s2, m2, i2
 
 
+def _load_macro(db, prices_by_co: dict, macro_names: list) -> dict:
+    """マクロの断面をキャッシュ越しに読む。キーは系列名の集合だけで決まるので、同じ系列を使う計測どうしで共有される。"""
+    if not macro_names:
+        return {}
+    key = hashlib.md5(",".join(sorted(macro_names)).encode()).hexdigest()[:10]
+    return cached(f"bakeoff_macro_{key}", lambda: preload_macro(db, prices_by_co, macro_names))
+
+
 def _load_financials(db, use_cache: bool = True) -> tuple[dict, dict]:
     """financial_metrics / companies を軽量 namedtuple でキャッシュして返す。
 
@@ -191,10 +199,7 @@ def build_panel(db, args) -> tuple:
     print(f"fin_cos={len(fin_by_co)} companies={len(companies)} "
           f"value_asof={'on' if panel_inputs['value_sources'] is not None else 'off'}", flush=True)
 
-    mkey = hashlib.md5(",".join(sorted(macro_names)).encode()).hexdigest()[:10]
-    macro_cache = (cached(f"bakeoff_macro_{mkey}",
-                          lambda: preload_macro(db, prices_by_co, macro_names))
-                   if macro_names else {})
+    macro_cache = _load_macro(db, prices_by_co, macro_names)
     db.commit()   # 以降の CPU 計算中に読取トランザクションを残さない
 
     samples_by_ym, meta_by_ym, _current, feat_names, ids_by_ym = build_snapshots(

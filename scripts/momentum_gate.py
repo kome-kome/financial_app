@@ -630,7 +630,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import hashlib
 import json
 import math
 import statistics
@@ -671,7 +670,6 @@ from plugins.macro_snapshots import (  # noqa: E402
     log_market_cap_by_ym,
     neutralize_size_by_ym,
     oof_backtest,
-    preload_macro,
     quantile_period_ok,
     risk_by_ym,
     size_slope,
@@ -706,9 +704,11 @@ from plugins.model_candidates import (  # noqa: E402
     _purge_gap_months,
 )
 from plugins.utils import coerce_params, winsorize  # noqa: E402
-from scripts._cache import cached, set_refresh  # noqa: E402
+from scripts._cache import set_refresh  # noqa: E402
+from scripts._ic_report import fmt_sig  # noqa: E402
 from scripts.candidate_bakeoff import (  # noqa: E402
     _load_financials,
+    _load_macro,
     _load_prices,
     _thin,
     run_seeds,
@@ -1990,17 +1990,6 @@ def _row(o: dict) -> dict:
         "breakeven_bps":     o.get("breakeven_cost_bps"),
         "n_periods":         o.get("n_periods"),
     }
-
-
-def _fmt_sig(sig: dict | None, alpha: float = ALPHA) -> str:
-    """有意差の1行表示。**alpha は呼び出し側から渡す**（窓モードで検定数が変わるため）。"""
-    if not sig:
-        return "n/a (common test periods < 2)"
-    p = sig.get("p_value")
-    star = "SIG" if (p is not None and p < alpha) else "ns"
-    return (f"diff={sig['mean']:+.4f} 95%CI[{sig['ci_lo']:+.4f},{sig['ci_hi']:+.4f}] "
-            f"p={p if p is not None else float('nan'):.3f} n={sig['n_common']} "
-            f"{star}(alpha={alpha:.5f})")
 
 
 def macro_names_for(kind: str) -> list:
@@ -3876,10 +3865,7 @@ def main() -> None:
         # 部分集合だが、それに寄りかからず和集合を取る＝将来どちらかが増えても壊れない）。
         kinds = sorted({MODEL_SPECS[m][2] for m in models})
         macro_names = sorted({n for k in kinds for n in macro_names_for(k)})
-        mkey = hashlib.md5(",".join(macro_names).encode()).hexdigest()[:10]
-        macro_cache = (cached(f"bakeoff_macro_{mkey}",
-                              lambda: preload_macro(db, prices_by_co, macro_names))
-                       if macro_names else {})
+        macro_cache = _load_macro(db, prices_by_co, macro_names)
         db.commit()   # 以降の CPU 計算中に読取トランザクションを残さない（#411）
 
         # ── 1. 各条件 × 各パネル種別を構築し、母集団の差をそのまま現す ────────────
@@ -4499,7 +4485,7 @@ def main() -> None:
                 elif hit:
                     regressed.append(label)
                 print(f"  {MODEL_LABELS[model]:<18} {cond:<{cw}} {metric:<18} "
-                      f"{_fmt_sig(sig, alpha)}", flush=True)
+                      f"{fmt_sig(sig, alpha, alpha_digits=5)}", flush=True)
 
     # 選ぶ基準のモード（#1116）: 事前登録の判定と、参考の上位10社超過（検定しない・ADR-0069）。
     prereg_decision: dict | None = None

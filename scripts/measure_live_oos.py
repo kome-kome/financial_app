@@ -57,6 +57,7 @@ from plugins.macro_snapshots import (  # noqa: E402
     HORIZON_WEEKS, OPERATIONAL_TOP_K, _add_days, in_layer_short_side, oof_backtest,
 )
 from scripts import prereg  # noqa: E402
+from scripts._ic_report import sign_verdict  # noqa: E402
 from scripts.index_exposure import MODEL_SOURCES  # noqa: E402
 from scripts.measure_label_audit import ENDED_MARGIN_DAYS  # noqa: E402
 
@@ -306,12 +307,6 @@ def score_variant(preds: dict, px: dict, snapshot_dates: Sequence[str], horizon_
 
 # ── 判定 ────────────────────────────────────────────────────────────────────────
 
-def _verdict(sig: Optional[dict]) -> str:
-    if not sig or not sig.get("significant"):
-        return "0"
-    return "+" if sig["mean"] > 0 else "-"
-
-
 def decide(series_a: dict, series_b: dict) -> dict:
     """事前登録 §4 の判定。写した日が `JUDGE_FROM` 以降で両方に値がある写しを日付順に並べた最初の `N_JUDGE`
     本だけで、M-6 − M-2 の上位10社超過を対にして検定する（両側・α 0.05・成分 2 の EWC）。足りなければ検定しない。
@@ -328,7 +323,7 @@ def decide(series_a: dict, series_b: dict) -> dict:
     used = common[:N_JUDGE]
     sig = paired_ewc_significance({p: series_a[p] for p in used}, {p: series_b[p] for p in used},
                                   alpha=ALPHA, n_components=EWC_COMPONENTS, min_periods=N_JUDGE)
-    verdict = _verdict(sig)
+    verdict = sign_verdict(sig)
     decision = {"+": "m6_better", "-": "m2_better"}.get(verdict, "no_difference")
     return {**rule, "judged_on": used, "sig": sig, "verdict": verdict, "decision": decision}
 

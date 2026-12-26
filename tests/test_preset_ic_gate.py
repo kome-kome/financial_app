@@ -21,7 +21,7 @@ from plugins import execute_plugin
 from plugins.recommend import PRESETS, plugin
 from scripts.preset_ic_gate import (
     GAP_MAX_MEDIAN_SHRINK, GAP_MIN_PERIODS,
-    _panel_rows, build_view_stats, collect_weights, fmt_sig, gap_coverage_summary, ic_series,
+    _panel_rows, build_view_stats, collect_weights, gap_coverage_summary, ic_series,
     missing_weight_ratio, panel_info, score_period,
 )
 
@@ -285,23 +285,3 @@ class TestPanelInfo:
         info = panel_info({}, [])
         assert info["n_periods"] == 0
         assert info["first_ym"] is None
-
-
-# ── 判定表示 ─────────────────────────────────────────────────────────────
-
-class TestFmtSig:
-    def test_none_is_reported_as_na(self):
-        assert "n/a" in fmt_sig(None, 0.05, 0.001)
-
-    def test_p_at_bootstrap_floor_is_marked(self):
-        """p の下限は 2/(n_boot+1)。「p=0.001 だから強い」と読まないための印。"""
-        sig = {"mean": 0.18, "ci_lo": 0.11, "ci_hi": 0.26, "p_value": 0.001, "n_common": 61}
-        out = fmt_sig(sig, 0.0125, 2 / 2001)
-        assert "p at floor" in out
-        assert "SIG" in out
-
-    def test_not_significant_after_correction(self):
-        sig = {"mean": 0.01, "ci_lo": -0.02, "ci_hi": 0.04, "p_value": 0.478, "n_common": 61}
-        out = fmt_sig(sig, 0.0125, 2 / 2001)
-        assert "ns" in out
-        assert "p at floor" not in out
