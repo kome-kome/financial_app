@@ -370,10 +370,12 @@ DBテーブル定義・upsert。主要テーブル（Company / FinancialRecord /
 
 - **系列の一覧と本数を文書へ書き写さない**。正本は `SERIES_ANCHOR` に並ぶ系列の表で、`all_macro_series()` がまとめて返す。取得元の事情や、採らなかった系列の理由は、それぞれの表の注釈にある
 - **系列の群を足したら `SERIES_ANCHOR` へ 1 行足す**（`test_every_series_group_declares_anchor` が縛る）
+- **取得元を足すとき**: 1 系列 1 回の取得で済むなら、`collect_macro_data` の中の表へ `_Channel` を 1 行足す。まとめて取るなど形が違うもの（Yahoo・ESRI・IMF・財務省）は `_collect_*` を 1 本書く。進捗・停止・保存は `_MacroRun` に任せ、書き写さない
+- **取得の順番・待ち時間は、相手のレート制限への約束**。変えても例外は出ないので、`tests/test_collect_macro_flow.py` が並びを丸ごと縛る
 - **公表が遅れる系列は、`lag_days` で `trade_date` を後ろへずらす**（先読みを防ぐ・[GOTCHAS.md](GOTCHAS.md)「マクロ指標」）。起点の日が群ごとに違うので、`lag_days` の数字を群をまたいで比べない
 - **ニュースと閲覧数は、マクロに集約した系列だけを集める**。銘柄別の日次は年 370 MB になり、無料枠に入らない（[ADR-0024](adr/0024-news-tone-attention-macro-channel.md)）
 
-テストは `tests/test_collect_macro.py`・`tests/test_collect_mof_jgb.py`・`tests/test_macro_health.py`。
+テストは `tests/test_collect_macro.py`・`tests/test_collect_macro_flow.py`・`tests/test_collect_mof_jgb.py`・`tests/test_macro_health.py`。
 
 系列ごとの取得元の一覧と経緯は [MODULE_REFERENCE_HISTORY.md](archive/MODULE_REFERENCE_HISTORY.md#collector_pricespy) にある。
 
