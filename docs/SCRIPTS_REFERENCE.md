@@ -100,6 +100,7 @@
 | [`scripts/run_render_sync.py`](#scriptsrun_render_syncpy) | バッチ |
 | [`run_render_sync.ps1` / `scripts/install_render_sync_task.ps1`](#run_render_syncps1--scriptsinstall_render_sync_taskps1) | ユーティリティ |
 | [`scripts/run_daytime.py`](#scriptsrun_daytimepy) | バッチ |
+| [`scripts/daytime_jobs.py`](#scriptsdaytime_jobspy) | バッチ |
 | [`run_daytime.ps1` / `scripts/install_daytime_task.ps1`](#run_daytimeps1--scriptsinstall_daytime_taskps1) | ユーティリティ |
 | [`scripts/backup_push.py`](#scriptsbackup_pushpy) | ユーティリティ |
 | [`scripts/backup_restore.py`](#scriptsbackup_restorepy) | ユーティリティ |
@@ -853,7 +854,21 @@ macro_beta 専用タスクの登録（既定 毎月2日 JST 01:00・窓16時間�
 - 2026-09-08（初の実走）: `disclosures` 14.1分・4052件、`interim` 62.0分・新規0件（真因は #647）。`tune:macro_gbdt` は 179.4分・151候補を完走して `objective_value=0.2268`（同一パネルの champion 0.1442 から改善。`prev_objective_value=0.5068` はパネル世代が違うので比べない・[ADR-0047](adr/0047-tuning-gate-compares-on-one-panel.md)）
 - 2026-09-16: `interim` 64.6分・saved=3967・failed=0（H1 の `year=2026` が 298 → 3875行）。ZIP 失敗は成功した doc_id しか `skip_existing` に残らないので回すたび繰り返し、exit=0 なので失敗として現れない（#630）
 
-種別: バッチ ／ 依存先: scripts/batch_common.py, macro_beta_inference.py, hyperparameter_search.py
+種別: バッチ ／ 依存先: scripts/batch_common.py, scripts/daytime_jobs.py, macro_beta_inference.py, hyperparameter_search.py
+
+## `scripts/daytime_jobs.py`
+
+**日中枠で回せる仕事の一覧**（`run_daytime.JOBS` の実体）。キュー・暦・窓・起動の仕組み（`scripts/run_daytime.py`）と分けてある（2026-12-27）。一覧は計測を足すたびに伸び、仕組みは滅多に変わらないため。
+
+**守ること**
+
+- **仕事を足す・消す・`measured_min` を直すのはこのファイルだけ**。読む側は今までどおり `run_daytime.JOBS` を使う（計測の道具・`batch_status.py`・テスト）
+- **`run_daytime.py` を import しない**（向こうがここを読むので循環する）
+- 済んだ計測の仕事も残してある（回し直しに使う）。退役の基準は別の Issue で決める
+
+テストは `tests/test_run_daytime.py`。
+
+種別: バッチ ／ 依存先: scripts/batch_common.py
 
 ## `run_daytime.ps1` / `scripts/install_daytime_task.ps1`
 
