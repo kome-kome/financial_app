@@ -27,7 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from collector import (
     JQUANTS_MAX_CONSECUTIVE_FORBIDDEN,
-    JQuantsAccessError, JQuantsOutOfCoverage,
+    JQuantsAccessError, JQuantsOutOfCoverage, JQuantsRateLimited,
     backfill_historical_stock_prices_yahoo,
     backfill_weekly_history_yahoo,
     collect_stock_price_history_jquants,
@@ -695,6 +695,33 @@ class TestCollectJQuantsHistory:
         assert result["cancelled"] is False
         assert result["forbidden"] == result["days"] == 2
         assert result["all_forbidden"] is True
+
+    def test_429_day_is_counted_apart_from_a_holiday_and_collection_continues(self, db, make_company):
+        """取れなかった日を「非営業日」と記録しない。夜間は同じ窓を毎晩取り直すので、止めずに続ける。"""
+        self._add_company(db, make_company)
+        attempted, messages = [], []
+
+        async def fetch(session, api_key, date_str):
+            attempted.append(date_str)
+            if date_str == "2024-01-08":
+                raise JQuantsRateLimited(date_str)
+            return []
+
+        with patch("collector_prices._jquants_fetch_date", new=fetch), \
+             patch("collector_prices.trim_daily", return_value=0), \
+             patch("collector_prices._fetch_jquants_equity_master",
+                   new_callable=AsyncMock, return_value=(set(), None)), \
+             patch.dict(os.environ, {"JQUANTS_API_KEY": "test-key"}), \
+             patch("collector_prices.JQUANTS_RATE_SLEEP", 0):
+            result = asyncio.run(collect_stock_price_history_jquants(
+                db, date_from=date(2024, 1, 8), date_to=date(2024, 1, 9),
+                on_progress=lambda c, t, m: messages.append(m)))
+
+        assert attempted == ["2024-01-08", "2024-01-09"]
+        assert result["rate_limited"] == 1 and result["forbidden"] == 0
+        by_day = {d: m for d in attempted for m in messages if d in m}
+        assert "429" in by_day["2024-01-08"] and "非営業日" not in by_day["2024-01-08"]
+        assert "非営業日" in by_day["2024-01-09"]
 
     # ── 契約失効の分離と連続403の早期打ち切り・Issue #461 ──────────────────
     def _run_jq_window(self, db, fetch_mock, days: int):

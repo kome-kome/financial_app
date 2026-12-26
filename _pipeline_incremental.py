@@ -173,6 +173,9 @@ async def main():
                 f"{catchup_result.get('upserted', 0)}件 upsert"
                 + (f"・契約窓外 {catchup_result['out_of_coverage']}日"
                    if catchup_result.get("out_of_coverage") else "")
+                # 429 で取れなかった日。翌晩に同じ窓を取り直す（続くなら他の収集と重なっている）
+                + (f"・429 で取得できず {catchup_result['rate_limited']}日"
+                   if catchup_result.get("rate_limited") else "")
                 # スケール不一致で**書かなかった**行（#620）。急に増えたら、Yahoo が別の社の
                 # 調整を落とし始めた合図。**0 の晩も出す**（#775）＝記載の無い晩を「不明」と読める
                 + (f"・スケール不一致で不採用 {catchup_result['scale_mismatch']}行"

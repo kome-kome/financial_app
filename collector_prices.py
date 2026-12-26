@@ -33,7 +33,7 @@ from collector_utils import (
     BULK_UPDATE_CHUNK, DELISTED_RETRY_INTERVAL_DAYS, DELISTED_STALE_DAYS,
     HEAVY_STATEMENT_TIMEOUT, JQUANTS_BACKFILL_DAYS, JQUANTS_ENDPOINT,
     JQUANTS_MASTER_ENDPOINT, JQUANTS_MAX_CONSECUTIVE_FORBIDDEN, JQUANTS_RATE_SLEEP,
-    JQuantsAccessError, JQuantsOutOfCoverage, JST, LOCAL_STEP_ACCEPTED, LOCAL_STEP_RATIO,
+    JQuantsAccessError, JQuantsOutOfCoverage, JQuantsRateLimited, JST, LOCAL_STEP_ACCEPTED, LOCAL_STEP_RATIO,
     LOCAL_STEP_RETURN_BARS, MACRO_SPIKE_MAX_RUN,
     MACRO_SPIKE_NEIGHBOR_TOL, MACRO_SPIKE_RATIO, MARKET_CLOSE_JST, MAX_GAP_DAYS,
     NIGHTLY_PRICE_BREAK_PROBE_MONTHS, PRICE_BATCH_MAX_ATTEMPTS,
@@ -42,8 +42,8 @@ from collector_utils import (
     PRICE_COMMIT_BATCH, PRICE_REFRESH_TAIL_DAYS, PROGRESS_REPORT_BATCH,
     SCALE_BREAK_RATIO, SESSION_SANITY_DAYS, YAHOO_BACKFILL_PROGRESS_BATCH,
     YAHOO_STOCK_CONCURRENCY, YAHOO_STOCK_RATE_SLEEP, classify_jquants_forbidden,
-    first_scale_break, is_common_stock_code, is_scale_break, log, merge_with_anchor,
-    parse_jquants_coverage, same_price_scale, scale_keep_mask, yahoo_guard_kwargs,
+    fetch_jquants_pages, first_scale_break, is_common_stock_code, is_scale_break, log, merge_with_anchor,
+    same_price_scale, scale_keep_mask, yahoo_guard_kwargs,
     yahoo_ticker,
 )
 # 企業イベントの知識（公式 AdjFactor の判定・登録済みスピンオフ）は台帳が唯一の源（#746・ADR-0062）。
@@ -152,52 +152,12 @@ async def _price_collection_driver(db, batch_gen) -> tuple[bool, int]:
 
 
 async def _jquants_fetch_date(session: httpx.AsyncClient, api_key: str, date_str: str) -> list:
-    """date_str (YYYY-MM-DD) の全銘柄 OHLCV を返す（ページネーション対応）。
-    V2 API: x-api-key ヘッダーで認証。レスポンスキーは "data"、フィールドは O/H/L/C/Vo。
-    400 = 非営業日 → 空リストで正常終了。ただしボディにカバレッジ窓の文言があれば
-          契約窓の外側（過去側・エンバーゴ側の両端）→ JQuantsOutOfCoverage を送出（#462）。
-    403 = 契約失効／プラン対象外／URL 不在 → JQuantsAccessError を送出（#412・#461・#462）。
-    429 = レート制限 → 90秒待って1回だけ再試行。それでも429 なら skip。
+    """date_str (YYYY-MM-DD) の全銘柄 OHLCV を返す。フィールドは O/H/L/C/Vo と調整後の Adj*。
+
+    空リストは非営業日。取れなかったときの例外は `collector_utils.fetch_jquants_pages` の約束に従う。
     """
-    headers = {"x-api-key": api_key}
-    rows = []
-    pagination_key = None
-    while True:
-        params: dict = {"date": date_str}
-        if pagination_key:
-            params["pagination_key"] = pagination_key
-        r = await session.get(JQUANTS_ENDPOINT, headers=headers, params=params, timeout=30)
-        if r.status_code == 429:
-            # 指数バックオフは429リトライがクォータを浪費するため使わない。
-            # 90秒待って1回だけ再試行（60s ウィンドウが確実にリセットされる余裕）。
-            log.warning(f"J-Quants 429: {date_str} → 90秒後に再試行")
-            await asyncio.sleep(90)
-            r = await session.get(JQUANTS_ENDPOINT, headers=headers, params=params, timeout=30)
-            if r.status_code == 429:
-                log.error(f"J-Quants 429: {date_str} → 再試行も429、スキップ")
-                return []
-        if r.status_code == 403:
-            # 403 の3分類（契約失効／プラン対象外／URL 不在）はボディの文言でしか区別できない。
-            # どれも日付非依存なので呼び出し側は打ち切ってよい（#461・#462）。
-            body = r.text or ""
-            raise JQuantsAccessError(
-                date_str, reason=classify_jquants_forbidden(body), message=body[:200])
-        if r.status_code in (400, 404):
-            # 400 は「非営業日」と「契約窓の外側」の両方で返る。**同一視しない**（#462）:
-            # 窓外を祝日扱いにすると、エンバーゴにかかる約60営業日が 1日20秒を払いながら
-            # ログ上は祝日と区別できずに消える。窓が読めたら呼び出し側で以降をクリップする。
-            cover_from, cover_to = parse_jquants_coverage(r.text or "")
-            if cover_from:
-                raise JQuantsOutOfCoverage(date_str, cover_from, cover_to)
-            break  # 非営業日
-        r.raise_for_status()
-        data = r.json()
-        rows.extend(data.get("data", []))
-        pagination_key = data.get("pagination_key")
-        if not pagination_key:
-            break
-        await asyncio.sleep(JQUANTS_RATE_SLEEP)  # ページ間もレート制限を考慮
-    return rows
+    return await fetch_jquants_pages(session, api_key, JQUANTS_ENDPOINT, {"date": date_str},
+                                     label=date_str)
 
 
 async def _jquants_fetch_code(session: httpx.AsyncClient, api_key: str, code: str,
@@ -215,43 +175,11 @@ async def _jquants_fetch_code(session: httpx.AsyncClient, api_key: str, code: st
     分かっている。**逆に `AdjFactor` が持たない企業イベントもある**: 株式分配型スピンオフは
     公式が調整せず Yahoo が調整する（E02086・#568・`corporate_actions.SPINOFF_ADJUSTMENTS`）。
 
-    エラー処理は `_jquants_fetch_date` と同じ規約に揃える（429 は90秒待って1回だけ再試行・
-    403 は `classify_jquants_forbidden` で分類して送出・400 は窓外なら
-    `JQuantsOutOfCoverage`）。**揃えないと、片方だけ知っている失敗の形が出たときに
-    握りつぶす。**
+    空リストは該当なし（上場前・廃止後・J-Quants が扱わない市場）。取れなかったときの例外は
+    `collector_utils.fetch_jquants_pages` の約束に従う（日付単位の経路と同じ1本を通る）。
     """
-    headers = {"x-api-key": api_key}
-    rows: list = []
-    pagination_key = None
-    while True:
-        params: dict = {"code": code, "from": date_from, "to": date_to}
-        if pagination_key:
-            params["pagination_key"] = pagination_key
-        r = await session.get(JQUANTS_ENDPOINT, headers=headers, params=params, timeout=30)
-        if r.status_code == 429:
-            log.warning(f"J-Quants 429: {code} → 90秒後に再試行")
-            await asyncio.sleep(90)
-            r = await session.get(JQUANTS_ENDPOINT, headers=headers, params=params, timeout=30)
-            if r.status_code == 429:
-                log.error(f"J-Quants 429: {code} → 再試行も429、スキップ")
-                return []
-        if r.status_code == 403:
-            body = r.text or ""
-            raise JQuantsAccessError(
-                code, reason=classify_jquants_forbidden(body), message=body[:200])
-        if r.status_code in (400, 404):
-            cover_from, cover_to = parse_jquants_coverage(r.text or "")
-            if cover_from:
-                raise JQuantsOutOfCoverage(code, cover_from, cover_to)
-            break   # 該当なし（上場前・廃止後など）
-        r.raise_for_status()
-        data = r.json()
-        rows.extend(data.get("data", []))
-        pagination_key = data.get("pagination_key")
-        if not pagination_key:
-            break
-        await asyncio.sleep(JQUANTS_RATE_SLEEP)
-    return rows
+    return await fetch_jquants_pages(session, api_key, JQUANTS_ENDPOINT,
+                                     {"code": code, "from": date_from, "to": date_to}, label=code)
 
 
 async def _fetch_jquants_equity_master(session: httpx.AsyncClient, api_key: str) -> tuple:
@@ -402,6 +330,8 @@ async def collect_stock_price_history_jquants(
     # aborted_days: 連続 403 の早期打ち切りで**叩かずに飛ばした**日数（#461）
     # out_of_coverage: 契約窓の外側（400＋covers 文言）としてスキップした日数（#462）。
     #   403 とは別集合＝**平常運転**（無料プランのエンバーゴ・遡及上限）であり異常ではない。
+    # rate_limited: 90秒待った再試行でも 429 で**取れなかった**日数。夜間の catchup は同じ窓を毎晩
+    #   取り直すので翌晩に埋まるが、「非営業日」とは分けて数える。
     # scale_mismatch: AdjC が未調整 C と食い違うため**書かずに捨てた**行数（#620）。
     #   0 以外は異常ではなく「Yahoo と JPX で調整の中身が違う社が居る」という平常の観測。
     # scale_unknown: `C` が無く突き合わせられなかった行数。実 API は必ず返すので、
@@ -409,7 +339,7 @@ async def collect_stock_price_history_jquants(
     # spinoff_unadjusted: 登録済みスピンオフの権利落ち日より前の日付として**書かずに捨てた**
     #   行数（#651）。`AdjC == C` のまま scale_mismatch を素通りする行なので、別に数える。
     fetch_stats = {"forbidden": 0, "no_subscription": 0, "aborted_days": 0,
-                   "out_of_coverage": 0, "scale_mismatch": 0, "scale_unknown": 0,
+                   "out_of_coverage": 0, "rate_limited": 0, "scale_mismatch": 0, "scale_unknown": 0,
                    "spinoff_unadjusted": 0}
     # 捨てた社（行ではなく社で数えたいのでここに溜める）。件数はログと戻り値に必ず出す——
     # 弾いた社は「公式値による是正の機会を失う」側に倒れるので、黙って捨てると
@@ -512,6 +442,16 @@ async def collect_stock_price_history_jquants(
                 if on_progress:
                     on_progress(completed, total,
                                 f"[{completed}/{total}] {date_str} スキップ（403 {e.reason}）")
+                yield []
+                continue
+            except JQuantsRateLimited:
+                # 取れなかった日。空の日（非営業日）と同じ記録にしない。403 の連続ではないので数え直す。
+                fetch_stats["rate_limited"] += 1
+                consecutive_forbidden = 0
+                completed += 1
+                if on_progress:
+                    on_progress(completed, total,
+                                f"[{completed}/{total}] {date_str} 取得できず（429 レート制限）")
                 yield []
                 continue
             consecutive_forbidden = 0
@@ -628,6 +568,11 @@ async def collect_stock_price_history_jquants(
         log.info(
             f"J-Quants: {fetch_stats['out_of_coverage']}/{total}日を契約窓の外側としてスキップ"
         )
+    if fetch_stats["rate_limited"]:
+        log.warning(
+            f"J-Quants 429: {fetch_stats['rate_limited']}/{total}日を取得できなかった"
+            "（90秒待った再試行も 429）。その日の株価は公式値で上書きされていない"
+        )
     if fetch_stats["scale_mismatch"]:
         # 平常の観測（異常ではない）。ただし社数が増えたら「Yahoo が別の社の調整を
         # 落とし始めた」合図なので、代表コードまで出して追えるようにする（#620）。
@@ -730,6 +675,7 @@ async def collect_stock_price_history_jquants(
                 "no_subscription": fetch_stats["no_subscription"],
                 "aborted_days": fetch_stats["aborted_days"],
                 "out_of_coverage": fetch_stats["out_of_coverage"],
+                "rate_limited": fetch_stats["rate_limited"],
                 "scale_mismatch": fetch_stats["scale_mismatch"],
                 "scale_unknown": fetch_stats["scale_unknown"],
                 "scale_mismatch_companies": sorted(scale_mismatch_ecs),
@@ -743,6 +689,7 @@ async def collect_stock_price_history_jquants(
             "no_subscription": fetch_stats["no_subscription"],
             "aborted_days": fetch_stats["aborted_days"],
             "out_of_coverage": fetch_stats["out_of_coverage"],
+            "rate_limited": fetch_stats["rate_limited"],
             "scale_mismatch": fetch_stats["scale_mismatch"],
             "scale_unknown": fetch_stats["scale_unknown"],
             "scale_mismatch_companies": sorted(scale_mismatch_ecs),
@@ -1693,7 +1640,8 @@ async def _learn_jquants_coverage(session: httpx.AsyncClient, api_key: str) -> t
 
     今日の日付は必ずエンバーゴ内にあるので 400＋窓の文言が返る（#462）。窓を先に知って
     突合日を窓内へ絞ることで、窓外を叩いて JQUANTS_RATE_SLEEP をまるごと捨てるのを避ける。
-    文言が得られなければ (None, None)。契約失効等の 403 はそのまま送出する（打ち切り判断は上位）。
+    文言が得られなければ (None, None)。契約失効等の 403 と、取れなかった 429 はそのまま送出する
+    （打ち切り判断は上位）。
     """
     try:
         await _jquants_fetch_date(session, api_key, date.today().isoformat())
@@ -1756,6 +1704,10 @@ async def _probe_official_closes(db, session: httpx.AsyncClient, api_key: str,
             rows = await _jquants_fetch_date(session, api_key, d)
         except JQuantsOutOfCoverage:
             log.warning(f"突合日 {d} は契約窓の外側 → スキップ")
+            continue
+        except JQuantsRateLimited:
+            # 0銘柄の日として残すと「突合したが段差なし」に見える。日付ごと外す。
+            log.warning(f"突合日 {d} は 429 で取れなかった → この日を突合から外す")
             continue
         picked: dict = {}
         for q in rows:

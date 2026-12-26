@@ -17,8 +17,7 @@ from sqlalchemy import func as sqla_func
 from collector_utils import (
     log, JQUANTS_SUMMARY_ENDPOINT, JQUANTS_RATE_SLEEP,
     JQUANTS_BACKFILL_DAYS, JQUANTS_DISCLOSURE_DELAY_DAYS,
-    classify_jquants_forbidden, parse_jquants_coverage,
-    JQuantsAccessError, JQuantsOutOfCoverage,
+    fetch_jquants_pages, JQuantsAccessError, JQuantsOutOfCoverage, JQuantsRateLimited,
 )
 from collector_prices import _update_issued_shares
 from database import Company, StatementDisclosure, upsert_statement_disclosures
@@ -35,45 +34,13 @@ def _num(v) -> Optional[float]:
 
 
 async def _jquants_fetch_summary_date(session: httpx.AsyncClient, api_key: str, date_str: str) -> list:
-    """date_str (YYYY-MM-DD) の全銘柄・決算短信サマリーを返す（ページネーション対応）。
-    400 = 非営業日 → 空リストで正常終了。ボディにカバレッジ窓の文言があれば契約窓の外側
-          → JQuantsOutOfCoverage を送出（#462）。
-    403 = 契約失効／プラン対象外／URL 不在 → JQuantsAccessError を送出（#412・#461・#462）。
-    429 = レート制限 → 90秒待って1回だけ再試行。それでも429 なら skip。
+    """date_str (YYYY-MM-DD) の全銘柄・決算短信サマリーを返す。
+
+    空リストは開示の無い日。取れなかったときの例外は `collector_utils.fetch_jquants_pages` の約束に従う
+    （株価側と同じ1本を通る）。
     """
-    headers = {"x-api-key": api_key}
-    rows = []
-    pagination_key = None
-    while True:
-        params: dict = {"date": date_str}
-        if pagination_key:
-            params["pagination_key"] = pagination_key
-        r = await session.get(JQUANTS_SUMMARY_ENDPOINT, headers=headers, params=params, timeout=30)
-        if r.status_code == 429:
-            log.warning(f"J-Quants 429: {date_str} → 90秒後に再試行")
-            await asyncio.sleep(90)
-            r = await session.get(JQUANTS_SUMMARY_ENDPOINT, headers=headers, params=params, timeout=30)
-            if r.status_code == 429:
-                log.error(f"J-Quants 429: {date_str} → 再試行も429、スキップ")
-                return []
-        if r.status_code == 403:
-            # 株価側（collector_prices）と同じ3分類（#461・#462）。
-            body = r.text or ""
-            raise JQuantsAccessError(
-                date_str, reason=classify_jquants_forbidden(body), message=body[:200])
-        if r.status_code in (400, 404):
-            cover_from, cover_to = parse_jquants_coverage(r.text or "")
-            if cover_from:
-                raise JQuantsOutOfCoverage(date_str, cover_from, cover_to)
-            break   # 非営業日
-        r.raise_for_status()
-        data = r.json()
-        rows.extend(data.get("data", []))
-        pagination_key = data.get("pagination_key")
-        if not pagination_key:
-            break
-        await asyncio.sleep(JQUANTS_RATE_SLEEP)
-    return rows
+    return await fetch_jquants_pages(session, api_key, JQUANTS_SUMMARY_ENDPOINT, {"date": date_str},
+                                     label=date_str)
 
 
 def _row_to_record(row: dict, sec_to_edinet: dict) -> Optional[dict]:
@@ -135,6 +102,9 @@ async def collect_statement_disclosures(
     date_from 省略時: 差分収集（DB内の最新 disc_date から）。DB が空なら JQUANTS_BACKFILL_DAYS 分さかのぼる。
     date_to 省略時: 配信遅延境界（today - JQUANTS_DISCLOSURE_DELAY_DAYS）。それより新しい日付は指定しても
     切り詰める（無料プランでは常に空レスポンスのため無駄なリクエストを避ける）。
+
+    **429 で取れない日があったら、そこで止めて `JQuantsRateLimited` を送出する**（手前の日までの開示と株数は
+    保存した後）。次の日へ進むと、後の日の開示が入った時点で再開位置がその日を追い越し、二度と取りに行かない。
     """
     api_key = os.environ.get("JQUANTS_API_KEY", "")
     if not api_key:
@@ -175,6 +145,7 @@ async def collect_statement_disclosures(
     forbidden = 0         # 403（契約失効／プラン対象外／URL 不在）で読み飛ばした日数・#412/#462
     out_of_coverage = 0   # 400＋covers 文言＝契約窓の外側（平常運転）・#462
     shares_map: dict = {}  # sec_code → ShOutFY（新しい開示ほど後勝ち・#462）
+    rate_limited: Optional[JQuantsRateLimited] = None   # 429 で止まった日（後始末の後に送出する）
     last_req_time = 0.0
     cover_from = cover_to = None
     async with httpx.AsyncClient(timeout=60) as session:
@@ -227,6 +198,12 @@ async def collect_statement_disclosures(
                     on_progress(completed, total,
                                 f"[{completed}/{total}] {date_str} スキップ（403 {e.reason}）")
                 continue
+            except JQuantsRateLimited as e:
+                rate_limited = e
+                if on_progress:
+                    on_progress(completed, total,
+                                f"[中断] {date_str} を取得できず（429 レート制限）・{completed}/{total}日処理済み")
+                break
             completed += 1
 
             if not raw_rows:
@@ -264,6 +241,11 @@ async def collect_statement_disclosures(
     # （`_update_issued_shares` は companies を更新し、financial_records は NULL のみ補完）。
     if shares_map:
         _update_issued_shares(db, sec_to_edinet, shares_map)
+
+    if rate_limited is not None:
+        log.error(f"J-Quants 429: 会社予想の収集を {rate_limited.label} で止めた（{completed}/{total}日・"
+                  f"{upserted_total}件は保存済み）。次の収集は最後に入った開示の日から再開する")
+        raise rate_limited
 
     if on_progress:
         on_progress(total, total, f"[完了] {total}日処理・{upserted_total}件追加/更新")

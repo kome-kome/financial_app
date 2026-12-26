@@ -13,7 +13,7 @@ import pytest
 
 from collector_disclosures import (
     _num, _row_to_record, collect_statement_disclosures,
-    JQuantsAccessError, JQuantsOutOfCoverage,
+    JQuantsAccessError, JQuantsOutOfCoverage, JQuantsRateLimited,
 )
 from database import StatementDisclosure
 
@@ -222,6 +222,40 @@ class TestCollectStatementDisclosures:
             self._collect_with_fetch(
                 db, _fetch, date_from=date(2024, 5, 6), date_to=date(2024, 5, 8),
             )
+
+
+    def test_429_stops_there_and_keeps_what_was_collected(self, db, make_company):
+        """取れない日で止め、手前の日の開示と株数は保存してから失敗にする。
+
+        次の日へ進むと、後の日の開示が入った時点で再開位置（最新の disc_date）が取れなかった日を
+        追い越し、その日の開示は二度と入らない。
+        """
+        from database import Company
+        db.add(make_company(edinet_code="E00001", sec_code="7203", name="トヨタ自動車"))
+        db.commit()
+        attempted, down = [], True
+
+        async def _fetch(session, api_key, date_str):
+            attempted.append(date_str)
+            if down and date_str == "2024-05-08":
+                raise JQuantsRateLimited(date_str)
+            return [_sample_row(DiscNo=date_str, DiscDate=date_str,
+                                ShOutFY=f"{int(date_str[-2:])}000000")]
+
+        with pytest.raises(JQuantsRateLimited, match="2024-05-08"):
+            self._collect_with_fetch(
+                db, _fetch, date_from=date(2024, 5, 6), date_to=date(2024, 5, 10))
+
+        def saved():
+            return sorted(r.disc_date for r in db.query(StatementDisclosure).all())
+        assert attempted == ["2024-05-06", "2024-05-07", "2024-05-08"]
+        assert saved() == ["2024-05-06", "2024-05-07"]
+        assert db.query(Company).one().issued_shares == 7000000.0
+
+        # 次の回は最後に入った日から再開し、止まった日が埋まる
+        down = False
+        self._collect_with_fetch(db, _fetch, date_to=date(2024, 5, 10))
+        assert saved() == ["2024-05-06", "2024-05-07", "2024-05-08", "2024-05-09", "2024-05-10"]
 
 
 class TestIssuedSharesFromSummary:

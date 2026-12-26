@@ -37,6 +37,7 @@ from collector_prices import (            # noqa: E402
 )
 from collector_utils import (             # noqa: E402
     JQuantsOutOfCoverage,
+    JQuantsRateLimited,
     is_common_stock_code,
 )
 from corporate_actions import (           # noqa: E402
@@ -141,6 +142,24 @@ class TestProbeOfficialCloses:
 
         assert "2023-01-06" not in out
         assert out["2025-01-10"]["E00001"] == 500.0
+
+
+    def test_rate_limited_date_is_dropped_not_recorded_as_empty(self, db, make_company):
+        """429 の日を0銘柄の日として残すと、「突合したが段差なし」と区別できない。"""
+        db.add(make_company(edinet_code="E00001", sec_code="1001"))
+        db.commit()
+
+        async def fetch(session, api_key, date_str):
+            if date_str == "2025-01-10":
+                raise JQuantsRateLimited(date_str)
+            return [{"Code": "10010", "Date": date_str, "AdjC": 500.0}]
+
+        with patch("collector_prices._jquants_fetch_date", new=fetch):
+            with patch("collector_prices.JQUANTS_RATE_SLEEP", 0):
+                out = asyncio.run(_probe_official_closes(
+                    db, None, "key", ["2025-01-10", "2025-02-14"]))
+
+        assert out == {"2025-02-14": {"E00001": 500.0}}
 
 
 class TestPickProbeDates:

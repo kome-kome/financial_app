@@ -1328,7 +1328,7 @@ graph TB
 | `sysmem.py` | バックエンド | プロセスツリーの常駐メモリと物理メモリ、全プロセスの CPU 時間の実測の唯一の源（Windows は ctypes・Linux は `/proc`）。[詳細](MODULE_REFERENCE.md#sysmempy) | （標準ライブラリのみ） |
 | `jax_import_guard.py` | バックエンド | Smart App Control が GPU 専用の jaxlib 拡張を遮断しても、CPU の jax を立ち上げる import ガード。[詳細](MODULE_REFERENCE.md#jax_import_guardpy) | （標準ライブラリのみ） |
 | `collector.py` | バックエンド | **オーケストレータ＋後方互換の再エクスポート層**。CLI エントリ（`python collector.py ...`）を保持し、責務別5モジュールの全シンボルと `collector_interim.run_interim_collection` を再エクスポートする（`from collector import X` / `collector.X` は従来どおり）。実体は下記6ファイル | collector_utils/master/financials/prices/disclosures/interim |
-| `collector_utils.py` | バックエンド | 収集系共通の設定定数・ロガー・丸め許容 `rounding_tolerance`・例外文字列から API キーを消す `redact_secrets`。[詳細](MODULE_REFERENCE.md#collector_utilspy) | dotenv |
+| `collector_utils.py` | バックエンド | 収集系共通の設定定数・ロガー・J-Quants の取得 `fetch_jquants_pages`・丸め許容 `rounding_tolerance`・例外文字列から API キーを消す `redact_secrets`。[詳細](MODULE_REFERENCE.md#collector_utilspy) | dotenv |
 | `collector_master.py` | バックエンド | 企業・業種マスタの収集（EDINET の書類一覧の走査・JPX の業種と上場銘柄一覧の月次断面）。[詳細](MODULE_REFERENCE.md#collector_masterpy) | EDINET API, EDINET コードリスト, JPX, collector_utils |
 | `collector_financials.py` | バックエンド | XBRL 財務収集・パース・正規化（`parse_xbrl_csv` / `calc_derived` ほか）＋ CF/PL-BS 補完・再解析＋全件収集オーケストレーション（`run_full_collection` / `_phase_*`）。**派生指標・Zスコア・成長率・nc_ratio は永続化しない**（financial_metrics VIEW が担う）。`calc_derived` は free_cf/nonoperating_income の算出のみ残す | EDINET API, collector_utils, collector_master |
 | `collector_prices.py` | バックエンド | 株価（Yahoo / J-Quants）・市場データ・マクロ系列の収集と、週次株価の段差の検出・修復。[詳細](MODULE_REFERENCE.md#collector_pricespy) | J-Quants, Yahoo, FRED, 日銀API, OECD API, ESRI, IMF API, e-Stat, collector_utils, corporate_actions |
