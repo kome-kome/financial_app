@@ -650,7 +650,7 @@ NUTS 軌道長（`max_tree_depth`）× `target_accept` の格子ドライバ（I
 
 ## `scripts/_ic_report.py`
 
-計測の道具（`*_bakeoff.py`・`*_gate.py`・`measure_*.py`）が共有する、結果の表示の部品。`fmt_sig` は対比較の検定 1 本を 1 行にし、`sign_verdict` は判定を `+` / `-` / `0` で返し、`months_between` は年月の差を返す。守ること: **区間の水準の文字は、計算に使った `sig["alpha"]` から作る**（`95%CI` と直書きしない。判定に使う α とは別の値になりうる。`tests/test_ic_report.py` が直書きを止める）／**`alpha` の無い結果は 95% とみなさず落とす**／**道具ごとに規則が違う判定の関数（`decide` など）はここへまとめない**。1 本にする前は 6 通りあり、`sell_mu_source_bakeoff` だけが 97.5% の区間を「95%CI」と出し、その表が事前登録の結果と ADR-0076 へ写っていた
+計測の道具（`*_bakeoff.py`・`*_gate.py`・`measure_*.py`）が共有する、結果の表示の部品。`fmt_sig` は対比較の検定 1 本を 1 行にし、`sign_verdict` は判定を `+` / `-` / `0` で返し、`months_between` は年月の差を返す。守ること: **区間の水準の文字は、計算に使った `sig["alpha"]` から作る**（`95%CI` と直書きしない。判定に使う α とは別の値になりうる。`tests/test_ic_report.py` が直書きを止める）／**`alpha` の無い結果は 95% とみなさず落とす**／**道具ごとに規則が違う判定の関数（`decide` など）はここへまとめない**。1 本にする前は写しが 6 本あり、`sell_mu_source_bakeoff` だけが 97.5% の区間を「95%CI」と出し、その表が事前登録の結果と ADR-0076 へ写っていた
 
 種別: ユーティリティ ／ 依存先: model_stats.py
 
