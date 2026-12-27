@@ -507,7 +507,15 @@ pytest 回帰テスト（件数は書き写さない。数えるときは `pytes
 
 Windows ローカル開発用 tkinter ランチャー（uvicorn 起動 GUI）。ポート8000占有者を `/health` の `{"db": ...}` 応答で本アプリか識別し、別アプリ占有時は 8001〜 の空きポートへ退避起動。子プロセスへ `FINAPP_AUTO_SHUTDOWN=1` を設定しブラウザ切断（`/heartbeat` 途絶30秒・収集ジョブ実行中は保留）でサーバー自動停止＋ランチャーも自動クローズ。**接続先ラジオ（本番 / ローカル・#481 B-1）**を持ち、切り替えると `FINAPP_DB_TARGET` を変えてサーバーを入れ替える（世代番号 `state["gen"]` で旧監視スレッドが再起動を「停止検知」と誤表示しないようにする）。選択は永続化せず、毎回 `FINAPP_DB_TARGET`（未設定なら `local`＝正本）から始まる（#503 で既定を反転）。本番・CI からは未参照の独立ツール
 
-種別: ユーティリティ ／ 依存先: uvicorn
+**部品が止められた日は WSL2 で起動し直す**（2026-12-27・[ADR-0080](adr/0080-jax-jobs-run-in-wsl2-while-smart-app-control-stays-on.md) の追記）。Smart App Control が `psycopg2` の DLL を止めるとサーバーは起動直後に落ちる。
+
+- **順序**: いつも Windows で起動する → プロセスが落ち、`logs/server.log` に遮断の文言（`jax_import_guard.block_message()`）があるときだけ、WSL2 の venv（`batch_common.wsl_argv` / `wsl_env`）で1回だけ起動し直す。部品の名前では見分けない（止められる部品は日によって変わる）。遮断以外で落ちた回・WSL2 でも落ちた回は、理由の1行を窓に出してすぐ「起動失敗」にする
+- **停止は `batch_common.kill_tree`**: `wsl.exe` は子の `wsl.exe` を持つので、親だけ止めると Linux 側のサーバーが残る
+- **ポートの空きは bind でなく「つながる相手がいるか」で決める**（`_port_free`）: WSL2 のサーバーは、動いている間も Windows の bind が通り、止めた後は通信の名残で1分以上 bind が拒否される。bind で決めると、閉じて開き直すたびに 8001 へ逃げ、ブラウザに保存した入力（ポートごとに別）が消えて見える
+- **一度退避したら、その窓の間は WSL2 のまま**（接続先を切り替えても Windows へ戻さない）。次に開いたときはまた Windows から試す
+- **所要（2026-12-27 実測）**: 窓が開いてからブラウザが開くまで、WSL2 が止まった状態から 23〜31 秒、直前まで動いていれば約 9 秒。遮断以外の失敗は約 4 秒で出る
+
+種別: ユーティリティ ／ 依存先: uvicorn（退避時だけ `scripts/batch_common.py`・`jax_import_guard.py`・WSL2）
 
 ## `batch_activity.py`
 
