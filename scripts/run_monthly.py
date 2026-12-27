@@ -282,7 +282,9 @@ def steps_for(python: str) -> tuple[Step, ...]:
     # 予算は**名前で引く**（Step の定義に直書きしない）。ステップを足して `BUDGET_MIN` へ
     # 入れ忘れると `budget_min=None` のまま残り、`window_problem` が CI で落とす（#530）。
     # 直書きだと「予算を付け忘れた」ことを機械的に検出できない。
-    return tuple(replace(s, budget_min=BUDGET_MIN.get(s.name)) for s in steps)
+    # 部品を止められて落ちた段は WSL2 で1回回し直す（#1602・ADR-0080）。
+    return tuple(replace(s, budget_min=BUDGET_MIN.get(s.name),
+                         wsl_fallback=s.runner == bc.RUNNER_NATIVE) for s in steps)
 
 
 def heavy_models() -> tuple[str, ...]:

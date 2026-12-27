@@ -63,6 +63,7 @@ Egress 枠が復旧する 2026-08-18 を待たずに、本番と同一のコー�
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -76,6 +77,7 @@ import database
 from database import (
     DAILY_WINDOW_DAYS, WEEKLY_OVERLAP_DAYS, WEEKLY_OVERLAP_WEEKS, Base, mask_url,
 )
+from scripts.batch_common import to_wsl_path
 
 # ── ミラー範囲 ────────────────────────────────────────────────────────────────
 # xbrl_raw_documents: gzip BLOB。分析経路は一切読まない（財務は financial_records 側）。
@@ -391,13 +393,23 @@ DEFAULT_PG_BIN = r"C:\Program Files\PostgreSQL\18\bin"
 
 
 def pg_bin(name: str) -> str:
-    """`pg_dump` 等のフルパス。**PATH には無い**（2026-08-15 実測）ので明示的に解決する。"""
+    """`pg_dump` 等のフルパス。**PATH には無い**（2026-08-15 実測）ので明示的に解決する。
+
+    WSL2 の中では **Windows の `.exe` をそのまま呼ぶ**（#1602）。部品を止められた日はバックアップも WSL2 で回るが、
+    Linux 側に PG18 のクライアントは入っていない。EDB の `.exe` は署名済みで、Smart App Control に止められない。
+    """
     root = os.environ.get("FINAPP_PG_BIN") or DEFAULT_PG_BIN
-    exe = name + (".exe" if os.name == "nt" else "")
-    path = Path(root) / exe
+    path = Path(root if os.name == "nt" else to_wsl_path(root)) / f"{name}.exe"
     if path.exists():
         return str(path)
     return name          # PATH 上にあればそれを使う（Linux/CI 想定）
+
+
+def _pg_cmd(name: str, file: str) -> tuple[str, str]:
+    """(実行ファイル, 渡すファイルのパス)。WSL2 から Windows の `.exe` を呼ぶときだけ `/mnt/c/...` を `C:/...` へ直す。"""
+    exe = pg_bin(name)
+    m = re.match(r"^/mnt/([a-z])/(.*)$", file) if os.name != "nt" and exe.endswith(".exe") else None
+    return exe, f"{m.group(1).upper()}:/{m.group(2)}" if m else file
 
 
 @dataclass(frozen=True)
@@ -438,6 +450,11 @@ class PgConn:
         env = {**os.environ, "PGPASSWORD": self.password}
         if self.sslmode:
             env["PGSSLMODE"] = self.sslmode
+        if os.name != "nt":
+            # WSL2 から Windows の `.exe` へは、`WSLENV` に載せた変数しか届かない（#1602）。載せないと pg_dump が
+            # パスワード無しで落ちる。`/w` は「WSL から Windows を起動するときだけ渡す」の印。WSL の外では無害。
+            passed = [k for k in ("PGPASSWORD", "PGSSLMODE") if k in env]
+            env["WSLENV"] = ":".join([x for x in env.get("WSLENV", "").split(":") if x] + [f"{k}/w" for k in passed])
         return env
 
 
@@ -464,7 +481,8 @@ def pg_dump_argv(conn: PgConn, tables: Iterable[str], out_path: str,
     """
     if not 0 <= compress <= 9:
         raise ValueError(f"compress は 0-9: {compress}")
-    argv = [pg_bin("pg_dump"), *conn.conn_argv(),
+    exe, out_path = _pg_cmd("pg_dump", out_path)
+    argv = [exe, *conn.conn_argv(),
             "--strict-names", "--format=custom", "--data-only", f"--compress={compress}",
             "--no-owner", "--no-acl", "--no-large-objects",
             "--lock-wait-timeout=30s", "--file", out_path]
@@ -484,7 +502,8 @@ def pg_restore_argv(conn: PgConn, dump_path: str, table: str) -> list[str]:
     `edinet` は superuser でないため `pg_restore --disable-triggers` で FK を一時停止できず、
     順序だけが FK を満たす手段になっている。**偶然に依存させない。**
     """
-    return [pg_bin("pg_restore"), *conn.conn_argv(),
+    exe, dump_path = _pg_cmd("pg_restore", dump_path)
+    return [exe, *conn.conn_argv(),
             "--data-only", "--single-transaction", "--no-owner", "--no-acl",
             f"--table={table}", dump_path]
 

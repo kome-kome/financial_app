@@ -62,6 +62,30 @@ class TestRoundTripWithTheRealWriter:
         r = bh.read_file(_run(tmp_path, monkeypatch, [0, bc.TIMEOUT_EXIT]), "nightly")[0]
         assert r.outcome() == "timeout"
 
+    def test_a_step_rerun_in_wsl_counts_by_its_last_result(self, tmp_path, monkeypatch):
+        """部品を止められた段は WSL2 で回し直すので、同じ名前の段が1回の実行に2回出る（#1602）。"""
+        block = "BLOCKED-BY-POLICY"
+        monkeypatch.setattr(bc.jax_import_guard, "block_message", lambda: block)
+        outcomes = []
+        for codes in ([1, 0], [1, 5]):
+            procs = iter(codes)
+
+            def popen(argv, **kw):
+                kw["stdout"].write(block + "\n")
+                kw["stdout"].flush()
+                return _FakeProc(next(procs))
+
+            monkeypatch.setattr(bc.subprocess, "Popen", popen)
+            log = tmp_path / f"nightly_2026122{len(outcomes)}.log"
+            hooks = bc.Hooks(log_path=lambda: log, record_footprint=lambda results: None,
+                             notify=lambda results, log: None)
+            bc.run_batch(SPEC, [bc.Step("s1", ("x", "a.py"), why="t", wsl_fallback=True)], hooks, argv=["--no-issue"])
+            r = bh.read_file(log, "nightly")[0]
+            assert [(s.name, s.exit) for s in r.steps] == [("s1", codes[0]), ("s1", codes[1])], "1回目の失敗を隠した"
+            assert bc.WSL_RERUN_MARK in log.read_text(encoding="utf-8")
+            outcomes.append(r.outcome())
+        assert outcomes == ["ok", "failed"]
+
     def test_two_runs_in_one_file_are_kept_apart(self, tmp_path, monkeypatch):
         _run(tmp_path, monkeypatch, [0])
         log = _run(tmp_path, monkeypatch, [1])

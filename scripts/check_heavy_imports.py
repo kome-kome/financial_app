@@ -142,6 +142,8 @@ BASE_IMPORTS: tuple[tuple[str, str], ...] = (
     ("statsmodels.regression.linear_model", "factor_premia の OLS・Newey-West（#1348）"),
     ("statsmodels.stats.stattools",
      "Durbin-Watson / Jarque-Bera（statsmodels の拡張部品は持たず scipy だけを読む＝誤報を増やさない）"),
+    # 2026-12-27 に止められたとき、この確認は全部 ok と出していた（#1602・一覧に無かった）
+    ("psycopg2", "正本の DB への接続（全バッチが使う）"),
 )
 
 # 本番コードが import するが base では読まない子モジュール → 理由（`exempt:` で始める・空理由は不可）。

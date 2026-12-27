@@ -82,15 +82,17 @@ class Run:
         - `interrupted`: 終了の行が無く、いま走ってもいない＝プロセスごと消えた（窓の打ち切り・電源断）
         - `empty`: 終わったがステップが1つも走らなかった（日中枠の見送りの日など）
         - `timeout`: 予算で打ち切られたステップがあり、それ以外の失敗は無い
+
+        同じ名前の段が2回あれば**最後の結果**で決める——部品を止められた段は WSL2 で回し直すので（`Runner.run`・
+        #1602）、1回目の失敗も同じ実行に残る。1回目を数えると、回し直して成功した晩が「失敗」と出る。
         """
         if self.gave_up:
             return "gave_up"
         if self.end is None:
             return "running" if running else "interrupted"
-        done = [s for s in self.steps if s.exit is not None]
-        if not done:
+        codes = {s.name: s.exit for s in self.steps if s.exit is not None}.values()
+        if not codes:
             return "empty"
-        codes = [s.exit for s in done]
         if all(c == 0 for c in codes):
             return "ok"
         if all(c in (0, TIMEOUT_EXIT) for c in codes):
