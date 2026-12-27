@@ -175,8 +175,11 @@ REPLICA_PLAN: dict[str, Replica] = {
         note="同上。7 run 中 1 つしか読まないので 69.6→約10 MiB にする（おすすめ銘柄で μ̂ を使うとき読む）"),
     "prediction_snapshots": Replica(
         MODE_SWAP,
-        where=("created_at >= (SELECT max(p.created_at) FROM public.prediction_snapshots AS p"
-               " WHERE p.source = prediction_snapshots.source) - interval '1 day'"),
+        # 源ごとの最新は先に1回だけまとめる。行ごとに max を引く形だと行数の2乗で遅くなる（6万行で91秒・#1606）
+        where=("EXISTS (SELECT 1 FROM (SELECT p.source, max(p.created_at) AS latest"
+               " FROM public.prediction_snapshots AS p GROUP BY p.source) AS m"
+               " WHERE m.source = prediction_snapshots.source"
+               " AND prediction_snapshots.created_at >= m.latest - interval '1 day')"),
         note="Render が読むのは源ごとの max(created_at) だけ。源ごとの最新の回だけ送る（月に1回ずつ増える）"),
     "jpx_listing_snapshots": Replica(
         MODE_SWAP,

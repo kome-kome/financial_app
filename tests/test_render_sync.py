@@ -127,6 +127,43 @@ class TestRegistry:
         db.execute(text("DROP TABLE public.statement_disclosure"))
         assert buy_checks.load(db, given) == full
 
+    def test_sent_predictions_are_the_latest_run_of_each_source(self, db):
+        """源ごとに、その源の最新から1日以内の行だけを送る（#1606）。
+
+        最新は源ごとに違う（夜間で回る源と、月次で回る源がある）。全体の最新で切ると、月次の源が丸ごと消える。
+        SQLite は `interval` を知らないので、1日引く所だけを読み替え、`public.` は別名の DB で受ける。
+        SQLite の時刻は文字列で比べるので、小数を保存の形（6桁）にそろえる（桁が違うと境目が狂う）。
+        """
+        from datetime import datetime, timedelta
+
+        from sqlalchemy import text
+
+        from database import PredictionSnapshot as P
+        nightly, monthly = datetime(2026, 12, 1, 9, 0), datetime(2026, 11, 3, 9, 0)
+        day = timedelta(days=1)
+        rows = {                                             # 社コード: (源, 作った時刻, 送るか)
+            "E1": ("macro_enet", nightly, True),
+            "E2": ("macro_enet", nightly - day, True),       # ちょうど1日前は入る
+            "E3": ("macro_enet", nightly - day - timedelta(seconds=1), False),
+            "E4": ("macro_beta", monthly, True),             # 夜間の源より1か月古くても、その源の最新
+            "E5": ("macro_beta", monthly - 30 * day, False),
+            "E6": ("sector_ols", None, False),               # 時刻の無い行は送らない
+        }
+        db.add_all([P(snapshot_date="2026-12-01", source=s, edinet_code=ec) for ec, (s, _t, _w) in rows.items()])
+        db.commit()
+        for ec, (_s, at, _w) in rows.items():                # 列の既定（今の時刻）が入るので、後から決めた値にする
+            db.query(P).filter(P.edinet_code == ec).update({"created_at": at})
+        db.commit()
+
+        where = rs.REPLICA_PLAN["prediction_snapshots"].where
+        assert where.count("m.latest - interval '1 day'") == 1
+        where = where.replace("m.latest - interval '1 day'", "strftime('%Y-%m-%d %H:%M:%f000', m.latest, '-1 day')")
+        db.execute(text("ATTACH DATABASE ':memory:' AS public"))
+        db.execute(text("CREATE TABLE public.prediction_snapshots AS SELECT * FROM main.prediction_snapshots"))
+        sent = {r[0] for r in db.execute(
+            text("SELECT edinet_code FROM public.prediction_snapshots WHERE " + where.replace(":", "\\:")))}
+        assert sent == {ec for ec, (_s, _t, want) in rows.items() if want}
+
     def test_macro_beta_rows_follow_the_same_run(self):
         """meta と loadings で違う run を送ると、Render が選ぶ run の loadings が空になる。"""
         assert rs.REPLICA_PLAN["macro_beta_meta"].where == rs.REPLICA_PLAN["macro_beta_loadings"].where
@@ -358,3 +395,16 @@ class TestWhereOnRealPostgres:
                 c.rollback()
         finally:
             eng.dispose()
+
+    def test_latest_predictions_are_not_looked_up_row_by_row(self):
+        """行ごとに最新を引き直す形（SubPlan）へ戻すと、行数の2乗で遅くなる（#1606）。遅いだけで落ちない。"""
+        from sqlalchemy import create_engine, text
+        eng = create_engine(PG_URL)
+        try:
+            with eng.connect() as c:
+                sql = rs.checksum_sql("prediction_snapshots", rs.REPLICA_PLAN["prediction_snapshots"].where)
+                plan = "\n".join(r[0] for r in c.execute(text(f"EXPLAIN {sql}")))
+                c.rollback()
+        finally:
+            eng.dispose()
+        assert "SubPlan" not in plan, plan
