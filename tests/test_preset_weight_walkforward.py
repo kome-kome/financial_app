@@ -345,12 +345,3 @@ class TestOutputs:
         assert v == ("walk-forward significantly BETTER than static: a | "
                      "walk-forward significantly WORSE than static: b (Bonferroni alpha=0.0125)")
         assert "no preset differs" in wf.verdict_of({"c": r(+0.05, 0.02)}, alpha)
-
-
-class TestDaytimeJob:
-    def test_job_runs_this_script_and_writes_its_result(self):
-        from scripts import run_daytime as rd
-        job = rd.JOBS["wf:preset-weights"]
-        assert job.argv[1:3] == ("-m", "scripts.preset_weight_walkforward")
-        assert "--json" in job.argv     # 完走してから書き出す成果物
-        assert "--cache-panel" not in job.argv   # キャッシュは世代を持たない（#454/#456）

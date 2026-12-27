@@ -8,7 +8,6 @@ from types import SimpleNamespace
 import pytest
 
 import scripts.momentum_gate as G
-import scripts.run_daytime as rd
 
 OP = ("op_margin", "op_growth", "z_op_margin", "delta_op_margin", "z_op_margin_sec")
 
@@ -151,11 +150,3 @@ class TestReach:
         feats = {f"{c}|gbdt": self._feats("keep") for c in G.FIN_DROP_CONDS}
         problems = G.fin_drop_reach_problems(samples, feats, self.KINDS)
         assert any("残っている" in p for p in problems)
-
-
-class TestDaytimeJob:
-    def test_job_runs_the_mode_alone(self):
-        job = rd.JOBS["gate:fin-drop"]
-        assert "--fin-drop" in job.argv and job.parallel_sensitive is True
-        assert "--smoke" not in job.argv and job.argv[job.argv.index("--stride") + 1] == "1"
-        assert "--models" not in job.argv          # 既定のモデル（M-2 / M-6）

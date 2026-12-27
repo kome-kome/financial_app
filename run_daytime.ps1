@@ -30,10 +30,8 @@
     キューの中身を表示する。
 
 .PARAMETER Enqueue
-    末尾へ積む。カンマ区切りで複数可（beta / tune:macro_gbdt / tune:macro_dlm /
-    gate:interactions / gate:max-features / gate:macro / gate:ttm / gate:demean /
-    gate:risk-axis / gate:risk-axis-m6 / gate:risk-axis-m2 / gate:risk-axis-m2-mu / gate:macro-m6 /
-    oof:split-bias / bench:rhat-scale / bench:wsl-parity）。
+    末尾へ積む。カンマ区切りで複数可（例: beta,gate:ttm）。積める名前は、キューが空のときの -Queue に出る
+    （一覧の実体は scripts/daytime_jobs.py）。
     interim / disclosures は暦が積むので手で積まない。
 
 .PARAMETER ClearQueue

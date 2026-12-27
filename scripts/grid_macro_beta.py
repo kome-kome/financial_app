@@ -65,7 +65,7 @@ run は同一規模の2点しかなかった。約束は3つ:
     python -m scripts.grid_macro_beta --mode real --n-stock 250 --tune 800 --draws 400
     python -m scripts.grid_macro_beta --report-only
 
-    # #664: 規模の軸（日中枠の `bench:rhat-scale` と同じ形）
+    # #664: 規模の軸
     python -m scripts.grid_macro_beta --mode synth --n-stock 250 500 1000 2000 --seed 0 1 2 \\
         --panel-seed 0 --tune 800 --draws 800 --depths 8,10 --us-per-step 190.2 \\
         --resume --view scale --out .logs/bench_664_scale.jsonl --dry-run

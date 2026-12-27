@@ -3,19 +3,29 @@
 仕事を足す・消す・実測の所要（`measured_min`）を直すのは**このファイルだけ**。キュー・暦・窓・起動は
 `scripts/run_daytime.py` が持ち、ここから名前を取り込む（`run_daytime.JOBS` は従来どおり使える）。
 
-足すときに決めること: `parallel_sensitive`（裏の作業で困るか・既定値は無い）、`runner`（jax の仕事は WSL）、
+足すときに決めること: `keep`（なぜ一覧に残すか・#1600）、`parallel_sensitive`（裏の作業で困るか。どちらも既定値は無い）、`runner`（jax の仕事は WSL）、
 `measured_min`（初めは見積り。走ったら `.logs/daytime_*.log` の `END` 行の実測へ差し替える）、
 xgboost を読まない仕事なら `DEPS_SMOKE_EXEMPT`（理由つき）。
+
+結論の出た計測は一覧から外す（行だけ。計測の道具は残す）。基準と、外した仕事の表は docs/SCRIPTS_REFERENCE.md の
+「一覧から外す基準」。
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from datetime import date
+from typing import Mapping, Optional
 
 from scripts import batch_common as bc
 
 # WSL の venv の版を照合する固定値（`check_heavy_imports --pins`・#1324）。唯一の源は `batch_common.WSL_PINS`
 # （月次の macro_beta も同じ値を使う・#1323）。Windows の deps_smoke には付けない。
 WSL_PINS = bc.WSL_PINS
+
+# 測り終えた仕事を一覧に残す日数（最後に回した日から）。計測を回し直した間隔は、`gate:ttm`（27 日・60 日）を除いて
+# 全部 12 日以内だった（2026-09-08〜12-25 の日中枠のログ・#1600）。
+KEEP_DAYS = 30
 
 
 @dataclass(frozen=True)
@@ -37,19 +47,40 @@ class Job:
     # 忘れたことが失敗として現れない（CLAUDE.md「増やしたら登録表へ1行足す」と同型）。
     parallel_sensitive: bool
 
+    # **なぜ一覧に残すか**（#1600）。無いと、結論の出た計測が残り続ける。次のどれかの形で書く（テストが照合する）:
+    #   `regular: …`          定期的に回す・修復や確認に使う
+    #   `planned: #1157 …`    もう一度回す予定がある（開いている issue か文書の名前）
+    #   `until: 2027-01-15（…）` 測り終えた。最後に回した日 + KEEP_DAYS。過ぎたら `run_daytime --queue` に出る
+    # 期限をテストで落とさないのは、日付が来ただけで関係の無い PR の CI が落ちるため。
+    keep: str
+
     # 依存の確認（`deps_smoke` / `deps_smoke_wsl`）は**既定で付く**（#1371）。外すのは `DEPS_SMOKE_EXEMPT` に
     # 理由を書いた仕事だけ——ここに旗を持たせると、新しい M-2 の仕事で付け忘れたときに黙って確認を失う。
 
     # どこで起動するか（#1316・ADR-0080）。`bc.RUNNER_WSL` は WSL2 の中の venv で起動する＝Smart App Control に
     # jaxlib を止められても回る。WSL の仕事の `argv` は `{python}` で始め、他に `{python}` を置かない（`steps_for_many`
     # が先頭を Linux 側の python へ差し替える）。Windows と Linux では数値の結果がわずかに変わりうるので、過去の
-    # 結果と比べる仕事は本来は差を測ってから移す。macro_beta（`beta`・`bench:rhat-scale`）は Windows で jax が
+    # 結果と比べる仕事は本来は差を測ってから移す。macro_beta は Windows で jax が
     # 戻らず測れないまま、ユーザー判断で 2026-12 から移した（#1323）。差は後から合成パネルの `bench:wsl-parity` で
     # 測り、6 セル中 1 セルがゲートを越えたが WSL2 を続けると決めた（ユーザー判断 2026-12-08・ADR-0080 の追記）。
     runner: str = bc.RUNNER_NATIVE
 
 
-# 合成パネルの格子（`scripts.grid_macro_beta`）の旗のうち、`bench:rhat-scale`（#664）と `bench:wsl-parity`（#1323）が
+_KEEP_UNTIL = re.compile(r"until: (\d{4}-\d{2}-\d{2})（.+）")
+
+
+def keep_until(job: Job) -> Optional[date]:
+    """一覧に残す期限。期限の無い仕事（`regular:` / `planned:`）は None。"""
+    m = _KEEP_UNTIL.fullmatch(job.keep)
+    return date.fromisoformat(m.group(1)) if m else None
+
+
+def past_keep(today: date, jobs: Mapping[str, Job]) -> list[str]:
+    """残す期限を過ぎた仕事の名前（期限の日までは残す）。"""
+    return [k for k, j in jobs.items() if (d := keep_until(j)) is not None and d < today]
+
+
+# 合成パネルの格子（`scripts.grid_macro_beta`）の旗のうち、退役した `bench:rhat-scale`（#664）と `bench:wsl-parity`（#1323）が
 # 共有するもの。**書き分けない**——後者は、Windows で回した前者の記録（`.logs/bench_664_scale.jsonl`）と比べるための
 # 仕事なので、片方の設定だけ動くと「同じ条件」でなくなり、しかも例外は出ない。
 # **業種の層の置き方だけは本番の `beta` と違う**（#1501・ADR-0002 決定16）: 本番は 2027-01 から centered、ここは過去の
@@ -89,6 +120,7 @@ def grid_argv(overrides: dict[str, tuple[str, ...]]) -> tuple[str, ...]:
 JOBS: dict[str, Job] = {
     "beta": Job(
         name="macro_beta",
+        keep="regular: 月次（run_monthly_beta）が窓に収まらなかったときに、日中枠で回し直す",
         argv=("{python}", "macro_beta_inference.py",
               "--draws", "800", "--tune", "800", "--target-accept", "0.95",
               "--chains", "2", "--r-hat-threshold", "1.05",
@@ -108,6 +140,7 @@ JOBS: dict[str, Job] = {
     ),
     "tune:macro_gbdt": Job(
         name="tune:macro_gbdt",
+        keep="regular: 毎月の探索の周回（CYCLE_ARGV）と月次の照合が、この引数を読む",
         argv=("{python}", "hyperparameter_search.py", "--model", "macro_gbdt",
               "--strategy", "random", "--n-iter", "150", "--confirm-top", "5", "--confirm-seeds", "5",
               "--objective", "rank_ic", "--persist", "--persist-scores", "--seed", "0"),
@@ -125,73 +158,14 @@ JOBS: dict[str, Job] = {
         # 入れ替えれば、**永続化される重みが変わる**（所要ではなく結論が変わる）。
         parallel_sensitive=True,
     ),
-    # ── 昇格ゲートの実測（#615）────────────────────────────────────────────
-    # M-1 のマクロ特徴量は共通域で rank-IC を −0.0920 下げている（#604 の実測）。
-    # `use_macro` は主効果と交差項を**同時に**動かすので、どちらが効いているのかを
-    # 分ける軸を #615 で足した。**この実測は対話セッション中に回してはいけない**——
-    # 並走すると所要が延びて窓を外れうるうえ、この探索が並走で答えを変えないかは測っていない
-    # （測れたのは小規模の macro_beta だけ・#1388）。
-    #
-    # **入力は毎回ローカル DB から作り直す（#674）。** 9/7 に積んだ時点では週次株価の
-    # キャッシュがあったが、待っている間の 9/8 に #620 の修復で `_stale_pre620/` へ退避され、
-    # 9/14 に順番が来たジョブは `--allow-full-pull` が無く 0.1分で exit=1 になった（1日ぶんの
-    # 枠が消え、キューにも戻らない）。`--refresh-cache` も要る——キャッシュは世代の印を
-    # 持たず、財務（8/31）とマクロ（9/3）が #655 の分割補正より前のまま黙って返る。
-    # 「97万行の pull はストールしやすい」は Supabase 時代の理由で、正本がローカルに
-    # 移った（#503）いまは当てはまらない。
-    "gate:interactions": Job(
-        name="gate_interactions",
-        argv=("{python}", "-m", "scripts.momentum_gate", "--interactions", "--stride", "1",
-              "--allow-full-pull", "--refresh-cache"),
-        why="交互作用（財務 × マクロの交差項）の有無を共通 (ym,ec) 域で測る（#615）。"
-            "スモーク（stride=5）では nointer +0.2603 に対し inter +0.0989 で "
-            "diff=-0.1615（95%CI[-0.2719,-0.0467]）と出たが、**--smoke の共通域は "
-            "間引きで壊れるので判定には使わない**（ADR-0050）。これは stride=1 の本測定。",
-        # 2026-09-15 日中枠の実測（並走なし・`--refresh-cache` のキャッシュ再取得込み）。
-        # 見積りの 300分は「サンプル5倍でパネル構築も CV も伸びる」と置いた値だったが、
-        # 実際の CV は1条件あたり約45秒（ログの `rank-IC=... (43.5s)` / `(44.6s)`）で済んだ。
-        measured_min=6.9,
-        # 昇格ゲートの実測。差が −0.1615 か −0.16 かではなく「符号と CI が 0 をまたぐか」で
-        # 採否が決まるので、並走で揺れた値を根拠に採否を決めると判断ごと誤る。
-        parallel_sensitive=True,
-    ),
-    # 上の本測定（2026-09-15）で交差項の差は有意でなかった（rank-IC diff=-0.0696
-    # 95%CI[-0.1556,+0.0137]）。代わりに**選ばれた列**が仮説の前提を崩した——交差項なしでも
-    # 20列中19列がマクロ主効果で、財務は pbr の1列だけ（#604 のマクロなしは財務4列）。
-    # 「交差項が上限を食い尽くした」より「マクロ主効果が上限20を占めて財務列を締め出した」が
-    # 有力なので、#615 のコメントで決めた次の手順どおり列数上限を振る（ADR-0050 の 9/15 追記）。
-    "gate:max-features": Job(
-        name="gate_max_features",
-        argv=("{python}", "-m", "scripts.momentum_gate", "--max-features", "5,10,20,30,40",
-              "--stride", "1", "--allow-full-pull", "--refresh-cache"),
-        why="BIC の列数上限（max_features）を 5/10/20/30/40 で振り、本番値 20 との差を共通域で"
-            "測る（#615）。交互作用の本測定では差が有意でなく、選ばれた列はマクロ主効果が"
-            "20列中19列を占めていた。**上限を上げると財務の列が戻り rank-IC が回復するか**を見る。"
-            "値は ADR-0050 の 2026-09-07 追記に書いたもの。",
-        # 実測 20.1分（2026-09-18・`--refresh-cache` 込み・並走なし）。見積りは 30分だった。
-        # 前半約10分はキャッシュの取り直しとパネル構築、CV は1条件 15〜86秒（列数に比例）。
-        measured_min=20.1,
-        parallel_sensitive=True,   # gate:interactions と同じ理由（採否が CI の符号で決まる）
-    ),
-    # #604（2026-09-06）の `use_macro` の測定は**分割補正（#655・#656）より前のデータ**だった。
-    # 補正が消したリーク（ADR-0055 決定7）は per/pbr＝財務列を通って入っていたので、財務だけの
-    # `nomacro`（+0.2254）の優位は目減りしている可能性がある。`gate:max-features` と同じ
-    # データ世代で並べてから #615 の既定を決める（#684）。
-    "gate:macro": Job(
-        name="gate_macro",
-        argv=("{python}", "-m", "scripts.momentum_gate", "--macro",
-              "--stride", "1", "--allow-full-pull", "--refresh-cache"),
-        why="マクロ特徴量の有無（use_macro）を共通 (ym,ec) 域で測り直す（#615・#604 の再測定）。"
-            "9/6 の本測定は分割補正（#655/#656）より前のデータで、補正が消したリークは財務列を"
-            "通っていた。**列数上限の本測定と同じデータ世代で並べる**ために今のデータで測る。",
-        # 2026-09-20 の実測（日曜に前倒しで消化・並走なし）。見積り 7.0 から差し替えた。
-        measured_min=5.4,
-        parallel_sensitive=True,   # gate:interactions と同じ理由（採否が CI の符号で決まる）
-    ),
+    # ── 昇格ゲートの実測 ──────────────────────────────────────────────
+    # **入力は毎回ローカル DB から作り直す（#674）**＝`--allow-full-pull --refresh-cache` を付ける（テストが照合する）。
+    # キャッシュは世代の印を持たず、待っている間に退避されると即死し、残っていれば古いまま黙って返る。
     # TTM 行（#424 子2）を学習パネルへ入れるかの昇格ゲート（子3・ADR-0051 決定9）。既定は
     # 通期のみのままで、切り替えるのはこのゲートを通ってから。
     "gate:ttm": Job(
         name="gate_ttm",
+        keep="until: 2027-01-15（2026-12-16 に測った・ADR-0051）",
         argv=("{python}", "-m", "scripts.momentum_gate", "--fin-rows",
               "--stride", "1", "--allow-full-pull", "--refresh-cache"),
         why="学習パネルの行の基準（通期のみ / 通期＋TTM）を共通 (ym,ec) 域で比べる"
@@ -210,6 +184,7 @@ JOBS: dict[str, Job] = {
     # （再び測る条件は ADR-0051 の 2026-12-23 の追記）。
     "gate:ttm-fallback": Job(
         name="gate_ttm_fallback",
+        keep="until: 2027-01-22（2026-12-23 に測った・ADR-0051）",
         argv=("{python}", "-m", "scripts.momentum_gate", "--fin-rows-fallback",
               "--stride", "1", "--allow-full-pull", "--refresh-cache",
               "--prereg", "docs/prereg/ttm-fallback.md",
@@ -218,63 +193,13 @@ JOBS: dict[str, Job] = {
             "月は通期の行を使う形（ttm_fallback）を共通域で比べる（#1530・ADR-0051）。判定は事前登録の規則（EWC・4検定・"
             "alpha 0.0125）。TTM 行が届かない・通期側の行が失われたときは非0で止まり、凍結値が合わなければ exit 2。",
         # 2026-12-23 の日中枠の実測（並走なし・PC 行のほかの処理 4%）。`gate:ttm` から借りた見積り 47.5 から差し替えた。
-        # 分母は今の本番（通期の行だけ）のままなので退役させない。
         measured_min=53.4,
         parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
     ),
-    # #900 の後、IFRS の約3割と US-GAAP の全社で営業利益などが空欄になり、M-2/M-6 から丸ごと外れる。
-    # 空欄を NaN で通すか（#916）を測る道具（#938）。**積むのは人**（#918 の取り直しの完了後）。
-    "gate:fin-nan": Job(
-        name="gate_fin_nan",
-        argv=("{python}", "-m", "scripts.momentum_gate", "--fin-nan",
-              "--stride", "1", "--allow-full-pull", "--refresh-cache"),
-        why="財務の空欄の行を捨てる（本番）か NaN で通すかを共通 (ym,ec) 域で比べる（#916・#938）。"
-            "対象は M-2 / M-6・4検定・alpha 0.0125。共通域は財務が揃った行だけになるので、"
-            "空欄の社に予測が出る効果は raw で読む。空欄を通しても行が増えないときは非0で止まる。",
-        # 2026-10-13 の日中枠の実測（並走なし）。見積り 20.0 から差し替えた。nan 側のパネルが
-        # drop 側の 2.6 倍（252,176 行）で、M-6 の CV が 5 分かかる。#916 の群の内訳（会計基準の
-        # 読み込みと群ごとの集計）はこの後に足したもので、この分数に入っていない。
-        # #955 で M-2 を 5 個の種で回すようにした後の実測（2026-10-17 朝・土曜に -Now -Force で消化・並走なし）。
-        # 見積り 47.0 から差し替えた。nan 側の M-2 の CV が 698秒（5 個の種）で最も長い。
-        measured_min=50.6,
-        parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
-    ),
-    # 「無い」と確かめた空欄（無配・R&D の無い社）を 0 で埋めて M-2/M-6 の対象を広げるか（#950）を測る道具。
-    # **積むのは人**（#955 の読み直しの後。M-2 は 5 個の種で平均して測る）。
-    "gate:fin-fill": Job(
-        name="gate_fin_fill",
-        argv=("{python}", "-m", "scripts.momentum_gate", "--fin-fill",
-              "--stride", "1", "--allow-full-pull", "--refresh-cache"),
-        why="無配の配当利回りと R&D の無い社の R&D 集約度を 0 で埋める（本番・fill・#983）か、空欄の行を捨てる"
-            "（drop）かを共通 (ym,ec) 域で比べる（#950）。対象は M-2 / M-6・4検定・alpha 0.0125。"
-            "株価が空欄の行は埋めない。埋めた行が0、または fill 側のサンプルが増えないときは非0で止まる。",
-        # 2026-10-17 朝の実測（土曜に -Now -Force で消化・並走なし・M-2 は 5 個の種）。見積り 40.0 から差し替えた。
-        # fill 側の M-2 の CV が 440.9秒（171,997 行）。
-        measured_min=36.5,
-        parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
-    ),
-    # M-6 の内側 CV を行で区切るか月の境界で区切るかを測った `gate:inner-cv`（#971・#964）は、#968 で本番が
-    # `months_purged` になり両側とも本番でなくなったので退役した（2026-10-18）。
-    # M-2 の early stopping の検証集合を末尾の月の塊で取るか（#969）を測る道具（#976）。
-    # **積むのは人**。2026-10-17 の結果（#969）と行の抽出の結果（#987）を合わせて、2026-10-18 に本番
-    # （`macro_gbdt._VALID_SPLIT`）を `months` へ切り替えた（#987）。
-    # PER → 益利回り E/P（#1082・親 #950）。#950 で本番は E/P になった。`gate:fin-fill` と同じ形（M-2 は種の平均・共通域）。
-    "gate:earnings-yield": Job(
-        name="gate_earnings_yield",
-        argv=("{python}", "-m", "scripts.momentum_gate", "--earnings-yield",
-              "--stride", "1", "--allow-full-pull", "--refresh-cache"),
-        why="M-2 / M-6 の特徴量の per を、赤字の行にも値が入る益利回り E/P（financial_metrics.earnings_yield・"
-            "per と同じ F）へ差し替える（本番・ep・#950）か、差し替えない（per）かを共通域で比べる（#1082）。"
-            "広がった赤字の社は raw で読む。",
-        # 2026-10-30 日中枠の実測（並走なし・exit=0・#950）。見積りは `gate:fin-fill` の実測 36.5 分を借りていた
-        # （E/P 側の学習行が約 17% 多い）。
-        measured_min=46.6,
-        parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
-    ),
     # 株式移転の新会社の最初の通期の前年比を前身から埋めるか（#1465）。2026-12-18 から本番は埋める（linked）。
-    # `gate:fin-fill` と同じ形。
     "gate:fin-succession": Job(
         name="gate_fin_succession",
+        keep="until: 2027-01-17（2026-12-18 に測った・#1465）",
         argv=("{python}", "-m", "scripts.momentum_gate", "--fin-succession",
               "--stride", "1", "--allow-full-pull", "--refresh-cache"),
         why="M-2 / M-6 の入力で、株式移転の台帳（succession_ledger）の新会社の最初の通期の空欄の前年比を前身の最後の"
@@ -287,6 +212,7 @@ JOBS: dict[str, Job] = {
     # 12 か月でない決算の扱い（#1478）。採用なら VIEW の SQL を直す PR へ進む。
     "gate:fin-period": Job(
         name="gate_fin_period",
+        keep="until: 2027-01-20（2026-12-21 に測った・#1478）",
         argv=("{python}", "-m", "scripts.momentum_gate", "--fin-period",
               "--stride", "1", "--allow-full-pull", "--refresh-cache"),
         why="M-2 / M-6 の入力で、12 か月でない決算の成長率を年換算し ROE 系の Zスコアを空欄にする（adjusted）と、"
@@ -301,6 +227,7 @@ JOBS: dict[str, Job] = {
     # `gate:fin-succession` と同じ形。
     "gate:fin-structural": Job(
         name="gate_fin_structural",
+        keep="until: 2027-01-20（2026-12-21 に測った・#1466）",
         argv=("{python}", "-m", "scripts.momentum_gate", "--fin-structural",
               "--stride", "1", "--allow-full-pull", "--refresh-cache"),
         why="M-2 / M-6 の入力で、銀行・保険・売上の無い医薬品の構造的な空欄を遡る 12 か月のほかの社の中央値で埋める（median）と、"
@@ -310,28 +237,12 @@ JOBS: dict[str, Job] = {
         measured_min=52.6,
         parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
     ),
-    # 財務特徴量の列を外すか（#1145）。2026-11-09 に測り、営業利益系 5 列と da_intensity を本番の既定から外した。
-    # 外す列が既定に無いので、いま積んでも組み立てで止まる（測り直すなら keep を 25 列に戻す改修が先）。
-    "gate:fin-drop": Job(
-        name="gate_fin_drop",
-        argv=("{python}", "-m", "scripts.momentum_gate", "--fin-drop",
-              "--stride", "1", "--allow-full-pull", "--refresh-cache"),
-        why="M-2 / M-6 の財務特徴量 25 列から da_intensity を外す（drop_da）・営業利益系 5 列と da_intensity を外す"
-            "（drop_op_da）と、測った時点の本番の 25 列（keep）を共通域で比べる（#1145）。外す側は空欄の判定に使う列も"
-            "減るので母集団が広がり、広がった社（営業利益を開示しない IFRS の社など）は raw の水準と社数で読む。8検定・alpha 0.00625。",
-        # 2026-11-09 日中枠の実測（exit=0・#1145）。見積り 70.0（`gate:earnings-yield` の実測 46.6 分 × 3/2）から
-        # 差し替えた。3 条件とも約 21 万行（keep 206,241・drop_op_da 209,358）で、CV 1 回あたりは 10/29 の E/P 側
-        # より 15〜20% 遅い（開始時の物理メモリの空きが 926MB・10/29 は 2,404MB）。
-        measured_min=80.4,
-        parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
-    ),
-    # 割安の指標を各月末の株価で作り直すかを測った `gate:value-asof`（#1420・2026-12-15・52.3 分）は、採用になって本番を
-    # 切り替えた（ADR-0089）ので退役した。分母の `fixed` はもう本番ではない。
     # M-6 のマクロ 53 列を、学習の答えから月平均を引くだけで置き換えられるか（#1421）。判定の規則は事前登録
     # （docs/prereg/macro-demean.md）に凍結した。積む条件（同 §5・過去の行の書き戻し〔#1429〕と割安の指標の採否〔#1420〕が
     # 決まった後）はどちらも済み、2026-12-16 に測り終えた。
     "gate:macro-demean": Job(
         name="gate_macro_demean",
+        keep="until: 2027-01-15（2026-12-16 に測った・ADR-0050）",
         argv=("{python}", "-m", "scripts.momentum_gate", "--macro-demean",
               "--stride", "1", "--allow-full-pull", "--refresh-cache",
               "--prereg", "docs/prereg/macro-demean.md",
@@ -339,69 +250,9 @@ JOBS: dict[str, Job] = {
         why="M-6 の本番（財務＋マクロ・素の答え＝macro_raw）と、財務だけ（fin_raw＝対照）と、財務だけで学習の答えから月ごとの"
             "全社平均を引いた形（fin_demean＝候補）を共通域で比べる（#1421）。判定は事前登録の規則（EWC・対照が落ちることを"
             "確かめてから、候補の低下が 0.01 以内で有意な悪化が無いかを見る。予測が全社で同じ期は 0 として数える）。凍結値が合わなければ exit 2。",
-        # 2026-12-16 の日中枠の実測（並走なし・PC 行のほかの処理 3%）。見積りの 20.0 から差し替えた。判定は keep で、
-        # 分母は本番の M-6 のままなので退役させない（ADR-0050 の 2026-12-16 の追記）。
+        # 2026-12-16 の日中枠の実測（並走なし・PC 行のほかの処理 3%）。見積りの 20.0 から差し替えた。判定は keep
+        # （ADR-0050 の 2026-12-16 の追記）。
         measured_min=16.1,
-        parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
-    ),
-    # 昇格ゲートで棄却したマクロ 7 列を M-2 / M-6 の既定から外すかを測った `gate:macro-drop`（#1573・2026-12-25・75.7 分）は、
-    # 判定が drop で本番を切り替えた（ADR-0028 の 2026-12-25 の追記）ので退役した。分母の `macro_all` はもう本番ではない。
-    "gate:valid-split": Job(
-        name="gate_valid_split",
-        argv=("{python}", "-m", "scripts.momentum_gate", "--valid-split",
-              "--stride", "1", "--allow-full-pull", "--refresh-cache"),
-        why="M-2 の early stopping の検証集合を末尾の月を丸ごと取る（本番・valid_months）か、末尾の行で取る"
-            "（valid_rows）かを共通 (ym,ec) 域で比べる（#976・#969）。パネルは2条件で同一で、母集団は動かない。"
-            "対象は M-2 だけ（種 5 個の平均）・2検定・alpha 0.025。切り替えが CV に届いていなければ非0で止まる。",
-        # 2026-10-17 の実測（土曜に -Now -Force で消化・並走なし）。見積り 16.0 から差し替えた。
-        measured_min=15.0,
-        parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
-    ),
-    # M-2 の XGBoost の行の抽出（subsample）を止めるか（#987）を測る道具（#989）。
-    # **積むのは人**。#987 は 2026-10-18 の結果で本番（`macro_gbdt._SUBSAMPLE`）を 1.0 へ切り替えた。
-    "gate:subsample": Job(
-        name="gate_subsample",
-        argv=("{python}", "-m", "scripts.momentum_gate", "--subsample",
-              "--stride", "1", "--allow-full-pull", "--refresh-cache"),
-        why="M-2 の XGBoost の行の抽出を止める（本番・subsample_1.0）か、木ごとに学習行の 0.8 を抽出する（subsample_0.8）"
-            "かを共通 (ym,ec) 域で比べる（#989・#987）。パネルは2条件で同一で、母集団は動かない。"
-            "対象は M-2 だけ（種 5 個の平均）・2検定・alpha 0.025。切り替えが CV に届いていなければ非0で止まる。",
-        # 2026-10-18 の実測（日曜の早朝に手動で起動・PR #990 のブランチ・並走なし）。見積り 18.0 から差し替えた。
-        # 全月の CV は subsample_0.8 238.7秒・subsample_1.0 223.5秒（種 5 個込み）。
-        measured_min=16.7,
-        parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
-    ),
-    # M-6 の内側 CV に 52 週先ラベルの重なりを外す空白を入れるか（#968）を測る道具（#979）。
-    # **積むのは人**。#968 は 2026-10-17 の結果で本番（`macro_enet._INNER_CV`）を `months_purged` へ切り替え、
-    # 分母を `gap` へ付け替えた（今は「空白を外すと悪くなるか」を問う）。
-    "gate:inner-cv-purge": Job(
-        name="gate_inner_cv_purge",
-        argv=("{python}", "-m", "scripts.momentum_gate", "--inner-cv-purge",
-              "--stride", "1", "--allow-full-pull", "--refresh-cache"),
-        why="M-6 の内側 CV で学習の最後の月と検証の最初の月の間に LABEL_HORIZON_MONTHS か月を上限とする空白を"
-            "空ける（本番・gap＝months_purged）か、空けずに月の塊で区切る（nogap＝months）かを共通 (ym,ec) 域で"
-            "比べる（#979・#968）。パネルは2条件で同一で、母集団は動かない。対象は M-6 だけ・2検定・alpha 0.025。"
-            "切り替えが CV に届いていなければ非0で止まる。",
-        # 2026-10-17 の実測（土曜に -Now -Force で消化・並走なし）。見積り 15.0 から差し替えた。CV は全月の段で
-        # nogap 234.0秒・gap 147.9秒（gap は内側の学習月が空白の分だけ短い）。
-        measured_min=13.6,
-        parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
-    ),
-    # M-6 の α・l1_ratio を内側 CV の二乗誤差で選ぶか rank-IC で選ぶか（#1116・親 #1112・ADR-0070 決定 7）を測る道具。
-    # **積むのは人**（親 #1112）。判定の規則は事前登録（docs/prereg/m6-inner-score.md）に凍結した。凍結値は追記節の値
-    # （テストが照合する）。
-    "gate:inner-cv-score": Job(
-        name="gate_inner_cv_score",
-        argv=("{python}", "-m", "scripts.momentum_gate", "--inner-cv-score",
-              "--stride", "1", "--allow-full-pull", "--refresh-cache",
-              "--prereg", "docs/prereg/m6-inner-score.md",
-              "--prereg-sha", "11266083b9ac5bd7f4ac3443f6823766171ca84e4a4573cdb6e3a4656595e876"),
-        why="M-6 の α・l1_ratio を内側 CV の二乗誤差で選ぶ（本番・mse）か、内側の検証月の rank-IC の平均で選ぶ"
-            "（rank_ic）かを共通 (ym,ec) 域で比べる（#1116）。パネルと内側の区切り方は2条件で同一で、違うのは選ぶ"
-            "基準だけ。対象は M-6 だけ・2検定・alpha 0.025。判定は事前登録の規則（rank-IC が有意に正で、売り側"
-            "spread が有意に負でなければ採用）。凍結値が合わなければ exit 2、切り替えが CV に届かなければ非0で止まる。",
-        # 2026-11-05 の日中枠の実測（並走なし・判定 keep・#1112）。見積り 20.0 から差し替えた。
-        measured_min=15.8,
         parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
     ),
     # M-2 / M-6 が小型株を高く置く偏り（#957）を、予測から log 時価総額の効果を月ごとに除いた順位で
@@ -409,6 +260,7 @@ JOBS: dict[str, Job] = {
     # 入れた（#995）＝本番は M-2 が raw、M-6 が size_neutral。
     "gate:size-neutral": Job(
         name="gate_size_neutral",
+        keep="planned: #1010 が始まる前に、OOF の CSV を作り直す",
         argv=("{python}", "-m", "scripts.momentum_gate", "--size-neutral",
               "--stride", "1", "--allow-full-pull", "--refresh-cache"),
         why="予測そのまま（raw・分母・M-2 の本番）と、月ごとに予測を log 時価総額へ OLS で回帰した残差"
@@ -421,84 +273,11 @@ JOBS: dict[str, Job] = {
         measured_min=22.4,
         parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
     ),
-    # 証券業・その他金融業の D/E を比較から外すか（#927）を M-2 / M-6 で測る道具（#940）。
-    # **積むのは人**（#926 のマージ後。新しい定義の D/E でないと測る意味がない）。
-    "gate:de-exclude": Job(
-        name="gate_de_exclude",
-        argv=("{python}", "-m", "scripts.momentum_gate", "--de-exclude",
-              "--stride", "1", "--allow-full-pull", "--refresh-cache"),
-        why="証券業・その他金融業の D/E を残す（本番）か空欄にするかを共通 (ym,ec) 域で比べる"
-            "（#927・#940）。対象は M-2 / M-6・4検定・alpha 0.0125。空欄にした行が0、または"
-            "行の除外まで届かないときは非0で止まる。",
-        # 2026-10-13 の日中枠の実測（並走なし）。見積り 15.0 から差し替えた。
-        # #955 で M-2 を 5 個の種で回すようにした後の実測（2026-10-17 朝・並走なし）。見積り 28.0 から差し替えた。
-        measured_min=29.2,
-        parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
-    ),
-    # 同じ問い（#927）を factor premia で測る道具（#941）。`z_de_ratio` は年度ごとに標準化されるので、
-    # トランザクションの中だけ VIEW を差し替えて本番の関数で測り、必ず取り消す。**積むのは人**（#926 の後）。
-    "measure:de-exclusion": Job(
-        name="measure_de_exclusion",
-        argv=("{python}", "-m", "scripts.measure_de_exclusion"),
-        why="証券業・その他金融業の D/E を空欄にした VIEW で factor premia の z_de_ratio の係数と、"
-            "推定した重みの合成スコアの rank-IC（共通域・in-sample の記録）を測る（#927・#941）。"
-            "VIEW の差し替えはトランザクションの中だけで、実行後に定義と行数が戻らなければ非0で止まる。",
-        # 2026-10-13 の日中枠の実測（並走なし）。見積り 15.0 から差し替えた。週次株価は差分ロードの
-        # キャッシュに当たり（2回とも HIT）、パネル構築2条件で 3.6 分だった。
-        measured_min=3.6,
-        # 結果は閉形式で決まるが、計測中は financial_metrics に ACCESS EXCLUSIVE が掛かり、並走する
-        # 読み手（夜間・API）を待たせる。手動キックで PC を触っている時間帯に走らせない。
-        parallel_sensitive=True,
-    ),
-    # 事前登録 docs/prereg/index-event-2026.md の stage A（盲検）。凍結値は追記節の値と同じ
-    # （tests/test_measure_index_event.py が照合する。凍結し直したらここも直す）。
-    "measure:index-event-a": Job(
-        name="measure_index_event_a",
-        argv=("{python}", "-m", "scripts.measure_index_event", "stage-a",
-              "--prereg", "docs/prereg/index-event-2026.md",
-              "--prereg-sha", "72c57412ea4663fab8806032ad09e0b90ab8dc6a4260b15721c158e8a75cb300"),
-        why="2022 前例（TOPIX の段階的ウエイト低減 493 社）の stage A＝処置群の事象窓のリターンを"
-            "見ない下調べ（#1031・親 #1008・#1001）。暦・マッチング・バランス・first stage・MDE・"
-            "placebo の誤検出率・R0 を出し、結果は事前登録の追記節へ書き足す。stage B（開封）はその後。",
-        # 見積り（週次株価の差分ロードと通期行の全年度読み込みが大半）。実走ログで差し替える。
-        measured_min=10.0,
-        # 事前登録 L8「日中キューで単独に回す」。placebo は固定 seed だが、並走で読み込みの途中に
-        # 夜間の書き込みが入ると、同じ入力から違うマッチ対が出る。
-        parallel_sensitive=True,
-    ),
-    # 事前登録の M 族（§6.2・#1009）。凍結値は stage A と同じく追記節の値（テストが照合する）。
-    "measure:index-event-m": Job(
-        name="measure_index_event_m",
-        argv=("{python}", "-m", "scripts.measure_index_event", "m-family",
-              "--prereg", "docs/prereg/index-event-2026.md",
-              "--prereg-sha", "72c57412ea4663fab8806032ad09e0b90ab8dc6a4260b15721c158e8a75cb300"),
-        why="M 族＝本番の OOF（M-2 raw・M-6 size_neutral）が 2022 前例の処置群を対照より上や下へ置いて"
-            "いたかを、層別の擬似処置群の順列（1,000 回）で検定する（#1009・#1001）。**前提が 2 つある**: "
-            "stage A の実走（`measure:index-event-a` がマッチ対を書く）と `gate:size-neutral` の実走"
-            "（OOF の CSV を書く）。確証の検定なので、事前登録の方針（#1033）が決まる前に積まない。",
-        # 2026-10-30 日中枠の実測（並走なし・exit=0・#1001）。見積りは 5 分だった。
-        measured_min=0.6,
-        # 順列は固定 seed だが、層を決める変数の読み込みの途中に夜間の書き込みが入ると擬似群が変わる。
-        parallel_sensitive=True,
-    ),
-    # 事前登録の stage B（開封・#1032）。凍結値は stage A と同じく追記節の値（テストが照合する）。
-    "measure:index-event-b": Job(
-        name="measure_index_event_b",
-        argv=("{python}", "-m", "scripts.measure_index_event", "stage-b",
-              "--prereg", "docs/prereg/index-event-2026.md",
-              "--prereg-sha", "72c57412ea4663fab8806032ad09e0b90ab8dc6a4260b15721c158e8a75cb300"),
-        why="2022 前例の開封＝事象窓の CAR・I・R・κ・δ̂・CAR_post・ρ と E族の確証（E1・E2・E4・Holm）・"
-            "Lee bounds・記述の量（#1032・#1001）。**事前登録の追記節に stage A の結果を書き足した後にだけ"
-            "動く**（未記入なら終了コード 2）。前提は stage A の実走（マッチ対）。",
-        # 見積り（全社の週次株価の読み込みと、gap_ratio の月ごとの業種別回帰 28 か月が大半）。実走ログで差し替える。
-        measured_min=15.0,
-        # ブートストラップは固定 seed だが、読み込みの途中に夜間の書き込みが入ると同じ入力にならない。
-        parallel_sensitive=True,
-    ),
     # 事前登録の前向き監視（§6.3・#1061・親 #1011）。凍結値は stage A と同じく追記節の値（テストが照合する）。
     # **積むのは人**: 各回の w_m + 3 の週に入ってから（初回は 2026-11-16 の週。それより前は全回「未到来」）。
     "measure:index-event-monitor": Job(
         name="measure_index_event_monitor",
+        keep="planned: #1011 2 回目は 2027-02-15 以降",
         argv=("{python}", "-m", "scripts.measure_index_event", "monitor",
               "--prereg", "docs/prereg/index-event-2026.md",
               "--prereg-sha", "72c57412ea4663fab8806032ad09e0b90ab8dc6a4260b15721c158e8a75cb300",
@@ -517,6 +296,7 @@ JOBS: dict[str, Job] = {
     # measured_min は exit 0 の実測が無いので見積りのまま。
     "measure:index-event-monitor-add": Job(
         name="measure_index_event_monitor_add",
+        keep="until: 2026-12-17（2026-11-17 に記述不能と決まり、もう積まない・#1011）",
         argv=("{python}", "-m", "scripts.measure_index_event", "monitor",
               "--prereg", "docs/prereg/index-event-2026.md",
               "--prereg-sha", "72c57412ea4663fab8806032ad09e0b90ab8dc6a4260b15721c158e8a75cb300",
@@ -527,119 +307,11 @@ JOBS: dict[str, Job] = {
         measured_min=10.0,
         parallel_sensitive=True,
     ),
-    # 拒否権に使う K の事前登録（#1044・親 #1040・ADR-0069）。凍結値は追記節の値（テストが照合する）。
-    "measure:top-k-veto": Job(
-        name="measure_top_k_veto",
-        argv=("{python}", "-m", "scripts.measure_top_k_veto",
-              "--prereg", "docs/prereg/top-k-veto.md",
-              "--prereg-sha", "11c1576c6fee85b0857bbb1ca47398a70b59ff2555b4f6552e14ee3f6fdd2ca4"),
-        why="拒否権に使う K（上位何社で測るか）を事前登録の規則で決める（#1044・#1040）。M-1・M-2・M-6 の"
-            "上位K社超過リターンの期別系列（M-1 / M-2 は画面の並びの採点）のぶれだけから MDE を出し、全モデルで "
-            "MDE ≤ 0.5×|平均| を満たす最小の K。結果は事前登録の追記節へ書き写す。λ の参考（M-1 / M-2 の画面の"
-            "並び U − 予想 μ̂ の上位K社の差・#1040）も同じ実行で出す。",
-        # 2026-11-06 日中枠の実測（並走なし・exit=0・#1115 で λ の参考に足した M-2 の本番の設定の行込み）。
-        # 10-28 は 7.5 分、最初の見積りは 40分だった。
-        measured_min=8.3,
-        # 事前登録 §5「日中キューで単独に回す」。ブートストラップは固定 seed だが、読み込みの途中に夜間の
-        # 書き込みが入ると同じ入力にならず、K の判定そのものが変わりうる（他の計測ゲートと同じ扱い）。
-        parallel_sensitive=True,
-    ),
-    # 同じ規則を上位K社の実現順位の平均で測り直す（#1156）。凍結値は追記節の値（テストが照合する）。
-    "measure:top-k-veto-pct-rank": Job(
-        name="measure_top_k_veto_pct_rank",
-        argv=("{python}", "-m", "scripts.measure_top_k_veto", "--series", "pct_rank",
-              "--prereg", "docs/prereg/top-k-veto-pct-rank.md",
-              "--prereg-sha", "c0ead344e90ead92bd9d9ac6bf9e00ca033ec99fab65d88668a9c8703c7d01a2"),
-        why="拒否権に使う K を、外れ値に引っ張られない上位K社の実現順位の平均（期内 0〜1 の順位の平均・"
-            "でたらめなら 0.5）の期別系列で測り直す（#1156）。規則は #1044 と同じ形で、全モデル（M-1・M-2・M-6）で "
-            "MDE ≤ 0.5×|平均 − 0.5| を満たす最小の K。凍結値か Issue が合わなければ exit 2。結果は "
-            "scripts/.cache/top_k_veto_pct_rank.json で、事前登録の追記節へ書き写す。",
-        # 2026-11-11 日中枠の実測（並走なし・exit=0・K は該当なし）。見積りは 10 分だった。
-        measured_min=8.5,
-        parallel_sensitive=True,   # `measure:top-k-veto` と同じ理由（読み込みの途中に夜間の書き込みが入ると入力が変わる）
-    ),
-    # 上位層の売り側spread（#1043・親 #1040・ADR-0069 の決定 4）。売りにも拒否権を置くかの材料（参考）。
-    "measure:in-layer-sell": Job(
-        name="sell_in_layer",
-        argv=("{python}", "-m", "scripts.sell_mu_source_bakeoff", "--in-layer",
-              "--allow-full-pull", "--refresh-cache"),
-        why="1 つ前の期に買いの並び（M-1 / M-2 は画面の U・M-6 は μ̂）で上位 20% だった社の中で、売りの並び"
-            "（M-6・M-2・M-1 の μ̂ と −R_macro 込みの上限版）の下位 20% が層の平均を下回ったかを M-4 の共通域で"
-            "測る（#1043・#1040）。同じ売りの条件で全社の売り側spread も出す（#1073）。結果は "
-            "scripts/.cache/sell_in_layer.json。",
-        # 2026-10-30 日中枠の実測（並走なし・exit=0・#1058 でそろえた基底と全社の比較込み）。10-28 は 8.3 分、見積りは 45分だった。
-        measured_min=11.8,
-        # 読み込みの途中に夜間の書き込みが入ると同じ入力にならず、層の顔ぶれそのものが変わる。
-        parallel_sensitive=True,
-    ),
-    # 売り専用の候補 S1（下位に入る確率）を売りの μ̂（M-6）と比べる（#1152）。判定は事前登録の規則。
-    "measure:sell-dedicated": Job(
-        name="sell_dedicated",
-        argv=("{python}", "-m", "scripts.sell_mu_source_bakeoff", "--sell-candidates",
-              "--allow-full-pull", "--refresh-cache",
-              "--prereg", "docs/prereg/sell-dedicated-model.md",
-              "--prereg-sha", "64c424f8d44d87af2de3f003ea0cafd3be8a9e718c2ed2c5b0a87826410db21a"),
-        why="当てる答えを「その月の下位 1/5 に入るか」に替えたロジスティック回帰（S1）を、M-4 の中の M-6 と同じ"
-            "パネル・fold・規模の中立化で回し、M-6 の買いの並びの上位層の売り側spread と全社の売り側spread で M-6 の"
-            "μ̂ と比べる（#1152）。1 候補 × 2 指標・alpha 0.025。凍結値が合わなければ exit 2。結果は "
-            "scripts/.cache/sell_dedicated.json。",
-        # 2026-11-10 日中枠の実測（並走なし・exit=0・判定 keep）。内訳は M-4 1 回 778 秒＋ S1 の 19 fold 13,921.8 秒。
-        # 見積りは 200 分だった（--smoke の 336 秒を行数 約 29 倍で伸ばした値。実際は S1 が約 41 倍かかった）。
-        measured_min=245.5,
-        parallel_sensitive=True,   # 他の計測と同じ理由（読み込みの途中に夜間の書き込みが入ると入力が変わる）
-    ),
-    # 売り専用の候補 S2（下側 20% 点の分位回帰）を売りの μ̂（M-6）と比べる（#1158）。判定は事前登録の規則。
-    "measure:sell-quantile": Job(
-        name="sell_quantile",
-        argv=("{python}", "-m", "scripts.sell_mu_source_bakeoff", "--sell-candidates", "--sell-set", "s2",
-              "--allow-full-pull", "--refresh-cache",
-              "--prereg", "docs/prereg/sell-quantile-model.md",
-              "--prereg-sha", "91d540f1ca5ab31859049fe0fc52bb42c0bb7bd44e092fdf7ab4ad172b688ee7"),
-        why="当てる答えを「52 週先リターンの下側 20% 点」に替えた L1+L2 の分位回帰（S2・丸めたピンボール損失を FISTA で"
-            "解く）を、M-4 の中の M-6 と同じパネル・fold・規模の中立化で回し、M-6 の買いの並びの上位層の売り側spread と"
-            "全社の売り側spread で M-6 のμ̂ と比べる（#1158）。1 候補 × 2 指標・alpha 0.025。凍結値が合わなければ exit 2。"
-            "結果は scripts/.cache/sell_dedicated_s2.json。",
-        # 2026-11-12 日中枠の実測（並走なし・exit=0・判定 adopt）。内訳は M-4 1 回 797.2 秒＋ S2 の 19 fold 995.4 秒。
-        # 見積りは 160 分だった（全 α が反復の上限に当たる最悪 約 305 分の半分に置き、他のジョブと同じ日に組まれない値に
-        # していた）。実際は上限に当たった α が 32.7 個/fold で、1 fold 52.4 秒は合成データの 52.9 秒とほぼ同じ。
-        measured_min=30.5,
-        parallel_sensitive=True,   # 他の計測と同じ理由（読み込みの途中に夜間の書き込みが入ると入力が変わる）
-    ),
-    # 採点の物差しの点検（#1154）。答えが配当を含まない影響と、52 週以内の上場廃止で答えが消える影響を測る。
-    "measure:label-audit": Job(
-        name="label_audit",
-        argv=("{python}", "-m", "scripts.measure_label_audit",
-              "--allow-full-pull", "--refresh-cache",
-              "--prereg", "docs/prereg/label-audit.md",
-              "--prereg-sha", "df41686fa8ee1b2e7abd503358a36cb5ffad917060878091b9db4b55164757ac"),
-        why="M-4 の共通域の M-1・M-2・M-6（参考に本番の設定の M-2）の OOF 予測を変えずに、答えだけを配当込み"
-            "（52 週先の終値＋年間配当）へ差し替えて採点し直し、M-6 − M-2 の判定が入れ替わるかを見る。あわせて、"
-            "特徴量はそろうのに 52 週先の株価が無いので消えた行の割合（閾値 1%）と理由を数える（#1154）。"
-            "凍結値が合わなければ exit 2、答えの照合が合わなければ exit 3。結果は scripts/.cache/label_audit.json。",
-        # 2026-11-11 日中枠の実測（並走なし・exit=0・判定は配当 propose_switch／上場廃止 keep）。内訳は M-4 1 回 899.6 秒
-        # ＋本番の設定の M-2・配当の読み込み・採点し直し。見積りは 20 分だった。
-        measured_min=18.6,
-        parallel_sensitive=True,   # 他の計測と同じ理由（読み込みの途中に夜間の書き込みが入ると入力が変わる）
-    ),
-    # 52 週以内に上場廃止した行を採点に足すと M-6 − M-2 の判定が変わるか（#1197・親 #1195・ADR-0074）。
-    "measure:delisting-redesign": Job(
-        name="delisting_redesign",
-        argv=("{python}", "-m", "scripts.measure_delisting_redesign",
-              "--allow-full-pull", "--refresh-cache",
-              "--prereg", "docs/prereg/delisting-redesign.md",
-              "--prereg-sha", "2cf58db2288a59038cf8d6edbc2c6e3873842ed313811bcf2987ebe66aaebc41"),
-        why="M-4 の共通域の M-2・M-6 の OOF に、途中で上場廃止した行（特徴量はそろうのに 52 週先の株価が無い行）を"
-            "各 fold の学習済みモデルで予測して足し、最後の終値で手仕舞った答えで採点し直して、M-6 − M-2 の判定が"
-            "入れ替わるかを見る（#1197）。学習は変えない。凍結値が合わなければ exit 2、照合が合わなければ exit 3。"
-            "結果は scripts/.cache/delisting_redesign.json。",
-        # 実測: 2026-12-04 の 13.3 分（日中枠の外から同じ引数で直に回した・並走なし・M-4 1 回 764.1 秒を含む・exit=0・#1225）。
-        # 11/13 の 11.6 分・11/17 の 12.4 分から、パネルが伸びた分だけ延びている。
-        measured_min=13.3,
-        parallel_sensitive=True,   # 他の計測と同じ理由（読み込みの途中に夜間の書き込みが入ると入力が変わる）
-    ),
     # M-6 と本番の設定の M-2 を上位10社で公平に比べる（#1155）。12 月の探索の周回の反映後に単独で積む。
     "measure:selection-optimism": Job(
         name="selection_optimism",
+        # **外す前に**、measure_buy_lead_m2・simple_baseline_gate・sell_rule_gate が読む凍結値（`SOURCE_JOB`）の置き場所を移す。
+        keep="until: 2027-01-06（2026-12-07 に測った・#1155）",
         argv=("{python}", "-m", "scripts.measure_selection_optimism",
               "--allow-full-pull", "--refresh-cache",
               "--prereg", "docs/prereg/selection-optimism.md",
@@ -656,6 +328,7 @@ JOBS: dict[str, Job] = {
     # 合算（M-6 と M-2 の上位 10 社の和集合）と M-2 単独を、時間順に選んだ M-2 の運用再現で比べる（#1380）。
     "measure:buy-lead-m2": Job(
         name="buy_lead_m2",
+        keep="until: 2027-01-08（2026-12-09 に測った・#1380）",
         argv=("{python}", "-m", "scripts.measure_buy_lead_m2",
               "--allow-full-pull", "--refresh-cache",
               "--prereg", "docs/prereg/buy-lead-m2.md",
@@ -672,6 +345,7 @@ JOBS: dict[str, Job] = {
     # M-6・M-2 が、割安の 3 指標の順位を足すだけの並べ方（単純な基準線）を上回るかを測る（#1417・ADR-0083）。
     "measure:simple-baseline": Job(
         name="simple_baseline",
+        keep="until: 2027-01-12（2026-12-13 に測った・#1417）",
         argv=("{python}", "-m", "scripts.simple_baseline_gate",
               "--allow-full-pull", "--refresh-cache",
               "--prereg", "docs/prereg/simple-baseline.md",
@@ -688,6 +362,7 @@ JOBS: dict[str, Job] = {
     # 「今も買い候補の社は売らない」2 案を、今の売りの規則（保有全体の S2 の下位 1/5）と運用再現で比べる（#1419）。
     "measure:sell-rule": Job(
         name="sell_rule",
+        keep="until: 2027-01-13（2026-12-14 に測った・#1419）",
         argv=("{python}", "-m", "scripts.sell_rule_gate",
               "--allow-full-pull", "--refresh-cache",
               "--prereg", "docs/prereg/sell-scale.md",
@@ -703,6 +378,7 @@ JOBS: dict[str, Job] = {
     # 本番予測の月次の写しを写した後の答えで採点する（#1157）。13 週の中間点検は 2027-01-25 以降、52 週は毎年 10 月下旬。
     "measure:live-oos": Job(
         name="live_oos",
+        keep="planned: #1157 初回は 2027-01-25 以降",
         argv=("{python}", "-m", "scripts.measure_live_oos",
               "--prereg", "docs/prereg/live-oos.md",
               "--prereg-sha", "ef83a01bdb8d72110a82f3d5d20e13c52a8ba909cbf2f8690217728ed1d1ba9c"),
@@ -718,6 +394,7 @@ JOBS: dict[str, Job] = {
     # 買いの 2 本（M-6・M-2）を単純な基準線と年 1 回比べる点検（#1430・ADR-0086）。積むのは毎年 12 月（最初は 2028-12）。
     "measure:incumbent-check": Job(
         name="incumbent_check",
+        keep="planned: #1383 毎年 12 月・初回は 2028-12",
         argv=("{python}", "-m", "scripts.incumbent_check",
               "--prereg", "docs/prereg/incumbent-check.md",
               "--prereg-sha", "45285db7c30b4929304cda30ec81c22ccfa9fc9ecd93b27a4c68352a5fca4a3f"),
@@ -732,6 +409,7 @@ JOBS: dict[str, Job] = {
     # OOF 運用再現（#1045・親 #1040・ADR-0069 の参考）。判定には使わない。
     "measure:oof-replay": Job(
         name="oof_portfolio_replay",
+        keep="planned: #1589 記録の値を測り直すかを決める",
         argv=("{python}", "-m", "scripts.oof_portfolio_replay", "--allow-full-pull", "--refresh-cache"),
         why="画面の上位 K 社を買い、保有の中の下位 k 社を売って入れ替える運用を OOF 予測だけで再現し、年率・"
             "最大下落・入替率・コスト後・全社平均と TOPIX に対する超過を出す（#1045・#1040・#1224）。過去の経路は"
@@ -745,6 +423,7 @@ JOBS: dict[str, Job] = {
     # 同じ運用再現を開始月を 0・1・2 か月ずらした 3 本の経路で回す（#1167・親 #1156・参考）。
     "measure:oof-replay-paths": Job(
         name="oof_portfolio_replay_paths",
+        keep="planned: #1589 記録の値を測り直すかを決める",
         argv=("{python}", "-m", "scripts.oof_portfolio_replay", "--allow-full-pull", "--refresh-cache",
               "--start-shifts", "0,1,2", "--out", "scripts/.cache/oof_portfolio_replay_paths.json"),
         why="OOF 運用再現を、M-4 の基底の最初の学習期間を 0・1・2 か月延ばして test 月の格子をずらした 3 本の経路で回し、"
@@ -754,24 +433,11 @@ JOBS: dict[str, Job] = {
         measured_min=45.4,
         parallel_sensitive=True,   # `measure:oof-replay` と同じ理由
     ),
-    # 3 経路の運用再現で、買いのスコアの同点（全社同じ値の期・上位 K 社の境目をまたぐ同点）を数える（#1259・参考）。
-    # 2026-11-17 に、同点を社の順で割るため予測が全社同じ値の期はコードの小さい社をそのまま買うと分かった。
-    # どのモデル・経路・期で起きるかを洗い出す（11/18 の結果で規則を ADR-0077 のハッシュの順に決めた）。売りは既定（M-6 の μ̂）で S2 は回さない。
-    "measure:oof-replay-ties": Job(
-        name="oof_portfolio_replay_ties",
-        argv=("{python}", "-m", "scripts.oof_portfolio_replay", "--allow-full-pull", "--refresh-cache",
-              "--start-shifts", "0,1,2", "--tie-report", "--out", "scripts/.cache/oof_portfolio_replay_ties.json"),
-        why="OOF 運用再現を 3 経路で回し、買いのスコアが全社同じ値の期と、上位 K 社の境目をまたぐ同点がある期を、モデル・"
-            "経路ごとに数える（#1259・参考）。同点は (期, 社) のハッシュの順で割る（ADR-0077）。結果は"
-            " scripts/.cache/oof_portfolio_replay_ties.json。",
-        # 実測: 2026-11-18 の日中枠で 42.9 分（exit=0）。
-        measured_min=42.9,
-        parallel_sensitive=True,   # `measure:oof-replay` と同じ理由
-    ),
     # 同じ運用再現を売買代金の帯ごとのコスト付きで 1 回回す（#1224・参考）。2026-11-11 の「回さない」（ADR-0069）を
     # ユーザー判断で覆した（2026-11-14）。目的はコスト後の年率より、保有が売買代金の小さい帯へ寄っているかの内訳。
     "measure:oof-replay-bands": Job(
         name="oof_portfolio_replay_bands",
+        keep="planned: #1589 記録の値を測り直すかを決める",
         argv=("{python}", "-m", "scripts.oof_portfolio_replay", "--allow-full-pull", "--refresh-cache",
               "--cost-bands-bps", "30,15,8", "--out", "scripts/.cache/oof_portfolio_replay_bands.json"),
         why="OOF 運用再現を、各期の直近 52 週の売買代金の三分位ごとの片道コスト（小さい帯から 30・15・8bp＝想定で実測では"
@@ -787,6 +453,7 @@ JOBS: dict[str, Job] = {
     # 凍結値は文書の追記節と同じ（tests が照合する）。合わなければ道具が重い計算の前に exit 2。
     "measure:oof-replay-portfolio": Job(
         name="oof_portfolio_replay_portfolio",
+        keep="planned: #1589 ADR-0078 の値の出どころ。測り直すなら要る",
         argv=("{python}", "-m", "scripts.oof_portfolio_replay", "--allow-full-pull", "--refresh-cache",
               "--portfolio", "--start-shifts", "0,1,2", "--sell-source", "s2_quantile_low",
               "--prereg", "docs/prereg/portfolio-construction.md",
@@ -804,6 +471,7 @@ JOBS: dict[str, Job] = {
     # DB を読む前に exit 3（重い計算の前に `--inputs-only` で確かめられる）。
     "measure:stale-macro-impact": Job(
         name="measure_stale_macro_impact",
+        keep="until: 2027-01-03（2026-12-04 に測った・#1333）",
         argv=("{python}", "-m", "scripts.measure_stale_macro_impact",
               "--before", "scripts/.cache/macro_fred_before_1331_20261129.csv",
               "--months", "2026-08,2026-09,2026-10,2026-11"),
@@ -820,6 +488,7 @@ JOBS: dict[str, Job] = {
     # 倒れずに exit 3。M-6 と別の仕事にする＝所要を別々に差し替えられ、片方の失敗がもう片方を巻き込まない。
     "measure:stale-macro-impact-m2": Job(
         name="measure_stale_macro_impact_m2",
+        keep="until: 2027-01-03（2026-12-04 に測った・#1333）",
         argv=("{python}", "-m", "scripts.measure_stale_macro_impact", "--model", "macro_gbdt",
               "--before", "scripts/.cache/macro_fred_before_1331_20261129.csv",
               "--months", "2026-08,2026-09,2026-10,2026-11"),
@@ -830,120 +499,7 @@ JOBS: dict[str, Job] = {
         measured_min=48.7,
         parallel_sensitive=True,   # `measure:stale-macro-impact` と同じ理由
     ),
-    # 9/18 の列数上限の本測定で「上限が財務の列を締め出している」は否定された（上限 40 でも財務は
-    # 2列）。残った見立ては「M-1 の目的変数は素の52週先リターンなので、BIC（二乗誤差）は相場全体の
-    # 変動を説明するマクロ列を選ぶ。評価は月内の順位」＝学習と評価のずれ（ADR-0050 の 9/18 追記）。
-    # 当初は `gate:macro` の結果を見てから足すとしていたが、どちらの結果でも意味を持つ測定なので
-    # 前倒しした（ADR-0050 の 9/19 追記）。
-    "gate:demean": Job(
-        name="gate_demean",
-        argv=("{python}", "-m", "scripts.momentum_gate", "--demean-target",
-              "--stride", "1", "--allow-full-pull", "--refresh-cache"),
-        why="M-1 の目的変数から月ごとの全銘柄平均を引いた条件（demean）と素の条件（raw・本番）を"
-            "共通 (ym,ec) 域で比べる（#615）。**選ばれた列の構成がマクロ主効果から離れ、rank-IC が"
-            "上がるか**を見る。変換は BIC 選択の前に掛かり、届かなければ非0で止まる。",
-        # 2026-09-20 の実測（日曜に前倒しで消化・並走なし）。見積り 7.0 から差し替えた。
-        measured_min=8.1,
-        parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
-    ),
 
-    # ── リスク軸（#709・ADR-0050 の 2026-09-21 追記）─────────────────────────
-    # ここまでの gate は**すべて μ̂ の順位だけ**を測ってきたが、M-1 が画面へ出すのは
-    # `U = μ − λR` の並びで、R は測定の外にあった。#615 でマクロは μ 側では月内の順位を
-    # 動かせないと確定した——その機構（月末の週の値は同じ月の全銘柄でほぼ同一）は
-    # **リスク軸には当たらない**（`r_macro` の β は per-stock）。
-    #
-    # 3条件（mu_only / r2 / r_macro）は `Cond` が同一なので、パネルと CV は1回しか回らない
-    # ＝所要は `gate:demean` の2条件ぶんとほぼ同じで、増えるのは R の算出と変換だけ。
-    #
-    # **R は画面と同じ生の値に掛ける**（`--risk-scale raw`・#815・ADR-0050 の 2026-10-07 追記）。
-    # 9/21 の形（z-score）は走る前に置き換えた——z の λ=1.0 は画面の λ≈4.6（R2）〜7.9（R_macro）に
-    # 当たり、画面の既定の並びを測らない。`--lambdas` は付けない＝λ は画面プラグインの既定から導出し、
-    # 書き写さない（既定を変えたら黙って古い λ を測る形を作らない）。パネルも画面と同じ構成で作る
-    # （`use_macro` は画面の既定から導出＝M-1 は OFF。10/07 の1回目はマクロ込みで測っていた・#815）。
-    "gate:risk-axis": Job(
-        name="gate_risk_axis",
-        # #1040（2026-10-29）で M-1 の既定 λ が 0 になり、λ を既定から導くと 0 に解決されて止まる（`mu_only` と
-        # 同一の並びになる）。M-6 のジョブと同じく λ=1.0 を明示し、分母は画面の既定の並び（`mu_only`）になる。
-        argv=("{python}", "-m", "scripts.momentum_gate", "--risk-axis", "--lambdas", "1.0", "--risk-scale", "raw",
-              "--stride", "1", "--allow-full-pull", "--refresh-cache"),
-        why="M-1 の U = μ − λR の並び（λ=1.0 × R2・R_macro）を、画面の既定の並び（μ̂ だけ＝mu_only・#1040 で"
-            "既定を λ=0 にした）と同一パネル・同一 CV で比べる（#709・#815）。R は画面と同じ"
-            "生の値・3条件・4検定・α 0.0125。**r_macro は時点不変の 2026年スナップショット＝"
-            "未来情報を含む上限**なので、負ければ採用しないと結論でき、勝っても既定を変える根拠にはならない。",
-        # 2026-10-07 の実測（早朝に -Now -Force で消化・並走なし）。見積り 15.0 から差し替えた。
-        # 画面と同じマクロ無しのパネル（BIC 選択3列）で CV は 10.2秒。1回目のマクロ込み（20列）は 5.1分だった。
-        measured_min=1.9,
-        parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
-    ),
-    # M-6 の U の並び（#808）。M-6 の本番 λ は 0（#807）なので分母は `mu_only` で、M-1（r2）と
-    # 分母が違う＝同じ run に入れられない。λ は画面のスライダーと同じ値を明示し、R は画面と同じ
-    # 生の値に掛ける（`--risk-scale raw`）。7条件・12検定でも `Cond` は1つなので CV は1回。
-    "gate:risk-axis-m6": Job(
-        name="gate_risk_axis_m6",
-        argv=("{python}", "-m", "scripts.momentum_gate", "--risk-axis",
-              "--models", "elasticnet", "--lambdas", "0.1,0.3,1.0", "--risk-scale", "raw",
-              "--stride", "1", "--allow-full-pull", "--refresh-cache"),
-        why="M-6 の U = μ̂ − λR の並び（画面の λ>0）が μ̂ だけの並び（mu_only・本番＝分母）に"
-            "劣後しないかを測る（#808）。λ=0.1/0.3/1.0 × r2/r_macro の6条件・12検定。"
-            "**r_macro は時点不変の 2026年スナップショット＝未来情報を含む上限**。",
-        # 2026-10-05 の実測（日曜深夜に -Now -Force で消化・並走なし）。見積り 15.0 から差し替えた。
-        # CV は `Cond` が1つなので1回（158.8秒）で、7条件ぶんの R と変換はほぼ時間を食わない。
-        measured_min=6.6,
-        parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
-    ),
-    # M-2 の画面の既定の並び（#814）。当時の M-2 の本番は λ=1.0 × R_macro で、M-6 が上で有意に
-    # 劣後した形そのもの。分母は `risk_base_cond` が M-2 の既定から導出する＝M-1（r2）とも
-    # M-6（mu_only）とも違うので単独で回す（ADR-0050 の 2026-10-05・その2 追記）。
-    # **分母は既定に追随する**: #814 の run は `r_macro@1.0` だったが、#816 で横軸の既定を R2 へ
-    # 変えたので、#1112 より前は分母が `r2@1.0` だった。#1112（2026-11-06）で M-2 の既定 λ を 0 にしたので、
-    # いま回すと分母は M-6 と同じ `mu_only` になる（λ は明示済み＝0 に解決されて止まることはない）。
-    "gate:risk-axis-m2": Job(
-        name="gate_risk_axis_m2",
-        argv=("{python}", "-m", "scripts.momentum_gate", "--risk-axis",
-              "--models", "xgb_m2", "--lambdas", "0.1,0.3,1.0", "--risk-scale", "raw",
-              "--stride", "1", "--allow-full-pull", "--refresh-cache"),
-        why="M-2 の画面の既定の並び（分母・U = μ̂ − λR）を、μ̂ だけの並び（mu_only）と"
-            "他の λ・横軸と比べる（#814）。λ=0.1/0.3/1.0 × r2/r_macro の7条件・12検定。"
-            "**r_macro は時点不変の 2026年スナップショット＝未来情報を含む上限**。",
-        # 2026-10-06 の実測（平日の日中枠 8:00・並走なし）。見積り 7.0 から差し替えた。
-        # XGBoost の CV は ElasticNet より速く、`--refresh-cache` 込みでも M-6 の半分以下で済んだ。
-        # #955 で M-2 を 5 個の種で回すようにした後の実測（2026-10-16 の日中枠・並走なし）。見積り 8.3 から差し替えた。
-        measured_min=8.0,
-        parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
-    ),
-    # M-2 の既定の横軸を決める（#816）。上の run で R2@1.0 は既定（R_macro@1.0）に有意に勝ったが、
-    # μ̂ だけの並びとは比べていない。分母を `--risk-base mu_only` で上書きして、候補 r2@1.0 が
-    # μ̂ だけに有意に負けないかを測る（ADR-0050 の 2026-10-06 追記）。λ=1.0 だけ＝3条件・4検定。
-    "gate:risk-axis-m2-mu": Job(
-        name="gate_risk_axis_m2_mu",
-        argv=("{python}", "-m", "scripts.momentum_gate", "--risk-axis",
-              "--models", "xgb_m2", "--lambdas", "1.0", "--risk-scale", "raw",
-              "--risk-base", "mu_only",
-              "--stride", "1", "--allow-full-pull", "--refresh-cache"),
-        why="M-2 の既定の横軸の候補 r2@1.0 が、μ̂ だけの並び（mu_only・分母に上書き）に有意に"
-            "劣後しないかを測る（#816）。mu_only / r2@1.0 / r_macro@1.0 の3条件・4検定・α 0.0125。",
-        # 2026-10-06 の実測（夜に -Now -Force で消化・並走なし）。見積り 2.7 から差し替えた。
-        # #955 で M-2 を 5 個の種で回すようにした後の実測（2026-10-16 の日中枠・並走なし）。見積り 8.2 から差し替えた。
-        measured_min=7.9,
-        parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
-    ),
-    # M-6 のマクロ特徴量の有無（#809・ADR-0050 の 2026-10-06・その2 追記）。M-6 は交互作用を持たず、
-    # マクロ値（同じ月なら全社で同じ値）は月内の順位を直接は動かせない——M-1 で #615 が確かめた機構。
-    # ADR-0021 の昇格はマクロ込みの構成でしか測っていない。分母は M-6 の本番の構成（`macro`）で、
-    # M-1（`nomacro`）と違う＝`gate:macro` と同じ run に入れられないので単独で回す。
-    "gate:macro-m6": Job(
-        name="gate_macro_m6",
-        argv=("{python}", "-m", "scripts.momentum_gate", "--macro", "--models", "elasticnet",
-              "--stride", "1", "--allow-full-pull", "--refresh-cache"),
-        why="M-6 のマクロ特徴量を外した条件（nomacro）を本番（macro＝分母）と共通 (ym,ec) 域で"
-            "比べる（#809）。1モデル × 2指標 ＝ 2検定・α 0.025。ns なら既定は据え置き、nomacro が"
-            "有意に上回れば外す候補（既定の変更は別 Issue で ADR-0021 の昇格ゲートへ）。",
-        # 2026-10-06 の実測（夜に -Now -Force で消化・並走なし）。見積り 15.0 から差し替えた。
-        # CV は nomacro（25列）35.0秒・macro（78列）157.4秒で、見積りは全部を macro の速さで数えていた。
-        measured_min=7.8,
-        parallel_sensitive=True,   # 他の gate と同じ理由（採否が CI の符号で決まる）
-    ),
 
     # ── 最新業績の供給（#424 の子タスク1・ADR-0051）────────────────────────
     # #503 で GHA cron を止めて以降、H1 と会社予想は**どこからも収集されていない**
@@ -965,6 +521,7 @@ JOBS: dict[str, Job] = {
     # 待っても現れない恒久的失敗なので候補選別の手前で外す（9/16 の実走で `CSV 無しで除外 17件`）。
     "interim": Job(
         name="collect_interim",
+        keep="regular: 暦（run_daytime.SCHEDULE）が毎月積む",
         argv=("{python}", "collector.py", "--interim", "--years", "2"),
         why="半期(H1)財務の差分収集（EDINET 半期報告書・旧四半期Q2）。`skip_existing=True` で"
             "収集済み doc_id は再取得しない＝冪等。`--years 2` は 2025-10 以降の欠落を埋める幅で、"
@@ -978,6 +535,7 @@ JOBS: dict[str, Job] = {
     ),
     "disclosures": Job(
         name="collect_disclosures",
+        keep="regular: 暦（run_daytime.SCHEDULE）が毎月積む",
         argv=("{python}", "collector.py", "--disclosures"),
         why="会社予想（決算短信サマリー）の差分収集（J-Quants /fins/summary）。"
             "`statement_disclosure` の最終 disc_date から今日までを日付単位で埋める。"
@@ -994,6 +552,7 @@ JOBS: dict[str, Job] = {
     ),
     "tune:macro_dlm": Job(
         name="tune:macro_dlm",
+        keep="regular: 月次の M-3 の探索と同じ引数。月次で回り切らなかったときに使う（続けるかは #1374）",
         argv=("{python}", "hyperparameter_search.py", "--model", "macro_dlm",
               "--strategy", "grid",
               "--objective", "rank_ic", "--persist", "--persist-scores", "--seed", "0"),
@@ -1007,35 +566,10 @@ JOBS: dict[str, Job] = {
         parallel_sensitive=True,   # tune:macro_gbdt と同じ理由（順位が入れ替わると重みが変わる）
     ),
 
-    # ── 分割補正の第2経路が学習へ与える影響の実測（#656・ADR-0055 決定7）──────
-    # 係数表を bps_path=False / True で往復させ、同じ手続きで OOF rank-IC を2回測る。
-    # **1プロセスで前後を回すのは、補正前の断面がもう DB に残っていないから**——補正は
-    # VIEW が係数表を LEFT JOIN して当てているので、見るには作り直すしかない。
-    #
-    # **#659 で既定が True へ倒れたのでキューへ積んだ**（2026-09-12）。倍率を `bs_bps` の
-    # 年次比ではなく翌年の `issued_shares` 比から取るようにして、公式 `AdjFactor` との
-    # 一致率が 0.367 -> 0.962 になった（`corporate_actions.DEFAULT_BPS_PATH`）。
-    # それまで積まなかったのは、**本番に入っていない設定の rank-IC** を 3 時間かけて
-    # 測ることになるからである。
-    "oof:split-bias": Job(
-        name="oof_split_bias",
-        argv=("{python}", "-m", "scripts.measure_split_bias_oof",
-              "--models", "macro_gbdt,macro_enet"),
-        why="第2経路（#656）を入れる前後の OOF rank-IC。M-1 は strict（macro_nan_ok=False）で"
-            "パネルを M-2/M-6 と共有できず同一共通域の比較が成立しないため対象外"
-            "（ADR-0045/ADR-0050 と同じ制約）。**差の符号は採否の条件にしない**"
-            "（ADR-0055 決定7。歪みは未来情報のリークでありうるので補正で下がるのが正しい）。",
-        # 2026-09-17 日中枠の実測（並走なし）。見積りの 180分は「上流の walk-forward 学習を
-        # 2回払う」と置いた値だったが、モデル比較は1回あたり約4分（`[before] モデル比較 完了
-        # (256.7秒)` / `[after] ... (245.9秒)`）、係数表の全置換は各4秒前後で済んだ。
-        measured_min=8.6,
-        # 測った rank-IC そのものが成果物。この経路が並走で揺れないかは測っていないので
-        # （答えが変わらないと確かめたのは小規模の macro_beta だけ・#1388）、並走させた値を根拠に読まない。
-        parallel_sensitive=True,
-    ),
-    # 最新の通期より後の分割（#1357）の前後の OOF（#1361）。`oof:split-bias` と同じ道具の別の軸。
+    # 最新の通期より後の分割（#1357）の前後の OOF（#1361）。道具は `scripts/measure_split_bias_oof.py`。
     "oof:split-post-period": Job(
         name="oof_split_post_period",
+        keep="until: 2027-01-07（2026-12-08 に測った・#1361）",
         argv=("{python}", "-m", "scripts.measure_split_bias_oof",
               "--axis", "post-period", "--models", "macro_gbdt,macro_enet"),
         why="#1357（最新の通期より後の分割を F に入れた）の前後で、M-6・既定の M-2・本番の設定の M-2 の OOF"
@@ -1050,43 +584,15 @@ JOBS: dict[str, Job] = {
         parallel_sensitive=True,
     ),
 
-    # ── 収束ゲートの余裕の規模依存（#664・ADR-0002 #612 節）────────────────────
-    # #609 の3案（alpha だけ別閾値／MCSE／p95）は「銘柄数が増えると p99 の余裕が縮む」を
-    # 前提にしているが、健全な run は同一規模（3,837銘柄）の2点しかなく一度も測られていない。
-    # 合成パネル（DB を触らない）で銘柄数 × sampler seed を振る。**サンプリング設定は `beta` と
-    # 同一**（`tests/test_run_daytime.py` が照合する）——違えば本番のゲートの話にならない。業種の層の置き方だけは
-    # 2027-01 の本番と違う（`RHAT_GRID_ARGV` の注記）。
-    # 1セル1プロセスで JSONL へ追記し、締切の手前で畳み、`--resume` で済んだセルを飛ばすので、
-    # **終わらなければ積み直せば続きから回る**（全セル済みなら即 exit 0）。
-    "bench:rhat-scale": Job(
-        name="bench_rhat_scale",
-        argv=RHAT_GRID_ARGV + ("--n-stock", "250", "500", "1000", "2000",
-                               "--out", ".logs/bench_664_scale.jsonl"),
-        why="収束ゲート（変数別 r_hat p99）の余裕が銘柄数とともに縮むかを測る（#664）。"
-            "合成パネルで 250/500/1000/2000 銘柄 × seed 3つ。#609 の3案を選ぶ前提の実測。"
-            "表は `python -m scripts.bench_macro_beta_report --view scale "
-            "--inputs .logs/bench_664_scale.jsonl`。",
-        # **実走で裏づけた＝差し替えない**（#664・ADR-0002 の #664 節・決定5）。2026-09-21 の
-        # 初回は 257.7分・9/12セルで終わったが、これは締切の手前で畳んだ値＝**窓とセル境界の
-        # 位置を測った値**であって仕事の所要ではない（残り3セルで約600分ある）。440 は「1回で
-        # 窓を使い切る」意図の表現で、実走は 257.7分使って次のセル（約203分）が入らず停止した
-        # ＝意図どおり。**締切で畳む仕事の END 時刻は所要を名乗っていない**——値はセル境界が
-        # どこに落ちたかで毎回動くので、CLAUDE.md の「`measured_min` は実測へ差し替える」をここへ
-        # 当てると値が仕事と無関係に彷徨い、`--peek` が窓の使用量を過小に見せる。222.5分
-        # （= `JOB_BUDGET_MIN / 2`）を下回った回で差し替えると、窓を使い切る仕事に2件目が付く。
-        measured_min=440.0,
-        # 所要（`elapsed_sec`）も成果物の計測。並走は所要を延ばす（250 銘柄では答えは変わらなかった・#1388）。
-        parallel_sensitive=True,
-        runner=bc.RUNNER_WSL,      # beta と同じ理由（#1323・ADR-0080）。`.logs/bench_664_scale.jsonl` の続きも WSL で足す
-    ),
 
     # ── macro_beta の Windows と WSL2 の差（#1323・ADR-0080 の 2026-12-02 の追記）──
-    # 上の `bench:rhat-scale` を 2026-09-21 に **Windows で**回した記録のうち、合格した 250・500 銘柄 × seed 3つの
+    # 退役した `bench:rhat-scale`（#664）を 2026-09-21 に **Windows で**回した記録のうち、合格した 250・500 銘柄 × seed 3つの
     # 6 セルを、同じ設定で WSL2 で回す。入力は合成パネル（DB を触らない）なので OS をまたいで同じ配列になる。
     # **出力先は分ける**（`--resume` の照合に OS は入らない＝同じファイルだと「済み」と見なして 1 セルも回らない）。
     # 1000・2000 銘柄は Windows でも不合格で、環境の差を読めない。判定の条件は測る前に ADR-0080 へ固定した。
     "bench:wsl-parity": Job(
         name="bench_wsl_parity",
+        keep="until: 2027-01-07（2026-12-08 に測った・#1323）",
         argv=RHAT_GRID_ARGV + ("--n-stock", "250", "500",
                                "--out", ".logs/bench_1323_wsl.jsonl"),
         why="macro_beta を WSL2 で回すと収束が悪くならないかを、Windows の記録（#664）と同じ合成パネルで測る（#1323）。"
@@ -1108,6 +614,7 @@ JOBS: dict[str, Job] = {
     # **出力先は分ける**（照合キーが `bench:wsl-parity` と同じ＝同じファイルだと 1 セルも回らず成功で終わる）。
     "bench:determinism": Job(
         name="bench_determinism",
+        keep="until: 2027-01-10（2026-12-11 に測った・#1389）",
         argv=grid_argv({"--seed": ("0", "1")}) + ("--n-stock", "250",
                                                   "--out", ".logs/bench_determinism_wsl.jsonl"),
         why="同じ設定・同じ seed の合成パネルを静かな枠で回し直し、`.logs/bench_1323_wsl.jsonl` の同じ 2 セルと"
@@ -1126,6 +633,7 @@ JOBS: dict[str, Job] = {
     # も通るまで変えない。
     "bench:mix-chains4": Job(
         name="bench_mix_chains4",
+        keep="until: 2027-01-13（2026-12-14 に測った・#1355）",
         argv=grid_argv({"--chains": ("4",)}) + ("--n-stock", "250", "500",
                                                 "--out", ".logs/bench_1355_chains4.jsonl"),
         why="鎖を 2 本から 4 本にすると `mu_universe` の r_hat の p99 が下がるかを、合成パネルの 6 セルで測る（#1355）。"
@@ -1138,6 +646,7 @@ JOBS: dict[str, Job] = {
     ),
     "bench:mix-draws1600": Job(
         name="bench_mix_draws1600",
+        keep="until: 2027-01-13（2026-12-14 に測った・#1355）",
         argv=grid_argv({"--draws": ("1600",)}) + ("--n-stock", "250", "500",
                                                   "--out", ".logs/bench_1355_draws1600.jsonl"),
         why="抽出を 800 回から 1,600 回にすると `mu_universe` の r_hat の p99 が下がるかを、合成パネルの 6 セルで測る"
@@ -1149,22 +658,6 @@ JOBS: dict[str, Job] = {
         runner=bc.RUNNER_WSL,
     ),
 
-    # ── 静的プリセットの重みの walk-forward 推定（#625・#546 の前提1・ADR-0059）──
-    # 推定は大小順（プリセットの性格）を保ったまま rank-IC を直接高め、embargo 12か月を
-    # 空けた OOF の rank-IC を同じ月の静的重みと対にして検定する。`PRESETS` は変えない
-    # （反映は #546 が補正後 α を通ったものだけ行う）。パネルは毎晩伸びるので、#546 の判断の
-    # 直前に回し直す用に置く。
-    "wf:preset-weights": Job(
-        name="preset_weight_walkforward",
-        argv=("{python}", "-m", "scripts.preset_weight_walkforward", "--json", "--weights-out"),
-        why="静的4プリセットの重みを walk-forward で推定し、OOF で静的と比べる（#625・ADR-0059）。"
-            "昇格の根拠は OOF の対比較だけで、最終重みを preset_ic_gate で測るのは in-sample。",
-        # 2026-09-19 ローカル実測（夜間バッチ終了後・並走なし・時点再現の gap 込みのパネル構築）。
-        measured_min=1.9,
-        # 閉形式のモーメント・SLSQP・seed 固定のブートストラップ＝同じ入力から同じ答えが出る。
-        # 裏で何が動いていても所要が延びるだけで、結論は変わらない。
-        parallel_sensitive=False,
-    ),
 
     # ── 誤った値の入った過去の財務行を書類の取り直しで上書きする（#870・#858）──────
     # #852 の parse 修正は既存の行を直さない（NULL 補完の経路は既存値を上書きしない）。対象は
@@ -1173,6 +666,7 @@ JOBS: dict[str, Job] = {
     # **積むのは人**（試運転の差分を読んでから。全件の 1 回目は 2026-10-10 に終わった・#858）。
     "refetch:financials": Job(
         name="refetch_financials",
+        keep="regular: 誤った値の入った財務行を書類から直す修復に使う",
         argv=("{python}", "-m", "scripts.refetch_financials", "--apply"),
         why="誤った値の入った過去の financial_records を、doc_id から書類を取り直して上書きする"
             "（#870・#858）。既定の試運転ではなく --apply で書く。進捗は app_settings に残り、"
@@ -1192,6 +686,7 @@ JOBS: dict[str, Job] = {
     # 下の `measured_min` との余裕を `tests/test_run_monthly.py` が照合し、引数の一致は `tests/test_run_daytime.py` が縛る。
     "model:macro_transformer": Job(
         name="model_macro_transformer",
+        keep="regular: 月次の M-7 の作り直しと同じ引数。手で作り直すときに使う",
         argv=("{python}", "-m", "scripts.refresh_producer", "--model", "macro_transformer"),
         why="M-7 を既定の設定で回し、分析画面の保存済み μ̂（macro_transformer_scores）を作り直す（#1317）。"
             "比較用で、朝の推奨・売り判定には使わない。保存は nightly_scores.VERIFIERS で確かめる。",
@@ -1206,6 +701,7 @@ JOBS: dict[str, Job] = {
     # M-1〜M-7 の成績表（#1581・ADR-0092）。**#1573 の決着の後に、1 回だけ、単独で積む**（docs/prereg/model-scoreboard.md §5）。
     "measure:model-scoreboard": Job(
         name="model_scoreboard",
+        keep="planned: #1581 1 回だけ回す",
         argv=("{python}", "-m", "scripts.model_scoreboard",
               "--prereg", "docs/prereg/model-scoreboard.md",
               "--prereg-sha", "344d900c36de92aa10c60258b432ae1d366b40ab7ce8590b70f97a48813e4d59"),
@@ -1220,6 +716,7 @@ JOBS: dict[str, Job] = {
     # 事前登録の計測（#1316）。**単独で積む**。凍結値は docs/prereg/m7-transformer.md の追記節と同じ（テストが照合）。
     "measure:m7-transformer": Job(
         name="m7_transformer",
+        keep="planned: docs/MODEL_REENTRY.md M-7 の再挑戦の条件（答えの出た期が 4 期増えたとき）で回す",
         argv=("{python}", "-m", "scripts.measure_transformer",
               "--prereg", "docs/prereg/m7-transformer.md",
               "--prereg-sha", "66585b6dbaf653242995e0c79b19fb136d4b8ae981cb49538eca2b3ce831a421"),
@@ -1237,6 +734,7 @@ JOBS: dict[str, Job] = {
     # 動いても、タスクから動くとは限らない。WSL や venv を作り直した後に、これだけを積んで `-Now` で叩く。
     "check:wsl": Job(
         name="check_wsl",
+        keep="regular: WSL や venv を作り直した後の確認に使う",
         argv=("{python}", "-m", "scripts.check_heavy_imports", "--pins", WSL_PINS),
         why="WSL2 の venv で重い依存（jax / numpyro 等）が読めるか・版が固定値どおりかを、日中枠のタスク（セッション0）から確かめる"
             "（#1316）。WSL・venv を作り直した後に単独で積み、`run_daytime.ps1 -Now` で叩く。",
@@ -1259,11 +757,6 @@ DEPS_SMOKE_EXEMPT: dict[str, str] = {
     "disclosures": _XGB_FREE + "。会社予想の収集（collector.py）",
     "refetch:financials": _XGB_FREE + "。財務の取り直し（EDINET）",
     "tune:macro_dlm": _XGB_FREE + "。M-3（状態空間）の探索",
-    "wf:preset-weights": _XGB_FREE + "。プリセットの重みの walk-forward（scipy.optimize）",
-    "measure:de-exclusion": _XGB_FREE + "。プリセットの重みの元（factor_premia）を測る",
-    "measure:index-event-a": _XGB_FREE + "。保存済みの株価と指数イベントの台帳を読むだけ",
-    "measure:index-event-m": _XGB_FREE + "。momentum_gate が書いた OOF の CSV を読むだけ",
-    "measure:index-event-b": _XGB_FREE + "。保存済みの株価と指数イベントの台帳を読むだけ",
     "measure:index-event-monitor": _XGB_FREE + "。保存済みの株価と指数イベントの台帳を読むだけ",
     "measure:index-event-monitor-add": _XGB_FREE + "。保存済みの株価と指数イベントの台帳を読むだけ",
 }

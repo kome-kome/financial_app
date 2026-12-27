@@ -234,7 +234,7 @@ demean 側の月平均が0になっていなければ停止する。どちらも
 の β は per-stock で、同じ月でも銘柄ごとに値が変わる。マクロが効く余地は μ 側ではなく R 側に
 残っている、というのがこのモードの問い。
 
-    python -m scripts.momentum_gate --risk-axis --risk-scale raw          # M-1 の3条件（日中枠 gate:risk-axis）
+    python -m scripts.momentum_gate --risk-axis --risk-scale raw          # M-1 の3条件
     python -m scripts.momentum_gate --risk-axis --risk-scale raw --smoke  # 経路確認（数値は読まない）
 
     mu_only … リスクを引かない（ここまでの6モードが測ってきたもの）
@@ -339,7 +339,7 @@ blank_groups`（`OOF_CSV_COLUMNS`）で、`standard` は会計基準、`blank_gr
 **M-1 には効かせない**（交差項の OLS に NaN が入ると壊れる）。M-2 と M-6 は同じ gbdt のパネルを
 共有するので、本番で「M-2 だけ」に効かせると共有が壊れる（`macro_ensemble._BUILD_KEYS`）——採るなら
 共有の扱いも #916 で決める。CV の前に `nan` 側のサンプル数が `drop` 側より多いことを確かめ、
-増えていなければ止める（`fin_nan_reach_problems`）。日中キューの名前は `gate:fin-nan`。
+増えていなければ止める（`fin_nan_reach_problems`）。
 
 ## D/E の業種除外モード（`--de-exclude`・#940/#927）
 
@@ -359,8 +359,8 @@ blank_groups`（`OOF_CSV_COLUMNS`）で、`standard` は会計基準、`blank_gr
 本番の規則でその社が丸ごと外れる。主判定は共通域で読み、raw は「縮む側は有利に見える」（ADR-0045）に当たる
 前提で読む。#916 で財務の空欄を NaN で通す（`fin_nan_ok`）と決めた後は、社は落ちず NaN として残る＝結果が
 変わるので、どちらの規則の下で測ったかを記録に残す。CV の前に、空欄にした行が0より多く、`exclude` 側の
-サンプル数が `keep` 側より少ないことを確かめる（`de_exclude_reach_problems`）。日中キューの名前は
-`gate:de-exclude`。**#926 のマージ後に測る**（新しい定義の D/E でないと測る意味がない）。
+サンプル数が `keep` 側より少ないことを確かめる（`de_exclude_reach_problems`）。
+**#926 のマージ後に測る**（新しい定義の D/E でないと測る意味がない）。
 
 ## 空欄を 0 で埋めるモード（`--fin-fill`・#950）
 
@@ -374,7 +374,7 @@ blank_groups`（`OOF_CSV_COLUMNS`）で、`standard` は会計基準、`blank_gr
 本番の `plugins.macro_snapshots` から import する）。`drop` 側は `fill` 側に含まれるので、共通域で測れるのは
 「埋めた行を学習に足すと財務が揃った社の予測がどう変わるか」で、広がった社の効果は raw で読む（`--fin-nan` と
 同じ形）。埋めた行が0、または `fill` 側のサンプルが `drop` 側より多くないときは CV の前に止める
-（`fin_fill_reach_problems`）。日中キューの名前は `gate:fin-fill`。PER → 益利回りの置き換えは別のモード
+（`fin_fill_reach_problems`）。PER → 益利回りの置き換えは別のモード
 （`--earnings-yield`・下）。
 
 ## PER → 益利回りのモード（`--earnings-yield`・#1082・親 #950）
@@ -386,7 +386,7 @@ blank_groups`（`OOF_CSV_COLUMNS`）で、`standard` は会計基準、`blank_gr
 `plugins.macro_snapshots.load_earnings_yields`（`_FinRow` に列を足さない）。`per` 側は `ep` 側に
 ほぼ含まれるので、共通域で測れるのは「赤字の行を学習に足すと、per のある社の予測がどう変わるか」で、広がった
 赤字の社は raw で読む。M-1 には渡さない（`fin_source_key`）。差し替えても per の空欄が1行も埋まらなければ CV の前に
-止まる。日中キューの名前は `gate:earnings-yield`。
+止まる。
 
 ## 株式移転の前身モード（`--fin-succession`・#1465）
 
@@ -438,7 +438,7 @@ M-1 には渡さない（`fin_source_key`）。日中キューの名前は `gate
 減らしたうえで行を足すと、25 列が揃った社の予測がどう変わるか」で、広がった社の効果は raw の水準と社数で読む
 （`--fin-nan` と同じ形）。**条件は事前登録したこの3つに固定する**（足すと検定数と α が変わる）。外す列が
 `FIN_BASE_OPTIONS` に無ければ組み立てで止まり、外す側のサンプルが `keep` 側より多くなければ CV の前に止まる
-（`fin_drop_reach_problems`）。M-1 には効かせない（M-1 は BIC が列を選ぶ）。日中キューの名前は `gate:fin-drop`。
+（`fin_drop_reach_problems`）。M-1 には効かせない（M-1 は BIC が列を選ぶ）。
 
 **2026-11-09 の結果で `drop_op_da` を採用し、M-2 / M-6 の既定から 6 列を外した**（#1145・
 `macro_snapshots.M2_M6_DROPPED_FIN_FEATURES`）。分母の `keep` は本番の既定なので、いまこのモードを回すと
@@ -464,7 +464,7 @@ fit 側・検証側に入るかが月内の並びで決まる（#969）。`valid
 と合わせて）。`--inner-cv-purge` と同じ形で、**パネルは2条件で同一**（`panel_cond`）、
 差し替えるのは M-2 の CV へ渡す候補の opts だけ（`cv_opts`）。測るのは M-2 だけ（種 5 個の平均・#955）で、
 1モデル × 2指標 ＝2検定・α 0.025。CV の後、各条件の診断値の `valid_split` が指定どおりかを確かめ、違えば止める
-（`valid_split_reach_problems`）。日中キューの名前は `gate:valid-split`（**積むのは人**）。分母と `Cond.valid_split`
+（`valid_split_reach_problems`）。分母と `Cond.valid_split`
 の既定は M-2 本体の `macro_gbdt._VALID_SPLIT` から取り、opts を省くかどうかは関数の既定
 （`_VALID_SPLIT_DEFAULT`）と比べる（#964 の教訓）。**条件名に接頭辞 `valid_` を付けるのは、分母を名前で引く
 `base_of` が他のモードの条件名と取り違えないため**（足した当時は `--inner-cv` の `rows` / `months` と衝突した・#968 で退役）。
@@ -480,7 +480,7 @@ fit 側・検証側に入るかが月内の並びで決まる（#969）。`valid
 候補の opts だけ（`cv_opts`）。測るのは M-6 だけで（M-2・M-1 にこの軸は無い）、1モデル × 2指標 ＝2検定・α 0.025。
 CV の後、各条件の診断値の `inner_cv` が指定どおりかを `inner_cv_reach_problems` で確かめ、違えば止める（届かない
 まま走ると両条件が同じ CV になり「差なし」だけが残る）。`gap` 側が実際に空けた月数（fold の平均）は
-`diag.inner_cv_gap` に出る。日中キューの名前は `gate:inner-cv-purge`（**積むのは人**）。**分母は本番から取り、
+`diag.inner_cv_gap` に出る。**分母は本番から取り、
 本番が `months_purged` でなくなったら止める**（`build_conditions`）——黙って旧い分母を使うと、本番と比べている
 つもりで別物を比べる。条件名を区切り方そのものにせず `nogap` / `gap` にするのは、分母を名前で引く `base_of` が
 他のモードの条件名と取り違えないため（`--valid-split` の接頭辞と同じ理由）。
@@ -495,7 +495,7 @@ opts だけ（`cv_opts`）。測るのは M-6 だけで、1モデル × 2指標 
 `inner_score` が指定どおりかを `inner_score_reach_problems` で確かめ、違えば止める。**判定の規則は測る前に
 `docs/prereg/m6-inner-score.md` へ凍結した**ので、`--prereg` と `--prereg-sha` が要り、本文の sha256 が
 一致しなければ exit 2 で止まる（`scripts/prereg.py`）。出力には凍結値と、参考の上位10社超過の差（検定しない・ADR-0069）を
-足す。日中キューの名前は `gate:inner-cv-score`（**積むのは人**＝親 #1112）。**分母は本番から取り、本番が `mse` で
+足す。**分母は本番から取り、本番が `mse` で
 なくなったら止める**。条件名は基準そのもの（`mse` / `rank_ic`）で、他のモードの条件名と衝突しない。
 
 ## 割安の指標を各月末の株価で作り直すモード（`--value-asof`・#1420）
@@ -583,7 +583,7 @@ M-2 の XGBoost は木ごとに学習行の `subsample` 割を抽出する。ど
 M-2 だけ（種 5 個の平均・#955）で、1モデル × 2指標 ＝2検定・α 0.025。CV の後、各条件の診断値の `subsample` が
 指定どおりかを確かめ、違えば止める（`subsample_reach_problems`）。分母と `Cond.subsample` の既定は M-2 本体の
 `macro_gbdt._SUBSAMPLE` から取り、本番が2条件のどちらでもなければ止める。opts を省くかどうかは候補の既定
-（`_SUBSAMPLE_DEFAULT`）と比べる（#964 の教訓）。日中キューの名前は `gate:subsample`（**積むのは人**）。#987 の判定
+（`_SUBSAMPLE_DEFAULT`）と比べる（#964 の教訓）。#987 の判定
 （2026-10-18・分母は当時の本番 0.8）で 1.0 を採り、分母が `subsample_1.0` へ移った（今は「抽出を戻すと良くなるか」を問う）。
 
 ## M-2 は種を変えて平均する（`--seeds`・#955）
@@ -830,8 +830,8 @@ MACRO_BASE_COND = "nomacro"
 # 既定で測るのは M-1 だけ。M-2/M-6 は `macro_nan_ok=True` で欠損を nan として保持するため
 # `use_macro` は母集団をほとんど動かさない見込みだが、**母集団の話であって成績を測らない理由
 # ではない**（#809）。M-6 の本番は `macro` で、分母（`macro_base_cond`）が M-1（`nomacro`）と
-# 違う＝同じ run に入れられないので、既定へ足すと `--models` を渡さない `gate:macro` が止まる。
-# M-6 は `--models elasticnet` で別に回す（日中枠 `gate:macro-m6`）。
+# 違う＝同じ run に入れられないので、既定へ足すと `--models` を渡さない `--macro` が止まる。
+# M-6 は `--models elasticnet` で別に回す。
 MACRO_MODELS = ["risk_return"]
 # 判定文で使う、マクロ軸の各条件名（`MACRO_CONDS` のキーと一致することをテストが縛る）。
 MACRO_ON_COND = "macro"
@@ -1100,13 +1100,13 @@ RISK_CONDS: dict[str, str | None] = {"mu_only": None, "r2": "r2", "r_macro": "r_
 RISK_NO_AXIS = "mu_only"
 # M-1 の事前登録（ADR-0050 の 2026-09-21 追記・#815 で尺度だけ raw へ）の分母（当時の本番の並び λ=1.0・r2）。
 # **分母そのものは `risk_base_cond` が画面プラグインの既定から導出する**。#1040（2026-10-29）で M-1 の既定 λ が 0 に
-# なったので、いまの M-1 の分母は M-6 と同じ `mu_only` で、`--lambdas` を明示して回す（`gate:risk-axis`）。
+# なったので、いまの M-1 の分母は M-6 と同じ `mu_only` で、`--lambdas` を明示して回す。
 # この定数は判定行の既定の分母名（`verdict_text`）と記録のために残す。
 RISK_BASE_COND = "r2"
 # 既定のモデルは M-1 だけ。#807 で M-6 も画面に U = μ̂ − λR の並びを持ったが、**本番の λ が 0**
 # なので本番の並びは `mu_only` であり、#1040 より前の M-1（λ=1.0・r2）と分母が違った。分母が違うモデルは
 # 同時に測れない（`risk_base_cond` が止める）ので、M-6 を既定へ足すと `--models` を渡さない
-# `gate:risk-axis` が止まる。M-6 は `--models elasticnet --lambdas … --risk-scale raw` で別に回す（#808）。
+# `--risk-axis` が止まる。M-6 は `--models elasticnet --lambdas … --risk-scale raw` で別に回す（#808）。
 # M-2 も分母が `r_macro@1.0`（当時の画面の既定 λ=1.0 × R_macro）で、`--models xgb_m2` で別に回す（#814）。
 # #1112（2026-11-06）で M-2 の既定 λ も 0 になり、いまは M-1・M-2・M-6 の分母がすべて `mu_only`。
 RISK_MODELS = ["risk_return"]

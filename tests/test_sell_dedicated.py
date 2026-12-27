@@ -8,7 +8,6 @@ import argparse
 import numpy as np
 import pytest
 
-import scripts.run_daytime as rd
 import scripts.sell_mu_source_bakeoff as B
 from plugins.model_candidates import (
     _EN_INNER_CV_PURGED, bottom_labels, make_diag, make_elasticnet_fit_predict, make_logistic_bottom_fit_predict,
@@ -200,15 +199,7 @@ class TestPrereg:
         assert prereg.recorded_sha(prereg.read_document(B.SELL_PREREG)) == SHA
 
 
-class TestDaytimeJob:
-    def test_job_passes_the_frozen_document(self):
-        job = rd.JOBS["measure:sell-dedicated"]
-        argv = list(job.argv)
-        assert "--sell-candidates" in argv and job.parallel_sensitive is True
-        assert argv[argv.index("--prereg") + 1] == B.SELL_PREREG
-        assert argv[argv.index("--prereg-sha") + 1] == SHA
-        assert "--smoke" not in argv
-
+class TestResultIsRecorded:
     def test_result_section_records_the_decision(self):
         # 2026-11-10 の実走で keep（据え置き）。書き写した結果を消さない（#1152）
         section = prereg.appendix_section(prereg.read_document(B.SELL_PREREG), "### 結果")

@@ -27,7 +27,7 @@
 - **限界**: M-1 は対象外（fit_predict の差し替え口が無く、strict な構築で消えた行の集合も違う）。消えた行の予想は
   fold の月（3 か月おき）だけ。2023 年以前に廃止した社はパネルに居ない（#1188）ので、その月は足す行が無い
 
-日中キュー `measure:delisting-redesign`（並走に敏感）で単独に回す。結果は `scripts/.cache/delisting_redesign.json`。
+並走に敏感なので単独に回す。結果は `scripts/.cache/delisting_redesign.json`。
 結果の `series`（答えのある行だけの、M-6 と M-2 の期ごとの rank-IC と上位10社超過）は、期ごとの記録。#1225 の見張り
 （`docs/prereg/buy-lead-watch.md`）が読んでいたが、ADR-0086 で止めた。既に計算している値を出すだけ。
 

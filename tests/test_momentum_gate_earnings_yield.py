@@ -9,7 +9,6 @@ from collections import namedtuple
 import pytest
 
 import scripts.momentum_gate as G
-import scripts.run_daytime as rd
 
 Row = namedtuple("Row", ["period_end", "per", "roe"])
 
@@ -73,11 +72,6 @@ class TestWiring:
         assert "load_earnings_yields(db)" in src
         assert "fin_source_key(c, MODEL_SPECS[m][2])[3]" in src
         assert "ey_sources, succession_sources," in src
-
-    def test_daytime_job_runs_the_mode_alone(self):
-        job = rd.JOBS["gate:earnings-yield"]
-        assert "--earnings-yield" in job.argv and job.parallel_sensitive is True
-        assert "--smoke" not in job.argv and job.argv[job.argv.index("--stride") + 1] == "1"
 
 
 class TestValueAsofNeedsEarningsYield:

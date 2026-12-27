@@ -15,7 +15,6 @@ import pytest
 
 import plugins.macro_snapshots as ms
 import scripts.measure_delisting_redesign as X
-import scripts.run_daytime as rd
 from plugins.macro_gbdt import _make_xgb_fit_predict
 from plugins.model_candidates import make_elasticnet_fit_predict
 from plugins.utils import walk_forward_cv_monthly
@@ -388,18 +387,6 @@ class TestPrereg:
     def test_recorded_sha_matches_the_body(self):
         text = prereg.read_document(X.PREREG)
         assert prereg.recorded_sha(text) == SHA
-
-
-class TestDaytimeJob:
-    def test_job_passes_the_frozen_document(self):
-        job = rd.JOBS["measure:delisting-redesign"]
-        argv = list(job.argv)
-        assert job.name == "delisting_redesign" and job.parallel_sensitive is True
-        assert argv[1:3] == ["-m", "scripts.measure_delisting_redesign"]
-        assert argv[argv.index("--prereg") + 1] == X.PREREG
-        assert argv[argv.index("--prereg-sha") + 1] == SHA
-        assert "--smoke" not in argv
-        assert job.measured_min * rd.JOB_HEADROOM <= rd.JOB_BUDGET_MIN
 
 
 def test_exit_label_is_the_log_of_the_last_close():

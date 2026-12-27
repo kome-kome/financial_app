@@ -46,8 +46,7 @@ MONITOR_JOBS = {"measure:index-event-monitor": "topix-2026-10",
 
 
 class TestDaytimeJob:
-    @pytest.mark.parametrize("key", ["measure:index-event-a", "measure:index-event-m", "measure:index-event-b",
-                                     *MONITOR_JOBS])
+    @pytest.mark.parametrize("key", MONITOR_JOBS)
     def test_frozen_value_matches_the_prereg_appendix(self, key):
         argv = rd.JOBS[key].argv
         doc = ROOT / argv[argv.index("--prereg") + 1]
@@ -56,13 +55,10 @@ class TestDaytimeJob:
         # 凍結し直したら（本文と追記節の凍結値を変えたら）日中キューの引数も直す
         assert sha == prereg.recorded_sha(text) == prereg.body_sha256(text)
 
-    @pytest.mark.parametrize("key,stage", [("measure:index-event-a", "stage-a"),
-                                           ("measure:index-event-m", "m-family"),
-                                           ("measure:index-event-b", "stage-b"),
-                                           *((k, "monitor") for k in MONITOR_JOBS)])
-    def test_runs_alone(self, key, stage):
+    @pytest.mark.parametrize("key", MONITOR_JOBS)
+    def test_runs_alone(self, key):
         job = rd.JOBS[key]
-        assert job.argv[1:5] == ("-m", "scripts.measure_index_event", stage, "--prereg")
+        assert job.argv[1:5] == ("-m", "scripts.measure_index_event", "monitor", "--prereg")
         assert job.parallel_sensitive is True
 
     @pytest.mark.parametrize("key,cohort", MONITOR_JOBS.items())

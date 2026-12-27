@@ -13,7 +13,6 @@ import pytest
 
 import plugins.macro_snapshots as ms
 import scripts.measure_label_audit as X
-import scripts.run_daytime as rd
 from scripts import prereg
 
 SHA = prereg.body_sha256(prereg.read_document(X.PREREG))
@@ -359,15 +358,7 @@ class TestPrereg:
         assert prereg.issue_url(prereg.read_document(X.PREREG)).endswith("/issues/1154")
 
 
-class TestDaytimeJob:
-    def test_job_passes_the_frozen_document(self):
-        job = rd.JOBS["measure:label-audit"]
-        argv = list(job.argv)
-        assert job.name == "label_audit" and job.parallel_sensitive is True
-        assert argv[argv.index("--prereg") + 1] == X.PREREG
-        assert argv[argv.index("--prereg-sha") + 1] == SHA
-        assert "--smoke" not in argv
-
+class TestResultIsRecorded:
     def test_result_section_records_the_decision(self):
         # 2026-11-11 の実走で配当 propose_switch（#1187 を起票）・上場廃止 keep（#1188 で見直す）。
         # 書き写した結果を消さない（#1154）
