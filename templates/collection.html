@@ -51,7 +51,7 @@ body{font-family:'Segoe UI',sans-serif;background:var(--bg);color:var(--text);mi
 .help-link:hover{background:var(--bg-hover)}
 .theme-toggle-btn{background:transparent;border:1px solid var(--border-muted);color:var(--text);border-radius:6px;width:30px;height:30px;font-size:14px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-shrink:0}
 .theme-toggle-btn:hover{background:var(--bg-hover)}
-.dot{width:8px;height:8px;border-radius:50%;display:inline-block}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex-shrink:0}
 .dot-green{background:var(--status-good)}.dot-red{background:var(--status-bad)}.dot-yellow{background:var(--status-warn)}.dot-amber{background:var(--status-warn)}
 /* 「自動収集」の表（#1212）。ホーム（dashboard.html）から写した。描くのは common.js の renderSchedule */
 .scheduler-card{background:var(--bg-elevated);border:1px solid var(--border);border-radius:10px;padding:16px;margin-bottom:16px}
@@ -200,7 +200,7 @@ tr:hover td{background:var(--border-subtle)}
   <div class="scheduler-card">
     <h2 class="section-title" style="margin-bottom:8px">自動収集</h2>
     <div style="display:flex;align-items:center;gap:10px">
-      <span class="dot" id="sched-dot" style="flex-shrink:0"></span>
+      <span class="dot" id="sched-dot"></span>
       <span style="font-size:13px;color:var(--text-secondary)" id="sched-headline">読み込み中…</span>
     </div>
     <div class="sched-grid" id="sched-grid"></div>

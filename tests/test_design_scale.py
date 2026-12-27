@@ -9,6 +9,7 @@
 - 撤去したロック演出の CSS（`.locked`）が残っていた
 - おすすめタブの「★ 業種別OLS を先に実行すると…」が、夜間が計算済みのときも常に出ていた
 - ホームの狭い画面用の指定が、後ろに書いた普段の指定に負けていた（#1601。スマホでも 3 列のまま、右へはみ出した）
+- 状態を示す丸が、隣の長い文に押されてスマホ幅で細い線につぶれていた（#1607。3.7×8px）
 
 テンプレートと静的 JS をファイルとして読むだけで、アプリも DB も起動しない。
 """
@@ -125,6 +126,20 @@ def test_media_order_detector_catches_the_old_form():
     old = "<style>@media (max-width: 480px){\n .a,.g{gap:1px}\n .g{color:red}\n}\n.g{gap:2px;color:red}</style>"
     assert len(_beaten_media_rules(old)) == 1 and ".g{gap:1px}" in _beaten_media_rules(old)[0]
     assert _beaten_media_rules("<style>.g{gap:2px} @media (max-width:480px){.g{gap:1px}} .h{gap:3px}</style>") == []
+
+
+def _shrinkable_dots(html):
+    """横並びの入れ物の中で縮みうる `.dot`（状態の丸）の指定。"""
+    return [body for sel, body in _CSS_RULE_RE.findall(html)
+            if sel.strip() == ".dot" and "flex-shrink:0" not in body.replace(" ", "")]
+
+
+def test_status_dots_do_not_shrink():
+    texts = {os.path.basename(p): _read(p) for p in TEMPLATES}
+    owners = {name for name, t in texts.items() if re.search(r"^\.dot\{", t, flags=re.M)}
+    assert owners >= {"dashboard.html", "collection.html", "analysis.html", "batches.html", "morning.html"}
+    bad = sorted(name for name in owners if _shrinkable_dots(texts[name]))
+    assert not bad, f".dot に flex-shrink:0 が無い（スマホ幅で細い線につぶれる）: {bad}"
 
 
 def test_analysis_page_has_no_gradients():
