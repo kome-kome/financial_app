@@ -231,6 +231,6 @@ description: 暗色基調の業務画面に、操作と技術版は紫・入門�
 | [tests/test_templates_nav.py](tests/test_templates_nav.py) | 全テンプレートがナビ有り・無しに分類済み／ナビのマークアップが `.active` 以外同一／`.active` は自分だけ／`.gnav*` の CSS がある／リンク先が実在する |
 | [tests/test_guide_links.py](tests/test_guide_links.py) | `/guide#…` のリンクが全部実在する／全プラグインに /guide の節がある／各画面の「この画面の見方」が自分の節を指し、`.help-link` の CSS がある／/guide の表の 1 列目が、狭い幅で 2 列目を押しつぶさない長さ（#1540） |
 | [tests/test_security_headers.py](tests/test_security_headers.py) | テンプレートと JS が組み立てる HTML にインラインのスクリプト・イベントハンドラが無い／外部の `<script src>` が無い（CSP は `script-src 'self'`、`<style>` のために `style-src` だけ `'unsafe-inline'` を残す） |
-| [tests/test_design_scale.py](tests/test_design_scale.py) | 全画面（JS を含む）の角の丸みが「Shapes」の段の中・色付きの左帯が決めた部品だけ（#1544）／分析画面にグラデーションが無い／CSV のボタンの文言が1つ／バリュエーション分析の実行ボタンが通常の大きさ／ロック演出の CSS が無い／★ の注意が業種別OLS の結果が無いときだけ出る（#1177） |
+| [tests/test_design_scale.py](tests/test_design_scale.py) | 全画面（JS を含む）の角の丸みが「Shapes」の段の中・色付きの左帯が決めた部品だけ（#1544）／狭い画面用の指定（`@media`）が、後ろの普段の指定に負けていない（#1601）／分析画面にグラデーションが無い／CSV のボタンの文言が1つ／バリュエーション分析の実行ボタンが通常の大きさ／ロック演出の CSS が無い／★ の注意が業種別OLS の結果が無いときだけ出る（#1177） |
 
 **照合されていないこと**: 部品の CSS が画面間で同じであることは、どのテストも見ていない。トークンを変えるときは9枚すべてを同じように直す（同一性はテストが照合する）。

@@ -8,6 +8,7 @@
 - CSV のボタンが「CSV出力」と「CSVダウンロード」で混在、バリュエーション分析の実行ボタンだけ小さい（btn-sm）
 - 撤去したロック演出の CSS（`.locked`）が残っていた
 - おすすめタブの「★ 業種別OLS を先に実行すると…」が、夜間が計算済みのときも常に出ていた
+- ホームの狭い画面用の指定が、後ろに書いた普段の指定に負けていた（#1601。スマホでも 3 列のまま、右へはみ出した）
 
 テンプレートと静的 JS をファイルとして読むだけで、アプリも DB も起動しない。
 """
@@ -83,6 +84,47 @@ def test_left_bar_detector_catches_the_old_forms():
     assert _left_lines('<div style="border-radius:8px;border-left:3px solid var(--accent)">', False) == ["直書き"]
     assert _left_lines("html += `<div style=\"border-left:3px solid var(--status-warn)\">`", True) == ["直書き"]
     assert _left_lines("<style>/* 帯 */ .er-relation-row{border-left:3px solid var(--accent)}</style>", False) == [".er-relation-row"]
+
+
+# `@media` は指定の強さを足さない。同じセレクタなら**後に書いた方が勝つ**ので、先に書くと条件が合っていても効かない
+_MEDIA_RE = re.compile(r"@media\s*([^{]*)\{((?:[^{}]*\{[^{}]*\})*)[^{}]*\}")
+
+
+def _declarations(css):
+    """[(`{` の後ろの位置, セレクタ, プロパティ, 値)]。並べたセレクタは1つずつに分ける。"""
+    out = []
+    for m in _CSS_RULE_RE.finditer(css):
+        for decl in filter(None, map(str.strip, m.group(2).split(";"))):
+            prop, _, value = decl.partition(":")
+            out += [(m.start(2), " ".join(sel.split()), prop.strip(), value.strip()) for sel in m.group(1).split(",")]
+    return out
+
+
+def _beaten_media_rules(html):
+    """後ろにある普段の指定（同じセレクタ・同じプロパティ・違う値）に負けている `@media` の中の指定。"""
+    css = "\n".join(re.findall(r"<style\b[^>]*>(.*?)</style>", html, flags=re.S))
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    base = _declarations(_MEDIA_RE.sub(lambda m: " " * len(m.group(0)), css))     # 位置をずらさずに消す
+    return [f"@media {m.group(1).strip()} の {sel}{{{prop}:{value}}} は、後ろの {{{prop}:{later}}} に負ける"
+            for m in _MEDIA_RE.finditer(css)
+            for _, sel, prop, value in _declarations(m.group(2)) if "!important" not in value
+            for pos, base_sel, base_prop, later in base
+            if pos > m.start() and (base_sel, base_prop) == (sel, prop) and later != value]
+
+
+def test_media_rules_come_after_the_rules_they_override():
+    texts = {os.path.basename(p): _read(p) for p in TEMPLATES}
+    assert sum(len(_MEDIA_RE.findall(t)) for t in texts.values()) == sum(
+        len(re.findall(r"@media\b", re.sub(r"/\*.*?\*/", "", t, flags=re.S))) for t in texts.values()), "@media を拾いきれない"
+    beaten = [f"{name}: {hit}" for name, text in texts.items() for hit in _beaten_media_rules(text)]
+    assert not beaten, "狭い画面用の指定は、普段の指定より後ろに書く:\n" + "\n".join(beaten)
+
+
+def test_media_order_detector_catches_the_old_form():
+    # 測定器の較正: #1601 で直した形を拾い、正しい順・同じ値・別のセレクタは拾わない
+    old = "<style>@media (max-width: 480px){\n .a,.g{gap:1px}\n .g{color:red}\n}\n.g{gap:2px;color:red}</style>"
+    assert len(_beaten_media_rules(old)) == 1 and ".g{gap:1px}" in _beaten_media_rules(old)[0]
+    assert _beaten_media_rules("<style>.g{gap:2px} @media (max-width:480px){.g{gap:1px}} .h{gap:3px}</style>") == []
 
 
 def test_analysis_page_has_no_gradients():
