@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import sys
+import types
 from datetime import date, datetime
 
 import pytest
@@ -138,6 +139,47 @@ class TestDumpArgv:
     def test_sslmode_absent_for_local(self):
         local = mc.PgConn.from_url("postgresql://edinet:edinet@localhost:5432/financial_db")
         assert "PGSSLMODE" not in local.env()
+
+
+class TestWindowsClientFromWsl:
+    """部品を止められた日のバックアップは WSL2 で回り、Windows の `.exe` を呼ぶ（#1602）。"""
+
+    @pytest.fixture
+    def in_wsl(self, monkeypatch):
+        """`mirror_common` から見える OS だけを WSL2 にする（本物の `os.name` を変えると pathlib が壊れる）。"""
+        env = {"WSLENV": "FINAPP_JOB/u"}
+        monkeypatch.setattr(mc, "os", types.SimpleNamespace(name="posix", environ=env))
+        return env
+
+    def test_the_exe_is_found_through_the_mount(self, in_wsl, tmp_path, monkeypatch):
+        (tmp_path / "pg_dump.exe").write_bytes(b"")
+        asked = []
+        monkeypatch.setattr(mc, "to_wsl_path", lambda p: asked.append(p) or str(tmp_path))
+        assert mc.pg_bin("pg_dump") == str(tmp_path / "pg_dump.exe")
+        assert asked == [mc.DEFAULT_PG_BIN]
+
+    def test_linux_without_the_exe_uses_the_path(self, in_wsl, tmp_path, monkeypatch):
+        monkeypatch.setattr(mc, "to_wsl_path", lambda p: str(tmp_path))
+        assert mc.pg_bin("pg_dump") == "pg_dump"
+
+    def test_files_are_passed_as_windows_paths(self, in_wsl, conn, monkeypatch):
+        """Windows の `.exe` は `/mnt/c/...` を読めない。"""
+        monkeypatch.setattr(mc, "pg_bin", lambda name: f"/mnt/c/pg/{name}.exe")
+        dump = mc.pg_dump_argv(conn, ("companies",), "/mnt/c/repo/.backups/x/companies.dump")
+        assert dump[dump.index("--file") + 1] == "C:/repo/.backups/x/companies.dump"
+        assert mc.pg_restore_argv(conn, "/mnt/d/x.dump", "companies")[-1] == "D:/x.dump"
+
+    def test_a_linux_client_keeps_linux_paths(self, in_wsl, conn, monkeypatch):
+        monkeypatch.setattr(mc, "pg_bin", lambda name: name)
+        dump = mc.pg_dump_argv(conn, ("companies",), "/mnt/c/x.dump")
+        assert dump[dump.index("--file") + 1] == "/mnt/c/x.dump"
+
+    def test_the_password_crosses_through_wslenv(self, in_wsl, conn):
+        """`WSLENV` に載らない変数は Windows の `.exe` へ届かず、`-w` なので認証失敗で落ちる。"""
+        env = conn.env()
+        assert env["WSLENV"].split(":") == ["FINAPP_JOB/u", "PGPASSWORD/w", "PGSSLMODE/w"]
+        assert env["PGPASSWORD"] == "s3cr3t" and "s3cr3t" not in env["WSLENV"]
+        assert in_wsl == {"WSLENV": "FINAPP_JOB/u"}, "親の環境変数を書き換えた"
 
 
 class TestRestoreArgv:

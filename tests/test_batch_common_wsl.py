@@ -6,12 +6,18 @@ Smart App Control が Windows の jaxlib を止め続けたので、jax を使�
 2. **環境変数**: 締切（`FINAPP_STEP_DEADLINE_UTC`）などは `WSLENV` に載せないと Linux 側へ届かない。時刻帯は JST
 3. **打ち切り**: `wsl.exe` を落としても Linux 側の計算は残りうるので、ディストリビューションごと止める
 
+4. **回し直し**（#1602）: Windows の段が部品を止められて落ちたときだけ、WSL2 で1回だけ回し直す。足跡も同じ
+
 `wsl.exe` は CI（ubuntu）に無いので、subprocess はすべて差し替える。本物の WSL での確認は PR の検証で行う。
 """
+import builtins
 import os
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -224,8 +230,210 @@ class TestRunnerWithWslSteps:
 
 
 def test_steps_default_to_native():
-    """既存のステップ（夜間・月次・バックアップ）は何も変えずに Windows で走る。"""
-    assert bc.Step("x", ("py",), why="t").runner == bc.RUNNER_NATIVE
+    """印の無いステップは Windows で走り、部品を止められても環境を替えない（日中枠の計測が比べる相手を守る）。"""
+    step = bc.Step("x", ("py",), why="t")
+    assert step.runner == bc.RUNNER_NATIVE and step.wsl_fallback is False
+
+
+# ── 部品を止められて落ちた段の回し直し（#1602）────────────────────────────────────
+
+BLOCK = "アプリケーション制御ポリシーによってこのファイルがブロックされました。"
+
+
+@pytest.fixture
+def blocked_os(monkeypatch):
+    """遮断の文言を返す OS のふりをする（CI は Linux で、本物は None を返す）。"""
+    monkeypatch.setattr(bc.jax_import_guard, "block_message", lambda: BLOCK)
+
+
+class TestRerunInWsl:
+    ARGS = ("-m", "scripts.check_macro_health", "--require-keys")
+
+    def _run(self, tmp_path, monkeypatch, attempts, **step_kw):
+        """`attempts` = [(ログへ書く文, exit code), ...]。(終わりの code, 起動した順の (argv, env), Runner, ログ)。"""
+        started, todo = [], iter(attempts)
+
+        def popen(argv, **kw):
+            text, code = next(todo)
+            started.append((tuple(argv), kw["env"]))
+            kw["stdout"].write(text + "\n")
+            kw["stdout"].flush()
+            return _Proc(returncode=code)
+
+        monkeypatch.setattr(bc.subprocess, "Popen", popen)
+        step = bc.Step("macro_health", ("py.exe", *self.ARGS), why="t", **{"wsl_fallback": True, **step_kw})
+        log = tmp_path / "n.log"
+        with bc.Runner(log, echo=lambda _: None) as r:
+            code = r.run(step)
+        return code, started, r, log.read_text(encoding="utf-8")
+
+    def test_a_blocked_step_runs_once_more_in_wsl(self, tmp_path, monkeypatch, blocked_os):
+        code, started, r, text = self._run(
+            tmp_path, monkeypatch, [(f"ImportError: DLL load failed while importing _psycopg: {BLOCK}", 1), ("ok", 0)])
+        assert code == 0
+        assert [a[0] for a, _ in started] == ["py.exe", "wsl.exe"]
+        assert started[1][0] == bc.wsl_argv(self.ARGS), "同じ引数で回し直していない"
+        assert "WSLENV" in started[1][1]
+        # 黙って成功にしない: 1回目の失敗・理由・一覧の印が残る
+        assert "END   macro_health: exit=1" in text and "END   macro_health: exit=0" in text
+        assert "[warn] macro_health: Windows に部品を止められて落ちた" in text
+        assert bc.WSL_RERUN_MARK in bc.summary_line("macro_health", code, r.marks("macro_health"))
+
+    def test_any_blocked_part_counts(self, tmp_path, monkeypatch, blocked_os):
+        """部品の名前では見分けない（2026-12-27 は psycopg2 と statsmodels が同時に止まった）。"""
+        code, started, _, _ = self._run(tmp_path, monkeypatch, [(f"importing linbin: {BLOCK}", 1), ("ok", 0)])
+        assert code == 0 and len(started) == 2
+
+    def test_another_failure_is_not_rerun(self, tmp_path, monkeypatch, blocked_os):
+        code, started, r, text = self._run(tmp_path, monkeypatch, [("系列が古い", 2)])
+        assert code == 2 and len(started) == 1
+        assert r.reruns == {} and "回し直す" not in text
+
+    def test_a_warning_in_a_successful_step_is_not_rerun(self, tmp_path, monkeypatch, blocked_os):
+        """使わない部品が止まっただけで成功した段（プラグインの読み込みの警告など）は、そのまま成功。"""
+        code, started, _, _ = self._run(tmp_path, monkeypatch, [(f"WARNING 読み込み失敗: {BLOCK}", 0)])
+        assert code == 0 and len(started) == 1
+
+    def test_a_failure_in_wsl_too_stays_a_failure(self, tmp_path, monkeypatch, blocked_os):
+        """回し直しは1回だけ。2回目も落ちれば、その exit で今までどおり起票される。"""
+        code, started, _, _ = self._run(tmp_path, monkeypatch, [(BLOCK, 1), (BLOCK, 3)])
+        assert code == 3 and len(started) == 2
+
+    def test_steps_without_the_mark_are_left_alone(self, tmp_path, monkeypatch, blocked_os):
+        code, started, _, _ = self._run(tmp_path, monkeypatch, [(BLOCK, 1)], wsl_fallback=False)
+        assert code == 1 and len(started) == 1
+
+    def test_an_older_block_in_the_same_log_does_not_count(self, tmp_path, monkeypatch, blocked_os):
+        """前の段が残した文言で、別の理由で落ちた段を回し直さない（ログは1日1ファイルで全段が続けて書く）。"""
+        (tmp_path / "n.log").write_text(f"{BLOCK}\n", encoding="utf-8")
+        code, started, _, _ = self._run(tmp_path, monkeypatch, [("別の失敗", 1)])
+        assert code == 1 and len(started) == 1
+
+    def test_nothing_is_rerun_where_the_os_has_no_such_block(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(bc.jax_import_guard, "block_message", lambda: None)
+        code, started, _, _ = self._run(tmp_path, monkeypatch, [(BLOCK, 1)])
+        assert code == 1 and len(started) == 1
+
+    def test_a_timeout_is_not_rerun(self, tmp_path, monkeypatch, blocked_os):
+        monkeypatch.setattr(bc, "kill_tree", lambda p, echo=None: setattr(p, "killed", True))
+
+        def popen(argv, **kw):
+            kw["stdout"].write(BLOCK + "\n")
+            kw["stdout"].flush()
+            assert argv[0] != "wsl.exe", "予算切れの段を回し直した"
+            return _Proc(hang=10**6)
+
+        monkeypatch.setattr(bc.subprocess, "Popen", popen)
+        with bc.Runner(tmp_path / "n.log", echo=lambda _: None) as r:
+            assert r.run(bc.Step("x", ("py.exe", "a.py"), why="t", budget_min=0,
+                                 wsl_fallback=True)) == bc.TIMEOUT_EXIT
+
+    def test_the_rerun_gets_only_the_time_that_is_left(self, tmp_path, monkeypatch, blocked_os):
+        """予算を渡し直すと、1段で2回ぶん使ってバッチの窓を食い破る。"""
+        before = datetime.now(timezone.utc)
+        _, started, _, _ = self._run(tmp_path, monkeypatch, [(BLOCK, 1), ("ok", 0)], budget_min=30)
+        first, second = (datetime.fromisoformat(env[bc.ENV_DEADLINE]) for _, env in started)
+        assert before + timedelta(minutes=29) < second <= first + timedelta(seconds=1)
+
+    def test_a_near_deadline_does_not_turn_the_failure_into_a_skip(self, tmp_path, monkeypatch, blocked_os):
+        """`deadline_at` のまま回し直すと「残りが少ないので走らせない」の 0 が返り、失敗が成功に化ける。"""
+        at = datetime.now(timezone.utc) + timedelta(minutes=30)
+        real = bc.Runner._run_once
+
+        def once(self, step):
+            code = real(self, step)
+            monkeypatch.setattr(bc, "DEADLINE_MIN_START_MIN", 60.0)     # 1回目のあとは「残りが足りない」側にいる
+            return code
+
+        monkeypatch.setattr(bc.Runner, "_run_once", once)
+        code, started, _, text = self._run(tmp_path, monkeypatch, [(BLOCK, 1), ("だめ", 4)], deadline_at=at)
+        assert code == 4 and len(started) == 2 and "SKIP" not in text
+
+
+class TestFootprintInWsl:
+    """段を WSL2 で成功させても足跡が無ければ、watchdog は「走らなかった」と起票する。"""
+
+    @pytest.fixture
+    def no_database(self, monkeypatch):
+        def install(message):
+            real = builtins.__import__
+
+            def fake(name, *a, **k):
+                if name == "database":
+                    raise ImportError(message)
+                return real(name, *a, **k)
+            monkeypatch.setattr(builtins, "__import__", fake)
+        return install
+
+    def _record(self, monkeypatch, results, returncode=0, stderr=""):
+        calls = []
+
+        def run(argv, **kw):
+            calls.append((tuple(argv), kw))
+            return subprocess.CompletedProcess(argv, returncode, stdout="", stderr=stderr)
+
+        monkeypatch.setattr(bc.subprocess, "run", run)
+        return bc.record_footprint(results, "nightly_last_run", "nightly_last_success"), calls
+
+    @pytest.mark.parametrize("results, flag", [({"a": 0, "b": 0}, "ok"), ({"a": 0, "b": 1}, "failed"), ({}, "ok")])
+    def test_a_blocked_import_writes_through_wsl(self, monkeypatch, blocked_os, no_database, results, flag):
+        no_database(f"DLL load failed while importing _psycopg: {BLOCK}")
+        note, calls = self._record(monkeypatch, results)
+        assert note is None and len(calls) == 1
+        argv, kw = calls[0]
+        assert argv == bc.wsl_argv(("-m", "scripts.batch_common", flag, "nightly_last_run", "nightly_last_success"))
+        assert "WSLENV" in kw["env"] and kw["timeout"] == bc.WSL_FOOTPRINT_TIMEOUT_SEC
+
+    def test_another_import_error_does_not_start_wsl(self, monkeypatch, blocked_os, no_database):
+        no_database("No module named 'psycopg2'")
+        note, calls = self._record(monkeypatch, {"a": 0})
+        assert "import できない" in note and calls == []
+
+    def test_a_failure_in_wsl_is_reported(self, monkeypatch, blocked_os, no_database):
+        no_database(BLOCK)
+        note, _ = self._record(monkeypatch, {"a": 0}, returncode=1, stderr="x\napp_settings へ書けない: down\n")
+        assert "exit=1" in note and "app_settings へ書けない: down" in note
+
+    def test_a_missing_wsl_is_reported_not_raised(self, monkeypatch, blocked_os, no_database):
+        no_database(BLOCK)
+
+        def boom(argv, **kw):
+            raise FileNotFoundError("wsl.exe")
+
+        monkeypatch.setattr(bc.subprocess, "run", boom)
+        assert "wsl.exe" in bc.record_footprint({"a": 0}, "k", "s")
+
+    @pytest.mark.parametrize("flag, success", [("ok", True), ("failed", False)])
+    def test_the_wsl_side_writes_the_same_keys(self, monkeypatch, flag, success):
+        """WSL2 の側の入口は同じ `record_footprint` を通る（書き方を二重に持たない）。"""
+        import database
+        written = []
+
+        class _Db:
+            def close(self):
+                pass
+
+        monkeypatch.setattr(database, "SessionLocal", _Db)
+        monkeypatch.setattr(database, "upsert_setting", lambda db, key, value: written.append(key))
+        assert bc._footprint_main([flag, "k_run", "k_ok"]) == 0
+        assert written == (["k_run", "k_ok"] if success else ["k_run"])
+
+    def test_bad_arguments_write_nothing(self, monkeypatch, capsys):
+        monkeypatch.setattr(bc, "record_footprint", lambda *a: pytest.fail("書いた"))
+        assert bc._footprint_main([]) == bc._footprint_main(["--help"]) == bc._footprint_main(["maybe", "k", "s"]) == 2
+
+
+def _batches():
+    from scripts import run_backup, run_monthly, run_nightly, run_render_sync
+    return [run_nightly, run_render_sync, run_backup, run_monthly]
+
+
+@pytest.mark.parametrize("batch", _batches(), ids=lambda m: m.__name__)
+def test_every_windows_step_of_the_unattended_batches_can_fall_back(batch):
+    """印の付け忘れは失敗として現れない（部品を止められた日に、その段だけ落ちて初めて分かる）。"""
+    native = [s for s in batch.steps_for("py") if s.runner == bc.RUNNER_NATIVE]
+    assert native, "Windows の段が1つも無い（この照合の対象から外す）"
+    assert [s.name for s in native if not s.wsl_fallback] == []
 
 
 def test_python_args_are_the_same_for_both_runners():

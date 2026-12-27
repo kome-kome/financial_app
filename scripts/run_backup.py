@@ -115,7 +115,9 @@ def steps_for(python: str) -> tuple[Step, ...]:
                  "戻せるのは最後に人が手で叩いた日までになる（#606）"),
     ]
     # 予算は**名前で引く**（Step へ直書きしない）。付け忘れを `window_problem` が CI で落とす。
-    return tuple(replace(s, budget_min=BUDGET_MIN.get(s.name)) for s in steps)
+    # 部品を止められて落ちた段は WSL2 で1回回し直す（#1602・ADR-0080）。
+    return tuple(replace(s, budget_min=BUDGET_MIN.get(s.name),
+                         wsl_fallback=s.runner == bc.RUNNER_NATIVE) for s in steps)
 
 
 def heavy_models() -> tuple[str, ...]:

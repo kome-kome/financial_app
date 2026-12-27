@@ -30,7 +30,7 @@ import os
 import re
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Optional, Sequence
@@ -43,6 +43,7 @@ LOG_DIR = ROOT / ".logs"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 import batch_activity  # noqa: E402
+import jax_import_guard  # noqa: E402
 from scripts import batch_gate  # noqa: E402
 
 # 失敗を起票するときのラベル（GHA の notify-failure と同じ運用に載せる）。
@@ -123,6 +124,13 @@ WSL_PYTENSOR_FLAGS = "cxx="
 WSL_PASS_PREFIXES = ("FINAPP_", "GIT_CONFIG_")
 WSL_PASS_NAMES = ("PYTHONUNBUFFERED", "PYTHONIOENCODING", "TZ", "PYTENSOR_FLAGS")
 
+# 部品を止められて落ちた段を WSL2 で回し直した印（`Step.wsl_fallback`・#1602）。END 行の後の行と終わりの一覧に出す。
+# **文言を変えない**——「何日 WSL2 で回ったか」はこの文字列でログを数える（ADR-0080 の見直しの条件）。
+WSL_RERUN_MARK = "WSL2 で回し直した"
+# 足跡だけを WSL2 で書くときの上限（秒）。止まっている WSL2 を起こすところから数えて 9〜31 秒（GUI の実測・ADR-0080）。
+WSL_FOOTPRINT_TIMEOUT_SEC = 300.0
+FOOTPRINT_OK, FOOTPRINT_FAILED = "ok", "failed"
+
 
 def to_wsl_path(path) -> str:
     """Windows の絶対パス（`C:\\a\\b`）を WSL の `/mnt/c/a/b` へ直す純関数。ドライブ名の無いパスは区切りだけ直す。"""
@@ -167,6 +175,16 @@ def wsl_env(env: dict) -> dict:
     have = {x.split("/")[0] for x in existing}
     out["WSLENV"] = ":".join(existing + [f"{k}/u" for k in names if k not in have])
     return out
+
+
+def blocked_by_windows(text) -> bool:
+    """Windows（Smart App Control）に部品を止められた文言が `text` にあるか（#1602）。
+
+    文言は OS から取る（`jax_import_guard.block_message`・書き写さない）。**部品の名前では見分けない**——止められる
+    部品は日によって変わる（2026-12-27 は psycopg2 と statsmodels が同時に止まった）。Windows 以外では常に False。
+    """
+    message = jax_import_guard.block_message()
+    return bool(message) and message in str(text)
 
 
 def terminate_wsl(echo=None, run=None) -> None:
@@ -375,9 +393,9 @@ def _quiet(fn, default=None):
         return default
 
 
-def summary_line(name: str, code: int, overlap: Optional[str]) -> str:
-    """終わりの一覧の 1 行。重なった段には印を付ける（`OVERLAP_MARK`）。"""
-    mark = f"  [{overlap}]" if overlap else ""
+def summary_line(name: str, code: int, mark: Optional[str]) -> str:
+    """終わりの一覧の 1 行。重なった段・WSL2 で回し直した段には印を付ける（`Runner.marks`）。"""
+    mark = f"  [{mark}]" if mark else ""
     return f"  {'OK    ' if code == 0 else 'FAILED'} {name} (exit={code}){mark}"
 
 
@@ -407,6 +425,10 @@ class Step:
     `runner` は `RUNNER_WSL` なら WSL2 の中で走るステップ（#1316）。`argv` は呼び出し側が `wsl_argv` で
     組み立てる。ここで変わるのは子へ渡す環境変数（`wsl_env`）、heartbeat のメモリ表示、打ち切りの後の
     `terminate_wsl` の3つ。
+
+    `wsl_fallback` は、Windows に部品を止められて落ちたときだけ WSL2 で1回回し直してよい印（#1602・
+    `Runner.run`）。**途中からやり直しても同じ結果になる処理にだけ付ける**。既定は False——日中枠の計測は
+    過去の Windows の結果と比べるものがあり、黙って環境を替えると比べる相手がずれる。
     """
     name: str
     argv: tuple[str, ...]
@@ -414,6 +436,7 @@ class Step:
     budget_min: Optional[float] = None
     deadline_at: Optional[datetime] = None
     runner: str = RUNNER_NATIVE
+    wsl_fallback: bool = False
 
 
 @dataclass(frozen=True)
@@ -506,6 +529,13 @@ class Runner:
         self._fh = None
         # ほかの処理と重なった段の名前 → 印（`OverlapMeter`）。終わりの一覧に載せる。
         self.overlaps: dict[str, str] = {}
+        # 部品を止められて WSL2 で回し直した段の名前 → 印（`run`・#1602）。これも終わりの一覧に載せる。
+        self.reruns: dict[str, str] = {}
+
+    def marks(self, step_name: str) -> Optional[str]:
+        """終わりの一覧で段に付ける印（`summary_line`）。無ければ None。"""
+        found = [d[step_name] for d in (self.reruns, self.overlaps) if step_name in d]
+        return "・".join(found) or None
 
     def _beat(self, step_name: str) -> None:
         if self.on_beat is None:
@@ -543,7 +573,61 @@ class Runner:
             pass
 
     def run(self, step: Step) -> int:
-        """1ステップ実行し exit code を返す。**例外は投げない**（次のステップへ進むため）。
+        """1ステップ実行し exit code を返す。Windows に部品を止められて落ちた段は WSL2 で1回だけ回し直す（#1602）。
+
+        回し直すのは `step.wsl_fallback` の段が、**自分の書いたログに遮断の文言を残して**落ちたときだけ。始める前に
+        点検しないのは、止められる部品が日によって違い、点検の一覧に無い部品を見逃すから。別の理由の失敗と
+        予算切れはそのまま返す。WSL2 でも落ちればその exit を返す＝今までどおり失敗として起票される。
+
+        **回し直して成功しても黙らない**: 1回目の END 行（exit≠0）は残り、`[warn]` の行と終わりの一覧の印
+        （`WSL_RERUN_MARK`）が付く。
+        """
+        pos = self._position()
+        started = datetime.now(timezone.utc)
+        code = self._run_once(step)
+        # 予算切れは「長く走った末の時間切れ」。途中で遮断の警告が出ていても、落ちた理由は遮断ではない。
+        if (code in (0, TIMEOUT_EXIT) or not step.wsl_fallback or step.runner != RUNNER_NATIVE
+                or not self._blocked_since(pos)):
+            return code
+        # 締切は残りの分数へ畳む。`deadline_at` のまま渡すと、残りが少ないとき `_run_once` が SKIP の 0 を返し、
+        # 落ちた段が成功に化ける。
+        now = datetime.now(timezone.utc)
+        left = [] if step.budget_min is None else [step.budget_min - (now - started).total_seconds() / 60.0]
+        if step.deadline_at is not None:
+            left.append((step.deadline_at - now).total_seconds() / 60.0)
+        self.write(f"[warn] {step.name}: Windows に部品を止められて落ちた（exit={code}）ので、WSL2 で回し直す"
+                   "（#1602・ADR-0080）")
+        self.reruns[step.name] = WSL_RERUN_MARK
+        return self._run_once(replace(step, argv=wsl_argv(python_args(step)), runner=RUNNER_WSL,
+                                      budget_min=max(min(left), 0.0) if left else None, deadline_at=None))
+
+    def _position(self) -> Optional[int]:
+        """ログのいまの末尾（バイト）。読めなければ None。子が fd へ直接書くので、親のバッファを先に吐く。
+
+        閉じたハンドル（with の外で使い回された）では flush も tell も ValueError を投げる。ここで漏らすと
+        ステップループごと落ち、足跡も起票も走らない（#521）。
+        """
+        try:
+            self._fh.flush()
+            return self._fh.tell()
+        except (AttributeError, OSError, ValueError):
+            return None
+
+    def _blocked_since(self, pos: Optional[int]) -> bool:
+        """`pos` から後ろのログに遮断の文言があるか。1行ずつ読む（数百 MB になりうるのでまとめて載せない・#521）。"""
+        message = jax_import_guard.block_message()
+        if pos is None or not message:
+            return False
+        needle = message.encode("utf-8")        # 子は PYTHONIOENCODING=utf-8 で書く
+        try:
+            with self.log.open("rb") as fh:
+                fh.seek(pos)
+                return any(needle in raw for raw in fh)
+        except (OSError, ValueError):
+            return False
+
+    def _run_once(self, step: Step) -> int:
+        """1回だけ走らせて exit code を返す。**例外は投げない**（次のステップへ進むため）。
 
         子の出力は**ログファイルへ直結**する（`stdout=self._fh` / `stderr=STDOUT`）。
         `capture_output=True` で完了まで溜め込んでいた頃は、途中で親ごと落ちると
@@ -597,13 +681,7 @@ class Runner:
             self.write(f"[{utc_now_iso()}] ERROR {step.name}: "
                        f"ログハンドルが無い（Runner を with で使っていない）ため実行しない")
             return 126
-        try:
-            self._fh.flush()          # 子が fd へ直接書くので、親のバッファを先に吐く
-            pos = self._fh.tell()
-        except (OSError, ValueError):
-            # 閉じたハンドル（with の外で使い回された）。flush 自体が ValueError を投げる
-            # ので、tell と同じ try の中に入れる——ここで漏らすと #521 の穴が別の行で開く。
-            pos = None
+        pos = self._position()
         env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
         # 予算の**締切**を子へ渡す（Issue #638・ADR-0054）。`kill_tree` は `taskkill /F /T` で
         # 猶予を与えないので、途中経過を残せるのは子が自分で畳んだときだけ。渡すのは時刻
@@ -730,10 +808,15 @@ def record_footprint(results: dict[str, int], key_run: str, key_success: str) ->
 
     ここで raise すると「収集は通ったのに記録だけ失敗した」ときに全体が異常終了し、
     翌朝の判断を誤らせる。書けなかった旨を戻り値で返してログに出すに留める。
+
+    Windows に部品を止められて `database` を読めない日は、WSL2 で同じ関数を呼んで書く（#1602）。段を WSL2 で
+    回し直して成功させても足跡が無ければ、watchdog は「走らなかった」と起票する。
     """
     try:
         from database import SessionLocal, upsert_setting
     except Exception as e:      # noqa: BLE001
+        if blocked_by_windows(e):
+            return _footprint_in_wsl(results, key_run, key_success)
         return f"database を import できない: {e}"
     db = None
     try:
@@ -748,6 +831,41 @@ def record_footprint(results: dict[str, int], key_run: str, key_success: str) ->
     finally:
         if db is not None:
             db.close()
+
+
+def _footprint_in_wsl(results: dict[str, int], key_run: str, key_success: str, run=None) -> Optional[str]:
+    """足跡を WSL2 の中の `record_footprint` で書く（#1602）。書けなければ理由を返す。例外は投げない。
+
+    渡すのは「全部成功したか」とキーだけ（段ごとの exit code は足跡に使わない）。
+    """
+    run = run or subprocess.run
+    ok = all(code == 0 for code in results.values())
+    # `WSL_UTF8` は wsl.exe 自身への指定（無いと「ディストリビューションが無い」等が UTF-16 で返り、読めない）
+    env = {**wsl_env({**os.environ, "PYTHONIOENCODING": "utf-8"}), "WSL_UTF8": "1"}
+    try:
+        proc = run(wsl_argv(("-m", "scripts.batch_common", FOOTPRINT_OK if ok else FOOTPRINT_FAILED,
+                             key_run, key_success)),
+                   cwd=str(ROOT), env=env, capture_output=True, text=True, encoding="utf-8",
+                   errors="replace", timeout=WSL_FOOTPRINT_TIMEOUT_SEC)
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"部品を止められて database を読めず、WSL2 でも書けない: {e}"
+    if proc.returncode != 0:
+        lines = ((proc.stderr or "") + (proc.stdout or "")).strip().splitlines()
+        return (f"部品を止められて database を読めず、WSL2 でも書けない（exit={proc.returncode}）: "
+                f"{lines[-1][:200] if lines else ''}")
+    return None
+
+
+def _footprint_main(argv: Sequence[str]) -> int:
+    """`python -m scripts.batch_common <ok|failed> <key_run> <key_success>`。WSL2 の側の入口（`_footprint_in_wsl`）。"""
+    if len(argv) != 3 or argv[0] not in (FOOTPRINT_OK, FOOTPRINT_FAILED):
+        print("使い方: python -m scripts.batch_common <ok|failed> <key_run> <key_success>"
+              "（バッチが WSL2 で足跡を書くための入口・#1602）", file=sys.stderr)
+        return 2
+    note = record_footprint({"all": 0 if argv[0] == FOOTPRINT_OK else 1}, argv[1], argv[2])
+    if note:
+        print(note, file=sys.stderr)
+    return 1 if note else 0
 
 
 def issue_body(results: dict[str, int], log: Path, headline: str) -> str:
@@ -955,7 +1073,7 @@ def run_batch(spec: BatchSpec, steps: Sequence[Step], hooks: Hooks,
                     hooks.on_step_done(step, results[step.name])
             runner.write("-" * 70)
             for name, code in results.items():
-                runner.write(summary_line(name, code, runner.overlaps.get(name)))
+                runner.write(summary_line(name, code, runner.marks(name)))
 
             note = hooks.record_footprint(results)
             if note:
@@ -1119,3 +1237,7 @@ __all__ = [
     "build_parser", "select_steps", "run_batch", "models_from_steps", "python_args",
     "env_lines", "window_problem",
 ]
+
+
+if __name__ == "__main__":
+    sys.exit(_footprint_main(sys.argv[1:]))

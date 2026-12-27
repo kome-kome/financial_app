@@ -86,9 +86,17 @@ $env:FINAPP_EGRESS_LEDGER  = "0"
 # ダブルクォートをエスケープしないため、"..." を含めると剥がれて SyntaxError になる。
 Write-Host "ローカルDBへ接続確認中..." -ForegroundColor Cyan
 
+# 終了コード 3 は「Windows に部品を止められた」（#1602）。DB は動いているので、PostgreSQL の案内を出さない。
 $probe = @'
 import sys
-import database as d
+try:
+    import database as d
+except ImportError as e:
+    import jax_import_guard as g
+    m = g.block_message()
+    if m and m in str(e):
+        sys.exit(3)
+    raise
 from sqlalchemy import text
 info = d.db_target_info()
 if not info['db_is_local']:
@@ -101,6 +109,12 @@ print('OK|{}|{}|{}'.format(info['db_label'], n, w))
 '@
 
 $out = & $py -c $probe
+if ($LASTEXITCODE -eq 3) {
+    Write-Host "Windows の保護機能（Smart App Control）が、DB 接続の部品を止めています。DB の障害ではありません。" -ForegroundColor Red
+    Write-Host "  ランチャーから起動すると、自動で WSL2 に切り替わります（30 秒ほど）:" -ForegroundColor Yellow
+    Write-Host "     .\venv\Scripts\python.exe launch.py" -ForegroundColor Yellow
+    exit 1
+}
 if ($LASTEXITCODE -ne 0) {
     Write-Host "ローカルDBへ接続できません（終了コード $LASTEXITCODE）。" -ForegroundColor Red
     Write-Host "  1) PostgreSQL サービスが起動しているか: Get-Service postgresql*" -ForegroundColor Yellow
