@@ -18,6 +18,7 @@
 | [SKILLS_AND_AGENTS.md](docs/SKILLS_AND_AGENTS.md) | スキル／エージェントの索引マニュアル | スラッシュコマンドや調査エージェントを使うとき |
 | [FUTURE_TASKS.md](docs/FUTURE_TASKS.md) | **Issue 運用ガイド＋設計制約**（残タスクの正本は GitHub Issues。本書はタスク実体を持たない）。完了項目は `docs/archive/IMPROVEMENTS.md` へ集約 | リファクタ着手・改善項目の参照時 |
 | [adr/README.md](docs/adr/README.md)・[archive/](docs/archive/README.md) | 設計判断（ADR）の索引／完了済みの記録と過去のレビュー（現行参照に使わない） | 決定の経緯を知りたいとき |
+| [TREND_LEDGER.md](docs/TREND_LEDGER.md) | 外から見つけた改善案の採否（`/trend-scan`・ADR-0093）。**測るのは12か月に4本まで・結果は必ずここへ** | 新しい手法を提案・計測するとき |
 | [CONTEXT.md](CONTEXT.md) | ドメイン用語集（再分類項目・分析特徴量・表示項目・パラメータ契約・分析の階層等の用語定義） | 用語の定義・整合性を確認したいとき |
 | [DESIGN.md](DESIGN.md) | 画面の見た目の約束（色トークンの役割・書体・共通部品・禁止事項）と変更時に合わせるテスト | 画面・テンプレートを触るとき |
 | [batch-ops](.claude/skills/batch-ops/SKILL.md) | 起動・収集・各バッチ・株価修復の全コマンド | バッチ／収集／修復を実行するとき |

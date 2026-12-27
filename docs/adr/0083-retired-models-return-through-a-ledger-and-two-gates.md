@@ -11,6 +11,8 @@
 決定 7 の M-2 の判定の時期は、同 ADR で 2027 年から 2028 年 12 月に変わった（2026-12-13）。
 決定 2 のきっかけには 4 つ目が加わった——関門に使う物差しが変わったときの成績表で、線を越えたこと
 （[ADR-0092](0092-a-new-yardstick-reopens-every-model-once.md)・2026-12-25）。
+Consequences の末尾「初めて測る候補は対象にしない」は、調査（`/trend-scan`）で見つけた手法については
+[ADR-0093](0093-outside-ideas-are-capped-and-pass-probation.md) が置き換えた（2026-12-27）。
 
 ## Context
 

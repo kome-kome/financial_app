@@ -1497,6 +1497,7 @@ graph TB
 | `docs/archive/` | ドキュメント | 完了済み作業記録（IMPROVEMENTS・VISUALIZATION_IMPROVEMENTS・REFACTORING・DEPLOYMENT_HISTORY・MODELS_HISTORY）と、集中コードレビューの記録（`reviews/`・2026-06 の3本。指摘は Issue 化済み）。一覧は [docs/archive/README.md](archive/README.md)。現行参照には使わない | — |
 | `docs/prereg/*.md` | ドキュメント | 計測の事前登録文書（窓・対照・検定・閾値・判定規則を測る前に固定する・#1007）。本文はマージで凍結し、凍結値を追記節に記録する。本文を変える PR は `tests/test_prereg.py` が落とす（開封前に凍結し直すときは凍結値も同じ PR で更新）。現行は `index-event-2026.md`（TOPIX 定期入替の指数効果・親 #1001） | scripts/prereg.py, model_stats.py |
 | `docs/VISION.md` | ドキュメント | プロジェクトの目的・方針 | — |
+| `docs/TREND_LEDGER.md` | ドキュメント | 潮流調査（`/trend-scan`）で外から見つけた改善案の台帳。起票・採否・見送りの理由と、過去の成績で測った日を残す（ADR-0093。書式と 12 か月に 4 本の上限は `tests/test_docs_sync.py` が照合） | — |
 | `CONTEXT.md` | ドキュメント | ドメイン用語集（再分類項目・分析特徴量・表示項目・パラメータ契約の用語定義）。CLAUDE.md 設計制約から参照 | — |
 | `docs/adr/*.md` | ドキュメント | ADR（Architecture Decision Record）本体。**一覧・要約は [docs/adr/README.md](adr/README.md) が正本**（本表に列挙しない＝ADR 追加のたびの更新漏れを構造的に防ぐ・Issue #407）。ADR を追加したら `docs/adr/README.md` の表に1行足す | — |
 | `CLAUDE.md` | 設定 | Claude Codeへの動作指示（索引＋必須ルール） | — |
