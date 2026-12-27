@@ -1,12 +1,13 @@
 """ドキュメントが実体から静かに乖離するのを守る（Issue #472・#575）。
 
-本ファイルは4つの照合を持つ。いずれも**乖離しても失敗が出ない**型の穴で、
+本ファイルは5つの照合を持つ。いずれも**乖離しても失敗が出ない**型の穴で、
 気づく手段が人間の定期点検（`/tidy`）しか無かったものを機械化している。
 
 1. `docs/MODELS.md` の章 ⇔ 初心者向け副読本の章立て（#472・#1129・下記の `GUIDES`）
 2. `docs/SKILLS_AND_AGENTS.md` ⇔ ディスク上のスキル／エージェント実体（#575・後半のクラス）
 3. `docs/MODELS.md` の章 ⇔ `templates/models.html` の節（#712）
-4. `docs/MODEL_REENTRY.md`（モデルの状態の台帳）⇔ コードの `hidden` / `PRODUCTION_MODELS`（ADR-0083・末尾のクラス）
+4. `docs/MODEL_REENTRY.md`（モデルの状態の台帳）⇔ コードの `hidden` / `PRODUCTION_MODELS`（ADR-0083）
+5. `docs/TREND_LEDGER.md`（外から見つけた案の台帳）の書式と、12 か月に測った本数の上限（ADR-0093・末尾のクラス）
 
 ## 1. 副読本の章立て同期（#472・#1129）
 
@@ -26,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -626,19 +628,25 @@ REENTRY_STATES = frozenset({"現職", "見習い", "比較用", "退役"})
 MAX_INCUMBENTS = 2      # ADR-0083 決定 1（現職は 2 本まで）
 
 
-def reentry_ledger(text: str) -> dict[str, dict[str, str]]:
-    """台帳の「いまの状態」の表から {識別子: {state, reason, condition}}。列は見出しの名前で引く。"""
+def section_table(text: str, heading: str, doc: str) -> tuple[list[str], list[list[str]]]:
+    """`## <heading>` の節にある表を（見出しの行, 本文の行）で返す。表が無ければ落とす。"""
     lines = text.splitlines()
-    start = next((i for i, line in enumerate(lines) if line.strip() == f"## {REENTRY_SECTION}"), None)
-    assert start is not None, f"{REENTRY_MD.name} に「## {REENTRY_SECTION}」が無い"
+    start = next((i for i, line in enumerate(lines) if line.strip() == f"## {heading}"), None)
+    assert start is not None, f"{doc} に「## {heading}」が無い"
     rows: list[list[str]] = []
     for line in lines[start + 1:]:
         if line.startswith("## "):
             break
         if line.startswith("|"):
             rows.append([cell.strip() for cell in line.strip().strip("|").split("|")])
-    assert len(rows) > 2, f"{REENTRY_MD.name} の「{REENTRY_SECTION}」に表が無い"
-    header, body = rows[0], rows[2:]
+    assert len(rows) >= 2, f"{doc} の「{heading}」に表が無い"
+    return rows[0], rows[2:]
+
+
+def reentry_ledger(text: str) -> dict[str, dict[str, str]]:
+    """台帳の「いまの状態」の表から {識別子: {state, reason, condition}}。列は見出しの名前で引く。"""
+    header, body = section_table(text, REENTRY_SECTION, REENTRY_MD.name)
+    assert body, f"{REENTRY_MD.name} の「{REENTRY_SECTION}」に行が無い"
     col = {name: header.index(name) for name in ("識別子", "状態", "理由と根拠", "再挑戦の条件")}
     out: dict[str, dict[str, str]] = {}
     for row in body:
@@ -691,3 +699,130 @@ class TestModelReentryLedger:
             f"台帳の現職 {sorted(incumbents)} と PRODUCTION_MODELS {sorted(PRODUCTION_MODELS)} が違う。"
             "売買に使うモデルを変えるときは ADR-0083 の関門を通し、同じ PR で台帳も直すこと")
         assert len(incumbents) <= MAX_INCUMBENTS, f"現職は {MAX_INCUMBENTS} 本まで（ADR-0083 決定 1）"
+
+
+# ---------------------------------------------------------------------------
+# 5. 潮流調査の台帳（ADR-0093）
+# ---------------------------------------------------------------------------
+#
+# 測りすぎは失敗として現れない（数字は出るし、テストも落ちない）。台帳の「測った日」を数え、
+# 12 か月に 4 本の上限を超えた PR を落とす。
+
+TREND_MD = DOCS / "TREND_LEDGER.md"
+TREND_SECTION = "案の一覧"
+TREND_COLUMNS = ("案", "領域", "出典", "今との違い", "過去の成績", "状態", "理由と条件", "測った日", "Issue・ADR")
+TREND_STATES = frozenset({"起票", "採用", "不採用", "見送り", "保留"})
+TREND_SETTLED = frozenset({"採用", "不採用"})     # 決着した案（過去の成績を見る案なら測った日が要る）
+TREND_USES_HISTORY = frozenset({"見る", "見ない"})
+MAX_TREND_MEASUREMENTS = 4      # ADR-0093 決定 1（12 か月に 4 本まで）
+TREND_WINDOW_DAYS = 365
+
+
+def _is_blank(cell: str) -> bool:
+    return not cell.strip("-—– ")
+
+
+def trend_ledger_problems(text: str) -> list[str]:
+    """台帳の書式の誤りと、測った本数の上限超えを、文章のリストで返す（空なら問題なし）。"""
+    header, body = section_table(text, TREND_SECTION, TREND_MD.name)
+    if tuple(header) != TREND_COLUMNS:
+        return [f"列が違う: {header}（正しくは {list(TREND_COLUMNS)}）"]
+    problems: list[str] = []
+    seen: set[str] = set()
+    measured: list[tuple[date, str]] = []
+    for cells in body:
+        if len(cells) != len(header):
+            problems.append(f"列の数が見出しと違う: {cells[:1]}（セルの中で縦線を使っていないか）")
+            continue
+        row = dict(zip(header, cells))
+        name = row["案"]
+        if _is_blank(name):
+            problems.append("案の名前が空の行がある")
+        elif name in seen:
+            problems.append(f"「{name}」が 2 行ある")
+        seen.add(name)
+        if row["状態"] not in TREND_STATES:
+            problems.append(f"「{name}」の状態「{row['状態']}」は {sorted(TREND_STATES)} に無い")
+        if row["過去の成績"] not in TREND_USES_HISTORY:
+            problems.append(f"「{name}」の過去の成績「{row['過去の成績']}」は {sorted(TREND_USES_HISTORY)} に無い")
+        if "https://" not in row["出典"]:
+            problems.append(f"「{name}」の出典に URL が無い")
+        if _is_blank(row["理由と条件"]):
+            problems.append(f"「{name}」の理由と条件が空")
+        if row["状態"] in TREND_SETTLED | {"起票"} and not re.search(r"#\d+", row["Issue・ADR"]):
+            problems.append(f"「{name}」は{row['状態']}なのに Issue の番号が無い")
+        if not _is_blank(row["測った日"]):
+            try:
+                day = date.fromisoformat(row["測った日"])
+            except ValueError:
+                problems.append(f"「{name}」の測った日「{row['測った日']}」が YYYY-MM-DD でない")
+                continue
+            if row["過去の成績"] == "見る":
+                measured.append((day, name))
+        elif row["状態"] in TREND_SETTLED and row["過去の成績"] == "見る":
+            problems.append(f"「{name}」は{row['状態']}なのに測った日が無い")
+    measured.sort()
+    for i, (first, _) in enumerate(measured):
+        window = [n for d, n in measured[i:] if d < first + timedelta(days=TREND_WINDOW_DAYS)]
+        if len(window) > MAX_TREND_MEASUREMENTS:
+            problems.append(f"{first} からの 12 か月に {len(window)} 本測っている"
+                            f"（上限 {MAX_TREND_MEASUREMENTS} 本）: {window}")
+            break
+    return problems
+
+
+class TestTrendLedger:
+    """外から見つけた案の台帳が、書式と測る上限を守っているか（ADR-0093）。"""
+
+    @staticmethod
+    def _text(*rows: dict[str, str]) -> str:
+        """正しい 1 行を土台に、変えたい欄だけを差し替えた台帳を作る。"""
+        base = {"案": "手法A", "領域": "予測", "出典": "[X](https://doi.org/10.0/x)", "今との違い": "違い",
+                "過去の成績": "見る", "状態": "不採用", "理由と条件": "基準線に届かない",
+                "測った日": "2027-01-10", "Issue・ADR": "[#1](https://github.com/x/y/issues/1)"}
+        lines = [f"## {TREND_SECTION}", "", "| " + " | ".join(TREND_COLUMNS) + " |",
+                 "|" + "---|" * len(TREND_COLUMNS)]
+        lines += ["| " + " | ".join({**base, **row}[c] for c in TREND_COLUMNS) + " |" for row in rows]
+        return "\n".join(lines) + "\n\n## 次の節\n"
+
+    def _measured_on(self, *days: str) -> list[str]:
+        return trend_ledger_problems(self._text(*({"案": f"手法{i}", "測った日": d} for i, d in enumerate(days))))
+
+    def test_ledger_is_clean(self):
+        problems = trend_ledger_problems(TREND_MD.read_text(encoding="utf-8"))
+        assert not problems, f"{TREND_MD.name}: " + " / ".join(problems)
+
+    def test_valid_rows_pass(self):
+        assert trend_ledger_problems(self._text({})) == []
+        assert trend_ledger_problems(self._text(
+            {"状態": "見送り", "測った日": "—", "Issue・ADR": "—"},
+            {"案": "手法B", "状態": "起票", "測った日": "—"},
+            {"案": "手法C", "過去の成績": "見ない", "状態": "採用", "測った日": "—"})) == []
+
+    @pytest.mark.parametrize("change, expected", [
+        ({"状態": "検討中"}, "状態「検討中」"),
+        ({"過去の成績": "たぶん"}, "過去の成績「たぶん」"),
+        ({"出典": "ある論文"}, "出典に URL が無い"),
+        ({"理由と条件": "—"}, "理由と条件が空"),
+        ({"測った日": "—"}, "測った日が無い"),
+        ({"測った日": "2027年1月"}, "YYYY-MM-DD でない"),
+        ({"Issue・ADR": "—"}, "Issue の番号が無い"),
+    ])
+    def test_each_mistake_is_caught(self, change, expected):
+        problems = trend_ledger_problems(self._text(change))
+        assert len(problems) == 1 and expected in problems[0], problems
+
+    def test_duplicate_and_broken_rows_are_caught(self):
+        assert any("2 行ある" in p for p in trend_ledger_problems(self._text({}, {})))
+        assert any("列の数" in p for p in trend_ledger_problems(self._text({"理由と条件": "a | b"})))
+
+    def test_fifth_measurement_within_a_year_is_caught(self):
+        four = ["2027-01-10", "2027-03-01", "2027-06-01", "2027-09-01"]
+        assert self._measured_on(*four) == []
+        assert any("5 本測っている" in p for p in self._measured_on(*four, "2028-01-09"))
+        # ちょうど 12 か月たてば、最初の 1 本は数えない
+        assert self._measured_on(*four, "2028-01-10") == []
+
+    def test_ideas_that_do_not_use_history_are_not_counted(self):
+        rows = [{"案": f"手法{i}", "過去の成績": "見ない", "測った日": "2027-01-10"} for i in range(6)]
+        assert trend_ledger_problems(self._text(*rows)) == []

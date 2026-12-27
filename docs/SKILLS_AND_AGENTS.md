@@ -75,6 +75,7 @@ Claude Code で使える **スキル（Skill）** と **エージェント（Age
 | `/to-issues` | 計画を独立 Issue に分解 | PRD を実装単位に落とす |
 | `/triage` | Issue を選別・整理 | バックログ整備 |
 | `/handoff` | 別エージェントに引き継ぐ要約を作成 | コンテキスト圧迫時 |
+| `/trend-scan` | 資産運用の新しい手法・市場制度を Web で調べ、今のモデルと比べて改善案を最大 3 件出す。選んだ案だけ Issue にし、落とした案も [TREND_LEDGER.md](TREND_LEDGER.md) に残す（測るのは 12 か月に 4 本まで） | 「モデルの改善案を外から探して」。3 か月ごとの Issue からも動く |
 | `/deep-research` | Web 検索で多角的に調査・レポート化（`anthropic-skills:deep-research`） | 技術選定・最新情報 |
 
 ### ⚙️ Claude Code 設定

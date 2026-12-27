@@ -4,6 +4,8 @@
 
 accepted（2026-07-26）。Issue #372 の設計決定。実測の結果 **ElasticNet を M-6 として昇格**し、
 他の候補は探索枠に据え置いた（末尾「実測」節）。
+2026-12-27 から、調査（`/trend-scan`）で見つけた手法は、昇格ゲートを通っても見習いまでとし、測る本数にも上限を置く
+（[ADR-0093](0093-outside-ideas-are-capped-and-pass-probation.md)）。
 
 ## Context
 
