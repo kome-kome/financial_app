@@ -70,8 +70,20 @@ def _no_process_table(monkeypatch):
     monkeypatch.setattr(sysmem, "process_alive", lambda pid, name_hint="python": None)
 
 
-# Windows で回す、M-2 / M-6 の候補を回す仕事（`deps_smoke` が `--profile gbdt` で付く・#1371）。
-NATIVE_M2_KEY = "gate:macro"
+# Windows で回す、M-2 を回す仕事（`deps_smoke` が `--profile gbdt` で付く・#1371）。
+NATIVE_M2_KEY = "tune:macro_gbdt"
+
+# キューと窓の規則を縛るための作り物の仕事（名前: 所要の見積り）。本物の計測を見本に使うと、測り終えて一覧から
+# 外すたびに、関係の無いテストが落ちる（#1600）。窓いっぱいの仕事の見本は `beta`（定期的に回すので外れない）。
+SAMPLE_MINUTES = {"sample:a": 7.0, "sample:b": 20.0, "sample:c": 7.0}
+
+
+@pytest.fixture(autouse=True)
+def _sample_jobs(monkeypatch):
+    for key, minutes in SAMPLE_MINUTES.items():
+        monkeypatch.setitem(rd.JOBS, key, rd.Job(
+            name=key.replace(":", "_"), argv=("{python}", "-c", "pass"), why="テスト用の見本",
+            measured_min=minutes, parallel_sensitive=True, keep="regular: テスト用の見本"))
 
 
 class _FakeDB:
@@ -128,7 +140,7 @@ class TestQueue:
     def test_job_that_cannot_fit_the_window_is_rejected(self, fake_db, monkeypatch):
         """窓に入らない仕事は積ませない（打ち切られると何も残らない）。"""
         big = rd.Job(name="huge", argv=("{python}", "-c", "pass"), why="test",
-                     measured_min=rd.JOB_BUDGET_MIN + 1, parallel_sensitive=True)
+                     measured_min=rd.JOB_BUDGET_MIN + 1, parallel_sensitive=True, keep="regular: test")
         monkeypatch.setitem(rd.JOBS, "huge", big)
         with pytest.raises(SystemExit):
             rd.enqueue(["huge"], db=fake_db)
@@ -191,8 +203,8 @@ class TestWslJobs:
     # macro_beta（ユーザー判断 2026-11-30・#1323）。Windows との数値の差は `bench:wsl-parity` で測り、WSL2 を続けると
     # 決めた（ユーザー判断 2026-12-08・ADR-0080 の追記）。
     # 回し直しと混ざりの計測（#1389・#1355）も同じ合成パネルの格子＝同じ依存。
-    BETA = ("beta", "bench:rhat-scale", "bench:wsl-parity",
-            "bench:determinism", "bench:mix-chains4", "bench:mix-draws1600")
+    BETA = ("beta", "bench:wsl-parity", "bench:determinism",
+            "bench:mix-chains4", "bench:mix-draws1600")
 
     @pytest.mark.parametrize("key", M7 + BETA)
     def test_jax_jobs_run_in_wsl(self, key):
@@ -252,7 +264,7 @@ class TestWslJobs:
 
     def test_a_mixed_day_splits_the_smoke_budget_and_fits_the_window(self):
         """Windows の仕事と WSL の仕事が並ぶ日は確認が 2 本。窓から引いた枠（`DEPS_SMOKE_MIN`）は増やさない。"""
-        keys = ["gate:macro", "measure:m7-transformer", "gate:ttm"]
+        keys = ["sample:a", "measure:m7-transformer", "gate:ttm"]
         steps, owner = rd.steps_for_many("py", keys)
         smokes = {s.name: s for s in steps if s.name in ("deps_smoke", rd.DEPS_SMOKE_WSL)}
         assert set(smokes) == {"deps_smoke", rd.DEPS_SMOKE_WSL}
@@ -290,7 +302,7 @@ class TestDepsSmokeIsOnByDefault:
     """
 
     # M-2 / M-4 を回す Windows の仕事の代表（除外に入っていたら、その仕事は確認を失っている）。
-    M2_USERS = ("tune:macro_gbdt", "gate:macro", "gate:risk-axis-m2", "measure:buy-lead-m2",
+    M2_USERS = ("tune:macro_gbdt", "gate:ttm", "measure:buy-lead-m2",
                 "measure:selection-optimism", "measure:oof-replay-portfolio", "oof:split-post-period",
                 "measure:stale-macro-impact-m2", "measure:simple-baseline", "measure:sell-rule")
 
@@ -401,7 +413,7 @@ class TestRhatScaleSamplesLikeProduction:
     centered へ移った後も前の置き方のまま。
     """
 
-    GRIDS = ("bench:rhat-scale", "bench:wsl-parity")
+    BASE = "bench:wsl-parity"       # 比べる元
 
     # (beta の旗, 格子の旗)
     PAIRS = (("--draws", "--draws"), ("--tune", "--tune"), ("--chains", "--chains"),
@@ -411,32 +423,29 @@ class TestRhatScaleSamplesLikeProduction:
     def _value(self, argv, flag):
         return argv[argv.index(flag) + 1]
 
-    @pytest.mark.parametrize("key", GRIDS)
     @pytest.mark.parametrize("beta_flag,grid_flag", PAIRS)
-    def test_sampling_config_matches_beta(self, beta_flag, grid_flag, key):
+    def test_sampling_config_matches_beta(self, beta_flag, grid_flag):
         beta = rd.JOBS["beta"].argv
-        grid = rd.JOBS[key].argv
+        grid = rd.JOBS[self.BASE].argv
         assert self._value(grid, grid_flag) == self._value(beta, beta_flag)
 
-    @pytest.mark.parametrize("key", GRIDS)
-    def test_grid_takes_single_values_where_beta_does(self, key):
+    def test_grid_takes_single_values_where_beta_does(self):
         """格子の旗は複数値を取れる。本番と揃えるなら1値だけ（2値目があれば別の条件を足している）。"""
-        grid = list(rd.JOBS[key].argv)
+        grid = list(rd.JOBS[self.BASE].argv)
         for _, flag in self.PAIRS:
             nxt = grid[grid.index(flag) + 2]
             assert nxt.startswith("--"), f"{flag} に2つ目の値がある: {nxt}"
 
-    @pytest.mark.parametrize("key", GRIDS)
-    def test_measures_only_the_sampler_seed(self, key):
+    def test_measures_only_the_sampler_seed(self):
         """反復は chain の乱数だけを振る（パネル固定）＝本番の run 間差と同じ種類の揺れ。"""
-        argv = rd.JOBS[key].argv
+        argv = rd.JOBS[self.BASE].argv
         assert "--panel-seed" in argv
         assert "--resume" in argv          # 積み直しで続きから回る前提
         assert argv[argv.index("--mode") + 1] == "synth"
 
-    def test_scale_job_gets_the_dependency_smoke_first(self):
-        names = [s.name for s in rd.steps_for("py", "bench:rhat-scale")]
-        assert names == [rd.DEPS_SMOKE_WSL, "bench_rhat_scale"]      # WSL で回す（#1323）
+    def test_grid_job_gets_the_dependency_smoke_first(self):
+        names = [s.name for s in rd.steps_for("py", self.BASE)]
+        assert names == [rd.DEPS_SMOKE_WSL, "bench_wsl_parity"]      # WSL で回す（#1323）
 
     @staticmethod
     def _cells_and_out(key):
@@ -454,19 +463,14 @@ class TestRhatScaleSamplesLikeProduction:
         return {(n, s) for n in n_stock for s in seed}, out, argv
 
     def test_parity_cells_all_have_a_windows_record(self):
-        """#1323: 比べる相手（Windows で回した `bench:rhat-scale` の記録）がある条件だけを回す。"""
-        here, _, flags = self._cells_and_out("bench:wsl-parity")
-        there, _, base = self._cells_and_out("bench:rhat-scale")
-        assert here < there
-        assert flags == base
-        # 1000・2000 銘柄は Windows でも不合格（#664）＝環境の差を読めない。
-        assert {n for n, _ in here} == {"250", "500"}
+        """#1323: 比べる相手（Windows で回した #664 の記録）がある条件だけを回す。
 
-    def test_parity_writes_to_its_own_file(self):
-        """`--resume` の照合に OS は入らない。同じ出力先だと「済み」と見なして 1 セルも回らず、成功で終わる。"""
-        _, here, _ = self._cells_and_out("bench:wsl-parity")
-        _, there, _ = self._cells_and_out("bench:rhat-scale")
-        assert len(here) == len(there) == 1 and here != there
+        1000・2000 銘柄は Windows でも不合格（#664）＝環境の差を読めない。
+        """
+        here, out, _ = self._cells_and_out(self.BASE)
+        assert here == {(n, s) for n in ("250", "500") for s in ("0", "1", "2")}
+        # `--resume` の照合に OS は入らない。Windows の記録と同じ出力先だと「済み」と見なして 1 セルも回らず、成功で終わる。
+        assert out == (".logs/bench_1323_wsl.jsonl",)
 
     # ── 回し直し（#1389）と混ざりの計測（#1355）────────────────────────────────
     # (仕事, 比べる元から差し替えてよい旗と値)。ここに無い旗が 1 つでも違えば、比べる元と別物を測ることになる。
@@ -490,7 +494,7 @@ class TestRhatScaleSamplesLikeProduction:
     def test_variant_changes_only_its_own_flag(self, key, changed):
         """比べる元（`bench:wsl-parity`）と違うのは、差し替えると決めた旗だけ（#1355 は 1 案 1 旗）。"""
         _, _, flags = self._cells_and_out(key)
-        _, _, base = self._cells_and_out("bench:wsl-parity")
+        _, _, base = self._cells_and_out(self.BASE)
         here, there = self._flag_map(flags), self._flag_map(base)
         assert set(here) == set(there)
         diff = {f: here[f] for f in here if here[f] != there[f]}
@@ -499,7 +503,7 @@ class TestRhatScaleSamplesLikeProduction:
     def test_determinism_reruns_the_two_cells_around_the_pc_use(self):
         """#1389: PC の操作と重なった 250 銘柄・seed 0 と、重ならなかった seed 1 だけを回す。"""
         here, _, _ = self._cells_and_out("bench:determinism")
-        parity, _, _ = self._cells_and_out("bench:wsl-parity")
+        parity, _, _ = self._cells_and_out(self.BASE)
         assert here == {("250", "0"), ("250", "1")}
         assert here < parity
 
@@ -507,12 +511,12 @@ class TestRhatScaleSamplesLikeProduction:
     def test_mixing_arms_cover_every_baseline_cell(self, key):
         """#1355 の判定は比べる元の 6 セル全部と並べる（中央値と最大値）。セルが欠けると規則を当てられない。"""
         here, _, _ = self._cells_and_out(key)
-        parity, _, _ = self._cells_and_out("bench:wsl-parity")
+        parity, _, _ = self._cells_and_out(self.BASE)
         assert here == parity
 
     def test_every_grid_job_writes_to_its_own_file(self):
         """照合キーが同じ仕事どうしで出力先を共有すると、後の仕事が 1 セルも回らず成功で終わる。"""
-        keys = self.GRIDS + tuple(k for k, _ in self.VARIANTS)
+        keys = (self.BASE, *(k for k, _ in self.VARIANTS))
         outs = [self._cells_and_out(k)[1] for k in keys]
         assert all(len(o) == 1 for o in outs)
         assert len(set(outs)) == len(outs)
@@ -569,296 +573,74 @@ class TestJobsBuildTheirOwnInputs:
 
     def test_the_rule_actually_covers_the_gate(self):
         """照合が空振りしていないこと（対象0件でも上のテストは全部通ってしまう）。"""
-        script = self._script_of(rd.JOBS["gate:interactions"].argv)
+        script = self._script_of(rd.JOBS["gate:ttm"].argv)
         assert script is not None and script.name == "momentum_gate.py"
         source = script.read_text(encoding="utf-8")
         assert all(f'"{f}"' in source for f in self.FLAGS)
 
 
-class TestMaxFeaturesGateComparesAgainstProduction:
-    """**列数ジョブの値に本番の既定を含める**（#615）。
+class TestKeepReasons:
+    """一覧に残す理由（`Job.keep`・#1600）。結論の出た計測が一覧に溜まり続けたので、足すときに出口も決める。
 
-    列数モードの分母は「本番値」（`params_schema()` の `max_features` 既定）で、条件集合に
-    無いと `base_of` は最小値へ黙って倒れる。本番の既定を 20 から動かしたのにジョブの値を
-    直し忘れると、**本番との比較のつもりで `mf5` との比較を測る**——例外は出ず、数値も
-    もっともらしい。
+    期限を過ぎた仕事があっても CI では落とさない（日付が変わっただけで無関係の PR が落ちる）。`--queue` に出す。
     """
 
-    def test_production_default_is_among_the_values(self):
-        from plugins import get_plugin
-        from plugins.utils import coerce_params
-
-        argv = rd.JOBS["gate:max-features"].argv
-        values = [int(v) for v in argv[argv.index("--max-features") + 1].split(",")]
-        prod = coerce_params(get_plugin("macro_risk_return").params_schema(), {})["max_features"]
-        assert prod in values, f"本番の既定 {prod} がジョブの値 {values} に無い"
-
-    def test_the_job_measures_at_full_resolution(self):
-        """`--smoke` の共通域は間引きで壊れるので読まない（ADR-0050 Decision 3）。"""
-        argv = rd.JOBS["gate:max-features"].argv
-        assert "--smoke" not in argv
-        assert argv[argv.index("--stride") + 1] == "1"
-
-
-class TestDemeanGateMeasuresTheTargetAxis:
-    """目的変数のジョブ（#615）は目的変数モードで、間引かずに測る。
-
-    フラグを落とすと既定モード（モメンタムの昇格ゲート・M-2/M-6）が走り、exit 0 のまま
-    別の軸の結果が `momentum_gate.json` に残る。
-    """
-
-    def test_the_job_runs_the_target_mode(self):
-        assert "--demean-target" in rd.JOBS["gate:demean"].argv
-
-    def test_the_job_measures_at_full_resolution(self):
-        """`--smoke` の共通域は間引きで壊れるので読まない（ADR-0050 Decision 3）。"""
-        argv = rd.JOBS["gate:demean"].argv
-        assert "--smoke" not in argv
-        assert argv[argv.index("--stride") + 1] == "1"
-
-
-class TestRiskAxisM6GateMeasuresTheScreenOrdering:
-    """M-6 のリスク軸ジョブ（#808）は λ を明示し、画面と同じ生の R で、間引かずに測る。
-
-    `--lambdas` を落とすと λ が M-6 の既定 0 に解決されて止まり（平日1日ぶんの枠が消える）、
-    `--risk-scale raw` を落とすと z-score の λ（画面の約 4.7 倍）で測って exit 0 のまま残る。
-    """
-
-    KEY = "gate:risk-axis-m6"
-
-    def test_the_job_runs_the_risk_axis_on_m6(self):
-        argv = rd.JOBS[self.KEY].argv
-        assert "--risk-axis" in argv
-        assert argv[argv.index("--models") + 1] == "elasticnet"
-        assert argv[argv.index("--risk-scale") + 1] == "raw"
-
-    def test_lambdas_are_explicit_and_positive(self):
-        from scripts.momentum_gate import normalize_lambdas
-
-        argv = rd.JOBS[self.KEY].argv
-        vals = [float(v) for v in argv[argv.index("--lambdas") + 1].split(",")]
-        assert normalize_lambdas(vals) == vals   # 昇順・重複なし・正（0 を含むと止まる）
-
-    def test_the_job_measures_at_full_resolution(self):
-        """`--smoke` の共通域は間引きで壊れるので読まない（ADR-0050 Decision 3）。"""
-        argv = rd.JOBS[self.KEY].argv
-        assert "--smoke" not in argv
-        assert argv[argv.index("--stride") + 1] == "1"
-
-
-class TestRiskAxisM1GateMeasuresTheScreenOrdering:
-    """M-1 のリスク軸ジョブ（#709・#815）は、画面と同じ生の R に画面の既定の λ を掛けて測る。
-
-    9/21 の事前登録は z-score の λ=1.0 で、画面の λ≈4.6（R2）〜7.9（R_macro）に当たる並びを測る形
-    だった（ADR-0050 の 2026-10-07 追記）。`--risk-scale raw` を落とすとその形へ戻り、exit 0 のまま
-    画面とは別物の結果が残る。λ は書き写さず、画面の既定から導出する（`--lambdas` を持たない）。
-    """
-
-    KEY = "gate:risk-axis"
-
-    def test_the_job_measures_on_the_screen_scale(self):
-        argv = rd.JOBS[self.KEY].argv
-        assert "--risk-axis" in argv
-        assert argv[argv.index("--risk-scale") + 1] == "raw"
-
-    def test_lambda_is_explicit_because_the_screen_default_is_zero(self):
-        """#1040 で M-1 の既定 λ が 0 になった。`--lambdas` 無しだと 0 に解決されて止まる（平日1日ぶんの枠が消える）。"""
-        from scripts.momentum_gate import RISK_MODELS, production_risk, resolve_risk_lambda
-
-        argv = rd.JOBS[self.KEY].argv
-        assert argv[argv.index("--lambdas") + 1] == "1.0"
-        assert "--models" not in argv          # 既定のモデル（M-1）＝出力先も 9/21 と同じ
-        assert RISK_MODELS == ["risk_return"]
-        assert production_risk("risk_return")[0] == 0.0
-        with pytest.raises(ValueError, match="--lambdas"):
-            resolve_risk_lambda(RISK_MODELS)
-
-    def test_the_preregistered_conditions_and_tests(self):
-        from scripts.momentum_gate import (RISK_BASE_COND, RISK_MODELS, bonferroni_alpha,
-                                           resolve_risk_base, risk_specs)
-
-        argv = rd.JOBS[self.KEY].argv
-        assert "--risk-base" not in argv       # 分母は画面の既定の並び（上書きしない）
-        specs = risk_specs([float(argv[argv.index("--lambdas") + 1])])
-        assert set(specs) == {"mu_only", "r2@1.0", "r_macro@1.0"}
-        base, production = resolve_risk_base(RISK_MODELS, specs)
-        assert base == production == "mu_only"            # #1040 で画面の既定が μ̂ の順になった
-        assert RISK_BASE_COND == "r2"                      # 9/21 の事前登録の分母（記録）
-        assert bonferroni_alpha(1, len(specs)) == pytest.approx(0.0125)   # 4検定
-
-    def test_the_job_measures_at_full_resolution(self):
-        """`--smoke` の共通域は間引きで壊れるので読まない（ADR-0050 Decision 3）。"""
-        argv = rd.JOBS[self.KEY].argv
-        assert "--smoke" not in argv
-        assert argv[argv.index("--stride") + 1] == "1"
-
-
-class TestRiskAxisM2GateMeasuresTheScreenOrdering:
-    """M-2 のリスク軸ジョブ（#814）。形は M-6 と同じで、分母だけが画面の既定（#814 当時は λ=1.0 ×
-    R_macro・#816 で R2 へ変えたので、いま回すと λ=1.0 × R2）。
-
-    `--lambdas` に画面の既定 λ が入っていないと、分母（本番の並び）が条件に無いとして
-    `risk_base_cond` が止まる＝平日1日ぶんの枠が exit≠0 で消える。ここで先に捕まえる。
-    """
-
-    KEY = "gate:risk-axis-m2"
-
-    def test_the_job_runs_the_risk_axis_on_m2(self):
-        argv = rd.JOBS[self.KEY].argv
-        assert "--risk-axis" in argv
-        assert argv[argv.index("--models") + 1] == "xgb_m2"
-        assert argv[argv.index("--risk-scale") + 1] == "raw"
-
-    def test_lambdas_are_explicit_and_positive(self):
-        from scripts.momentum_gate import normalize_lambdas
-
-        argv = rd.JOBS[self.KEY].argv
-        vals = [float(v) for v in argv[argv.index("--lambdas") + 1].split(",")]
-        assert normalize_lambdas(vals) == vals   # 昇順・重複なし・正（0 を含むと止まる）
-
-    def test_the_lambdas_contain_the_screen_default(self):
-        from scripts.momentum_gate import risk_base_cond, risk_specs
-
-        argv = rd.JOBS[self.KEY].argv
-        vals = [float(v) for v in argv[argv.index("--lambdas") + 1].split(",")]
-        risk_base_cond(["xgb_m2"], risk_specs(vals))   # 分母が無ければ ValueError
-
-    def test_the_job_measures_at_full_resolution(self):
-        """`--smoke` の共通域は間引きで壊れるので読まない（ADR-0050 Decision 3）。"""
-        argv = rd.JOBS[self.KEY].argv
-        assert "--smoke" not in argv
-        assert argv[argv.index("--stride") + 1] == "1"
-
-
-class TestRiskAxisM2AgainstMuOnly:
-    """M-2 の既定の横軸の候補 r2@1.0 を μ̂ だけの並びと比べるジョブ（#816）。
-
-    事前登録（ADR-0050 の 2026-10-06 追記）は「λ=1.0 だけの3条件・分母 mu_only・4検定」。
-    `--risk-base` を落とすと分母が画面の既定へ戻り、#814 と同じ比較を黙ってやり直す。
-    """
-
-    KEY = "gate:risk-axis-m2-mu"
-
-    def test_the_job_overrides_the_base_to_mu_only(self):
-        from scripts.momentum_gate import RISK_NO_AXIS
-
-        argv = rd.JOBS[self.KEY].argv
-        assert "--risk-axis" in argv
-        assert argv[argv.index("--models") + 1] == "xgb_m2"
-        assert argv[argv.index("--risk-scale") + 1] == "raw"
-        assert argv[argv.index("--risk-base") + 1] == RISK_NO_AXIS
-
-    def test_the_preregistered_conditions_and_tests(self):
-        from scripts.momentum_gate import (bonferroni_alpha, resolve_risk_base, risk_cond_name,
-                                           risk_specs)
-
-        argv = rd.JOBS[self.KEY].argv
-        vals = [float(v) for v in argv[argv.index("--lambdas") + 1].split(",")]
-        assert vals == [1.0]
-        specs = risk_specs(vals)
-        assert risk_cond_name("r2", 1.0) in specs              # 候補
-        base, _production = resolve_risk_base(["xgb_m2"], specs, argv[argv.index("--risk-base") + 1])
-        assert base == "mu_only"
-        assert len(specs) == 3
-        assert bonferroni_alpha(1, len(specs)) == pytest.approx(0.0125)   # 4検定
-
-    def test_the_job_measures_at_full_resolution(self):
-        """`--smoke` の共通域は間引きで壊れるので読まない（ADR-0050 Decision 3）。"""
-        argv = rd.JOBS[self.KEY].argv
-        assert "--smoke" not in argv
-        assert argv[argv.index("--stride") + 1] == "1"
-
-
-class TestMacroM6GateMeasuresM6Alone:
-    """M-6 のマクロ軸ジョブ（#809）は M-6 だけを、間引かずに、本番（macro）を分母に測る。
-
-    事前登録（ADR-0050 の 2026-10-06・その2 追記）は「M-6 だけ・nomacro / macro・2検定・α 0.025」。
-    M-2 を混ぜると α が 0.0125 に締まり、M-1 を混ぜると分母が食い違って止まる（平日1日ぶんの枠が消える）。
-    """
-
-    KEY = "gate:macro-m6"
-
-    def test_the_job_runs_the_macro_axis_on_m6(self):
-        argv = rd.JOBS[self.KEY].argv
-        assert "--macro" in argv
-        assert argv[argv.index("--models") + 1] == "elasticnet"
-
-    def test_the_preregistered_base_and_tests(self):
-        from scripts.momentum_gate import bonferroni_alpha, build_conditions, macro_base_cond
-
-        argv = rd.JOBS[self.KEY].argv
-        models = argv[argv.index("--models") + 1].split(",")
-        conds = build_conditions(macro=True)
-        assert macro_base_cond(models) == "macro"           # M-6 の本番の構成
-        assert bonferroni_alpha(len(models), len(conds)) == pytest.approx(0.025)   # 2検定
-
-    def test_the_job_measures_at_full_resolution(self):
-        """`--smoke` の共通域は間引きで壊れるので読まない（ADR-0050 Decision 3）。"""
-        argv = rd.JOBS[self.KEY].argv
-        assert "--smoke" not in argv
-        assert argv[argv.index("--stride") + 1] == "1"
-
-    def test_the_m1_job_keeps_its_registration(self):
-        """M-1 は既定のモデル・分母 nomacro（ADR-0050 の 9/6・9/20 の形）のまま。"""
-        argv = rd.JOBS["gate:macro"].argv
-        assert "--models" not in argv
-
-
-class TestFinNanGateMeasuresM2AndM6:
-    """財務の空欄のジョブ（#938・#916）は M-2 / M-6 を、間引かずに、本番（drop）を分母に測る。
-
-    M-2 と M-6 は同じ gbdt のパネルを共有するので、パネルに効く軸は両方を測る（4検定・α 0.0125）。
-    """
-
-    KEY = "gate:fin-nan"
-
-    def test_the_job_runs_the_fin_nan_axis_with_the_default_models(self):
-        from scripts.momentum_gate import FIN_NAN_MODELS
-
-        argv = rd.JOBS[self.KEY].argv
-        assert "--fin-nan" in argv
-        assert "--models" not in argv
-        assert FIN_NAN_MODELS == ["xgb_m2", "elasticnet"]
-
-    def test_the_preregistered_base_and_tests(self):
-        from scripts.momentum_gate import FIN_NAN_MODELS, base_of, bonferroni_alpha, build_conditions
-
-        conds = build_conditions(fin_nan=True)
-        assert base_of(conds) == "drop"                      # 本番の構成
-        assert bonferroni_alpha(len(FIN_NAN_MODELS), len(conds)) == pytest.approx(0.0125)
-
-    def test_the_job_measures_at_full_resolution(self):
-        """`--smoke` の共通域は間引きで壊れるので読まない（ADR-0050 Decision 3）。"""
-        argv = rd.JOBS[self.KEY].argv
-        assert "--smoke" not in argv
-        assert argv[argv.index("--stride") + 1] == "1"
-
-
-class TestDeExcludeGateMeasuresM2AndM6:
-    """D/E の業種除外のジョブ（#940・#927）は M-2 / M-6 を、間引かずに、本番（keep）を分母に測る。"""
-
-    KEY = "gate:de-exclude"
-
-    def test_the_job_runs_the_de_exclude_axis_with_the_default_models(self):
-        from scripts.momentum_gate import DE_EXCLUDE_MODELS
-
-        argv = rd.JOBS[self.KEY].argv
-        assert "--de-exclude" in argv
-        assert "--models" not in argv
-        assert DE_EXCLUDE_MODELS == ["xgb_m2", "elasticnet"]
-
-    def test_the_preregistered_base_and_tests(self):
-        from scripts.momentum_gate import (
-            DE_EXCLUDE_MODELS, base_of, bonferroni_alpha, build_conditions)
-
-        conds = build_conditions(de_exclude=True)
-        assert base_of(conds) == "keep"                      # 本番の構成
-        assert bonferroni_alpha(len(DE_EXCLUDE_MODELS), len(conds)) == pytest.approx(0.0125)
-
-    def test_the_job_measures_at_full_resolution(self):
-        argv = rd.JOBS[self.KEY].argv
-        assert "--smoke" not in argv
-        assert argv[argv.index("--stride") + 1] == "1"
+    REFERENCE = ROOT / "docs" / "SCRIPTS_REFERENCE.md"
+    # 期限の日と、（最後に回した日・#番号か ADR）。最後に回した日が無いと、期限が基準どおりかを確かめられない。
+    UNTIL = re.compile(r"until: (\d{4}-\d{2}-\d{2})（(\d{4}-\d{2}-\d{2}) に.+(?:#\d+|ADR-\d{4})）")
+    OTHERS = (re.compile(r"regular: \S.*"), re.compile(r"planned: (#\d+|docs/\S+\.md) \S.*"))
+
+    def _job(self, keep):
+        return rd.Job(name="x", argv=("{python}",), why="test", measured_min=1.0, parallel_sensitive=True, keep=keep)
+
+    def test_the_reason_has_no_default(self):
+        """既定値があると、書き忘れた仕事が黙って一覧に残り続ける（`parallel_sensitive` と同じ作法）。"""
+        import dataclasses
+
+        field = next(f for f in dataclasses.fields(rd.Job) if f.name == "keep")
+        assert field.default is dataclasses.MISSING and field.default_factory is dataclasses.MISSING
+
+    @pytest.mark.parametrize("key", sorted(rd.JOBS))
+    def test_every_job_says_why_it_stays(self, key):
+        keep = rd.JOBS[key].keep
+        m = self.UNTIL.fullmatch(keep)
+        assert m or any(p.fullmatch(keep) for p in self.OTHERS), (
+            f"{key}: keep の書き方は docs/SCRIPTS_REFERENCE.md「一覧から外す基準」: {keep!r}")
+        # 期限として読めないと `--queue` に出ず、書いたのに誰にも知らされない。
+        assert (rd.keep_until(rd.JOBS[key]) is not None) == bool(m) == keep.startswith("until")
+        if m:
+            until, last_run = (date.fromisoformat(d) for d in m.groups())
+            assert until == last_run + timedelta(days=rd.KEEP_DAYS), f"{key}: 期限は最後に回した日から {rd.KEEP_DAYS} 日"
+
+    def test_a_job_is_past_only_after_its_last_day(self):
+        jobs = {"done": self._job("until: 2026-10-10（2026-09-10 に測った・#1）"),
+                "again": self._job("planned: #2 1 月に回し直す"), "always": self._job("regular: 毎月")}
+        assert rd.past_keep(date(2026, 10, 10), jobs) == []
+        assert rd.past_keep(date(2026, 10, 11), jobs) == ["done"]
+
+    @pytest.mark.parametrize("today,shown", [(date(2026, 10, 10), False), (date(2026, 10, 11), True)])
+    def test_queue_listing_names_the_jobs_past_their_day(self, fake_db, monkeypatch, capsys, today, shown):
+        monkeypatch.setattr(rd, "_session", lambda: fake_db)
+        monkeypatch.setattr(rd, "_today", lambda: today)
+        monkeypatch.setitem(rd.JOBS, "sample:a", self._job("until: 2026-10-10（2026-09-10 に測った・#1）"))
+
+        assert rd.main(["--queue"]) == 0
+
+        out = capsys.readouterr().out
+        assert ("[keep]" in out and "sample:a" in out.split("[keep]")[1].splitlines()[0]) is shown
+        out.encode("cp932")
+
+    def test_an_unknown_job_points_to_the_table(self, fake_db):
+        with pytest.raises(SystemExit, match="一覧から外す基準"):
+            rd.enqueue(["gate:interactions"], db=fake_db)
+
+    def test_retired_jobs_are_not_in_the_list(self):
+        """表に載せた仕事を一覧へ戻したら、表の行も消す（どちらが今の姿か分からなくなる）。"""
+        text = self.REFERENCE.read_text(encoding="utf-8")
+        table = text.split("外した仕事（所要は")[1].split("\n## ")[0]
+        retired = re.findall(r"^\| `([^`]+)` \|", table, re.M)
+        assert len(retired) == len(set(retired)) >= 36
+        assert not set(retired) & (set(rd.JOBS) | set(rd.DEPS_SMOKE_EXEMPT) | {s.job for s in rd.SCHEDULE})
 
 
 class TestRetiredInnerCvGate:
@@ -869,157 +651,6 @@ class TestRetiredInnerCvGate:
     def test_the_job_is_gone(self):
         assert "gate:inner-cv" not in rd.JOBS
         assert all("--inner-cv" not in job.argv for job in rd.JOBS.values())   # argv は要素の完全一致
-
-
-class TestValidSplitGateMeasuresM2:
-    """M-2 の検証集合のジョブ（#976・#969）は M-2 だけを、間引かずに、本番を分母に測る
-    （#969 で本番は valid_rows → valid_months へ切り替わった。分母は `macro_gbdt._VALID_SPLIT` から取る）。
-
-    事前登録（ADR-0050 の 2026-10-17・その4 追記）は「M-2 だけ・valid_rows / valid_months・2検定・α 0.025」。
-    """
-
-    KEY = "gate:valid-split"
-
-    def test_the_job_runs_the_valid_split_axis_with_the_default_models(self):
-        from scripts.momentum_gate import VALID_SPLIT_MODELS
-
-        argv = rd.JOBS[self.KEY].argv
-        assert "--valid-split" in argv
-        assert "--models" not in argv
-        assert VALID_SPLIT_MODELS == ["xgb_m2"]
-
-    def test_the_preregistered_base_and_tests(self):
-        import plugins.macro_gbdt as mg
-        from scripts.momentum_gate import VALID_SPLIT_MODELS, base_of, bonferroni_alpha, build_conditions
-
-        conds = build_conditions(valid_split=True, models=VALID_SPLIT_MODELS)
-        assert base_of(conds) == f"valid_{mg._VALID_SPLIT}" == "valid_months"   # 本番の構成（#969）
-        assert bonferroni_alpha(len(VALID_SPLIT_MODELS), len(conds)) == pytest.approx(0.025)
-
-    def test_the_job_measures_at_full_resolution(self):
-        argv = rd.JOBS[self.KEY].argv
-        assert "--smoke" not in argv
-        assert argv[argv.index("--stride") + 1] == "1"
-
-    def test_the_result_changes_with_background_work(self):
-        assert rd.JOBS[self.KEY].parallel_sensitive is True
-
-
-class TestSubsampleGateMeasuresM2:
-    """M-2 の行の抽出の割合のジョブ（#989・#987）は M-2 だけを、間引かずに、本番を分母に測る（#987 で分母は
-    subsample_0.8 → subsample_1.0 へ移った）。
-
-    事前登録（#987 の 2026-10-18 のコメント・ADR-0050）は「M-2 だけ・subsample_0.8 / subsample_1.0・2検定・α 0.025」。
-    """
-
-    KEY = "gate:subsample"
-
-    def test_the_job_runs_the_subsample_axis_with_the_default_models(self):
-        from scripts.momentum_gate import SUBSAMPLE_MODELS
-
-        argv = rd.JOBS[self.KEY].argv
-        assert "--subsample" in argv
-        assert "--models" not in argv
-        assert SUBSAMPLE_MODELS == ["xgb_m2"]
-
-    def test_the_preregistered_base_and_tests(self):
-        import plugins.macro_gbdt as mg
-        from scripts.momentum_gate import SUBSAMPLE_MODELS, base_of, bonferroni_alpha, build_conditions
-
-        conds = build_conditions(subsample=True, models=SUBSAMPLE_MODELS)
-        assert base_of(conds) == f"subsample_{float(mg._SUBSAMPLE)}" == "subsample_1.0"   # 本番の構成（#987）
-        assert bonferroni_alpha(len(SUBSAMPLE_MODELS), len(conds)) == pytest.approx(0.025)
-
-    def test_the_job_measures_at_full_resolution(self):
-        argv = rd.JOBS[self.KEY].argv
-        assert "--smoke" not in argv
-        assert argv[argv.index("--stride") + 1] == "1"
-
-    def test_the_result_changes_with_background_work(self):
-        assert rd.JOBS[self.KEY].parallel_sensitive is True
-
-
-class TestInnerCvPurgeGateMeasuresM6:
-    """M-6 の内側 CV の空白のジョブ（#979・#968）は M-6 だけを、間引かずに、本番を分母に測る（#968 で分母は
-    nogap(months) → gap(months_purged) へ付け替わった）。
-
-    事前登録（ADR-0050 の 2026-10-17・その5 追記）は「M-6 だけ・nogap(months) / gap(months_purged)・2検定・α 0.025」。
-    """
-
-    KEY = "gate:inner-cv-purge"
-
-    def test_the_job_runs_the_purge_axis_with_the_default_models(self):
-        from scripts.momentum_gate import INNER_CV_PURGE_MODELS
-
-        argv = rd.JOBS[self.KEY].argv
-        assert "--inner-cv-purge" in argv
-        assert "--models" not in argv
-        assert INNER_CV_PURGE_MODELS == ["elasticnet"]
-
-    def test_the_preregistered_base_and_tests(self):
-        import plugins.macro_enet as me
-        from scripts.momentum_gate import (
-            INNER_CV_PURGE_CONDS, INNER_CV_PURGE_MODELS, base_of, bonferroni_alpha, build_conditions)
-
-        conds = build_conditions(inner_cv_purge=True, models=INNER_CV_PURGE_MODELS)
-        assert base_of(conds) == "gap"
-        assert INNER_CV_PURGE_CONDS["gap"] == me._INNER_CV == "months_purged"     # 本番の構成（#968）
-        assert bonferroni_alpha(len(INNER_CV_PURGE_MODELS), len(conds)) == pytest.approx(0.025)
-
-    def test_the_job_measures_at_full_resolution(self):
-        argv = rd.JOBS[self.KEY].argv
-        assert "--smoke" not in argv
-        assert argv[argv.index("--stride") + 1] == "1"
-
-    def test_the_result_changes_with_background_work(self):
-        assert rd.JOBS[self.KEY].parallel_sensitive is True
-
-
-class TestInnerCvScoreGateMeasuresM6:
-    """M-6 の選ぶ基準のジョブ（#1116・親 #1112）は M-6 だけを、間引かずに、本番（mse）を分母に、事前登録の凍結値で測る。
-
-    事前登録（docs/prereg/m6-inner-score.md）は「M-6 だけ・mse / rank_ic・2検定・α 0.025」。
-    """
-
-    KEY = "gate:inner-cv-score"
-
-    def test_the_job_runs_the_score_axis_with_the_default_models(self):
-        from scripts.momentum_gate import INNER_CV_SCORE_MODELS
-
-        argv = rd.JOBS[self.KEY].argv
-        assert "--inner-cv-score" in argv
-        assert "--models" not in argv
-        assert INNER_CV_SCORE_MODELS == ["elasticnet"]
-
-    def test_the_preregistered_base_and_tests(self):
-        import plugins.macro_enet as me
-        from scripts.momentum_gate import (
-            INNER_CV_SCORE_CONDS, INNER_CV_SCORE_MODELS, base_of, bonferroni_alpha, build_conditions)
-
-        conds = build_conditions(inner_cv_score=True, models=INNER_CV_SCORE_MODELS)
-        assert base_of(conds) == "mse"
-        assert INNER_CV_SCORE_CONDS["mse"] == me._INNER_SCORE == "mse"            # 本番の構成
-        assert bonferroni_alpha(len(INNER_CV_SCORE_MODELS), len(conds)) == pytest.approx(0.025)
-
-    def test_frozen_value_matches_the_prereg_appendix(self):
-        """凍結し直したら（本文と追記節の凍結値を変えたら）日中キューの引数も直す。"""
-        from pathlib import Path
-
-        from scripts import prereg
-        from scripts.momentum_gate import INNER_CV_SCORE_PREREG
-
-        argv = rd.JOBS[self.KEY].argv
-        assert argv[argv.index("--prereg") + 1] == INNER_CV_SCORE_PREREG
-        text = (Path(__file__).resolve().parent.parent / INNER_CV_SCORE_PREREG).read_text(encoding="utf-8")
-        assert argv[argv.index("--prereg-sha") + 1] == prereg.recorded_sha(text) == prereg.body_sha256(text)
-
-    def test_the_job_measures_at_full_resolution(self):
-        argv = rd.JOBS[self.KEY].argv
-        assert "--smoke" not in argv
-        assert argv[argv.index("--stride") + 1] == "1"
-
-    def test_the_result_changes_with_background_work(self):
-        assert rd.JOBS[self.KEY].parallel_sensitive is True
 
 
 class TestMacroDemeanGateMeasuresOnlyM6:
@@ -1106,33 +737,6 @@ class TestSizeNeutralGateMeasuresM2AndM6:
 
     def test_the_result_changes_with_background_work(self):
         assert rd.JOBS[self.KEY].parallel_sensitive is True
-
-
-class TestFinFillGateMeasuresM2AndM6:
-    """空欄を 0 で埋めるジョブ（#950）は M-2 / M-6 を、間引かずに、本番（#983 で fill）を分母に測る。"""
-
-    KEY = "gate:fin-fill"
-
-    def test_the_job_runs_the_fin_fill_axis_with_the_default_models(self):
-        from scripts.momentum_gate import FIN_FILL_MODELS
-
-        argv = rd.JOBS[self.KEY].argv
-        assert "--fin-fill" in argv
-        assert "--models" not in argv
-        assert FIN_FILL_MODELS == ["xgb_m2", "elasticnet"]
-
-    def test_the_preregistered_base_and_tests(self):
-        from scripts.momentum_gate import (
-            FIN_FILL_MODELS, base_of, bonferroni_alpha, build_conditions)
-
-        conds = build_conditions(fin_fill=True)
-        assert base_of(conds) == "fill"                      # 本番の構成（#983）
-        assert bonferroni_alpha(len(FIN_FILL_MODELS), len(conds)) == pytest.approx(0.0125)
-
-    def test_the_job_measures_at_full_resolution(self):
-        argv = rd.JOBS[self.KEY].argv
-        assert "--smoke" not in argv
-        assert argv[argv.index("--stride") + 1] == "1"
 
 
 class TestBudgetFitsTheWindow:
@@ -1245,21 +849,11 @@ class TestParallelSensitivity:
         assert field.default is dataclasses.MISSING
         assert field.default_factory is dataclasses.MISSING
 
-    @pytest.mark.parametrize("key", ["beta", "tune:macro_gbdt", "tune:macro_dlm",
-                                     "gate:interactions", "gate:max-features", "gate:ttm", "gate:ttm-fallback",
-                                     "gate:demean", "gate:risk-axis-m6", "gate:risk-axis-m2",
-                                     "gate:risk-axis-m2-mu", "gate:macro-m6",
-                                     "gate:fin-nan", "gate:de-exclude", "gate:fin-fill",
-                                     "measure:de-exclusion", "measure:index-event-a", "measure:index-event-m",
-                                     "measure:index-event-b", "measure:index-event-monitor",
-                                     "measure:index-event-monitor-add", "measure:in-layer-sell",
-                                     "measure:oof-replay", "measure:oof-replay-bands",
-                                     "measure:oof-replay-portfolio", "measure:oof-replay-ties",
-                                     "measure:label-audit", "measure:selection-optimism",
-                                     "measure:delisting-redesign", "measure:live-oos",
-                                     "measure:incumbent-check", "bench:rhat-scale",
-                                     "bench:wsl-parity", "bench:determinism", "bench:mix-chains4",
-                                     "bench:mix-draws1600"])
+    @pytest.mark.parametrize("key", [
+        "beta", "tune:macro_gbdt", "tune:macro_dlm", "gate:ttm", "gate:ttm-fallback", "measure:index-event-monitor",
+        "measure:index-event-monitor-add", "measure:oof-replay", "measure:oof-replay-bands",
+        "measure:oof-replay-portfolio", "measure:selection-optimism", "measure:live-oos", "measure:incumbent-check",
+        "bench:wsl-parity", "bench:determinism", "bench:mix-chains4", "bench:mix-draws1600"])
     def test_computations_are_sensitive(self, key):
         """MCMC も探索も昇格ゲートも、数値の揺れが**採否や重みそのもの**を変える。"""
         assert rd.JOBS[key].parallel_sensitive is True
@@ -1780,9 +1374,9 @@ class TestPlanSchedule:
 
     def test_due_on_the_day_goes_to_the_head(self, real_schedule):
         """先頭へ積む。末尾だと待ちに上限が無く、watchdog の閾値を約束から導けない。"""
-        items, marks, _, _ = self._plan(date(2026, 10, 16), ["beta", "gate:max-features"],
+        items, marks, _, _ = self._plan(date(2026, 10, 16), ["beta", "sample:b"],
                                         {"disclosures": "2026-10"}, interim=_utc(2026, 9, 16))
-        assert items == ["interim", "beta", "gate:max-features"]
+        assert items == ["interim", "beta", "sample:b"]
         assert marks["interim"] == "2026-10"
 
     def test_forecasts_wait_for_the_16th(self, real_schedule):
@@ -1807,10 +1401,10 @@ class TestPlanSchedule:
 
     def test_already_produced_this_month_is_not_queued(self, real_schedule):
         """手で回した月に二重に回さない（2026-09-16 の手動実走の直後にデプロイする形）。"""
-        items, marks, notes, _ = self._plan(date(2026, 9, 17), ["oof:split-bias"], {},
+        items, marks, notes, _ = self._plan(date(2026, 9, 17), ["sample:a"], {},
                                             disclosures=_utc(2026, 9, 16, 0, 20),
                                             interim=_utc(2026, 9, 16, 0, 4))
-        assert items == ["oof:split-bias"]
+        assert items == ["sample:a"]
         assert marks == {"disclosures": "2026-09", "interim": "2026-09"}
         assert len(notes) == 2 and all("積まない" in n for n in notes)
 
@@ -2020,7 +1614,7 @@ class TestHolidays:
             "https://www8.cao.go.jp/chosei/shukujitsu/gaiyou.html から足すこと")
 
     def test_a_holiday_skips_sensitive_jobs_but_takes_collection(self):
-        key, why = rd.select_job(["beta", "gate:macro", "interim"], date(2026, 9, 21))
+        key, why = rd.select_job(["beta", "sample:a", "interim"], date(2026, 9, 21))
         assert key == "interim"
         assert why and "祝日" in why and "interim" in why
         why.encode("cp932")
@@ -2120,26 +1714,26 @@ class TestCalendarInMain:
     def test_a_holiday_leaves_sensitive_jobs_queued(self, db, monkeypatch):
         day = date(2026, 9, 21)
         self._on(monkeypatch, day, **self._settled(day))
-        rd.write_queue(["gate:max-features", "gate:macro"], db=db)
+        rd.write_queue(["sample:b", "sample:a"], db=db)
 
         assert rd.main([]) == 0
 
         assert self.ran == []
-        assert rd.read_queue(db=db) == ["gate:max-features", "gate:macro"]
+        assert rd.read_queue(db=db) == ["sample:b", "sample:a"]
         assert self.footprints == [{}]
         assert "祝日" in self.log.read_text(encoding="utf-8")
 
     def test_allow_holiday_lets_todays_run_take_the_head(self, db, monkeypatch, capsys):
         day = date(2026, 9, 21)
         self._on(monkeypatch, day, **self._settled(day))
-        rd.write_queue(["gate:macro"], db=db)
+        rd.write_queue(["sample:a"], db=db)
 
         assert rd.main(["--allow-holiday"]) == 0
         assert db.store[rd.KEY_HOLIDAY_OVERRIDE] == "2026-09-21"
         capsys.readouterr().out.encode("cp932")
         rd.main([])
 
-        assert self.ran == [["deps_smoke", "gate_macro"]]
+        assert self.ran == [["deps_smoke", "sample_a"]]
         assert rd.read_queue(db=db) == []
 
     def test_yesterdays_override_does_not_carry_over(self, db, monkeypatch):
@@ -2156,24 +1750,24 @@ class TestCalendarInMain:
     def test_a_year_outside_the_table_is_logged(self, db, monkeypatch):
         day = date(2030, 5, 7)
         self._on(monkeypatch, day, **self._settled(day))
-        rd.write_queue(["gate:macro"], db=db)
+        rd.write_queue(["sample:a"], db=db)
 
         rd.main([])
 
-        assert self.ran == [["deps_smoke", "gate_macro"]], "表が切れた年に見送る側へ倒すとキューが止まる"
+        assert self.ran == [["deps_smoke", "sample_a"]], "表が切れた年に見送る側へ倒すとキューが止まる"
         assert "2030" in self.log.read_text(encoding="utf-8")
 
     def test_the_scheduled_job_is_todays_run(self, db, monkeypatch):
         self._on(monkeypatch, date(2026, 10, 16),
                  disclosures=_utc(2026, 10, 1, 0, 0), interim=_utc(2026, 9, 16, 0, 4))
-        rd.write_queue(["oof:split-bias"], db=db)
+        rd.write_queue(["sample:a"], db=db)
 
         rd.main([])
 
-        # 暦が積んだ `disclosures`(14.1分) と `interim`(64.6分) の後ろに `oof:split-bias`(8.6分) が入る余地が
+        # 暦が積んだ `disclosures`(14.1分) と `interim`(64.6分) の後ろに `sample:a`(7分) が入る余地が
         # あるので、同じ窓で続けて回る（#707）。暦は「先頭へ積む」だけで、件数には関与しない。
-        # 収集は確認の除外だが `oof:split-bias` は M-2 を回すので、Windows の確認が先頭に付く（#1371）。
-        assert self.ran == [["deps_smoke", "collect_disclosures", "collect_interim", "oof_split_bias"]]
+        # 収集は確認の除外だが `sample:a` は除外ではないので、Windows の確認が先頭に付く（#1371）。
+        assert self.ran == [["deps_smoke", "collect_disclosures", "collect_interim", "sample_a"]]
         assert rd.read_queue(db=db) == []
         assert rd.read_schedule_marks(db=db) == {"disclosures": "2026-10", "interim": "2026-10"}
         log = self.log.read_text(encoding="utf-8")
@@ -2182,25 +1776,25 @@ class TestCalendarInMain:
     def test_the_scheduled_job_goes_ahead_of_a_reclaimed_job(self, db, monkeypatch):
         self._on(monkeypatch, date(2026, 10, 16),
                  disclosures=_utc(2026, 10, 1, 0, 0), interim=_utc(2026, 9, 16, 0, 4))
-        rd.write_queue(["gate:max-features"], db=db)
+        rd.write_queue(["sample:b"], db=db)
         db.store[rd.KEY_INFLIGHT] = json.dumps(
             {"job": "beta", "state": rd._STATE_RUNNING, "requeued": 0, "at": "x"})
 
         rd.main([])
 
         assert self.ran == [["collect_disclosures", "collect_interim"]]
-        assert rd.read_queue(db=db) == ["beta", "gate:max-features"]
+        assert rd.read_queue(db=db) == ["beta", "sample:b"]
 
     def test_the_first_run_after_deploy_does_not_rerun_september(self, db, monkeypatch):
         """2026-09-16 に手で回した直後の形。暦は印だけ付け、キューの先頭がそのまま走る。"""
         self._on(monkeypatch, date(2026, 9, 17),
                  disclosures=_utc(2026, 9, 16, 0, 20), interim=_utc(2026, 9, 16, 0, 4))
-        rd.write_queue(["oof:split-bias", "gate:max-features"], db=db)
+        rd.write_queue(["sample:a", "sample:b"], db=db)
 
         rd.main([])
 
         # どちらも短い（8.6分 / 20.1分）ので同じ窓に収まる（#707）。
-        assert self.ran == [["deps_smoke", "oof_split_bias", "gate_max_features"]]
+        assert self.ran == [["deps_smoke", "sample_a", "sample_b"]]
         assert rd.read_queue(db=db) == []
         assert rd.read_schedule_marks(db=db) == {"disclosures": "2026-09", "interim": "2026-09"}
 
@@ -2334,7 +1928,7 @@ class TestArgumentsAreParsedBeforeTheQueue:
         """触られたら必ず跡が残る状態: 暦が積む日・回収すべきマーカー・キューに仕事。"""
         monkeypatch.setattr(rd, "_today", lambda: date(2026, 10, 16))
         monkeypatch.setattr(rd, "SCHEDULE", _with_produced())      # 成果物なし＝両方積む日
-        rd.write_queue(["gate:macro"], db=db)
+        rd.write_queue(["sample:a"], db=db)
         db.store[rd.KEY_INFLIGHT] = json.dumps(
             {"job": "beta", "state": rd._STATE_RUNNING, "requeued": 0, "at": "x"})
         return dict(db.store)
@@ -2386,24 +1980,24 @@ class TestArgumentsAreParsedBeforeTheQueue:
         """`--steps` の検証は取り出す1件が決まってからでないとできないが、`take` の前に置く。"""
         monkeypatch.setattr(rd, "_today", lambda: QUIET_DAY)
         monkeypatch.setattr(rd, "SCHEDULE", _with_produced())      # 期限の前の日＝何も積まない
-        rd.write_queue(["gate:macro"], db=db)
+        rd.write_queue(["sample:a"], db=db)
 
         with pytest.raises(SystemExit):
             rd.main(["--steps", "no_such_step"])
 
-        assert rd.read_queue(db=db) == ["gate:macro"], "打ち間違いの --steps で仕事が消えた"
+        assert rd.read_queue(db=db) == ["sample:a"], "打ち間違いの --steps で仕事が消えた"
         assert rd.read_inflight(db=db) is None
         assert self.ran == []
 
     def test_a_known_step_still_runs(self, db, monkeypatch):
         monkeypatch.setattr(rd, "_today", lambda: QUIET_DAY)
         monkeypatch.setattr(rd, "SCHEDULE", _with_produced())      # 期限の前の日＝何も積まない
-        rd.write_queue(["gate:macro"], db=db)
+        rd.write_queue(["sample:a"], db=db)
 
-        assert rd.main(["--steps", "gate_macro", "--no-issue"]) == 0
+        assert rd.main(["--steps", "sample_a", "--no-issue"]) == 0
 
         # `run_batch` へは全ステップを渡し、`--steps` の絞り込みはその中で行う（確認も渡る・#1371）
-        assert self.ran == [["deps_smoke", "gate_macro"]]
+        assert self.ran == [["deps_smoke", "sample_a"]]
         assert rd.read_queue(db=db) == []
 
     def test_enqueue_splits_on_commas(self, db):
@@ -2443,22 +2037,22 @@ class TestHowManyJobsFitTheWindow:
 
     def test_the_head_is_always_taken_even_if_it_fills_the_window(self):
         """先頭は無条件。余裕の規則を当てると、窓いっぱいの仕事が自分で自分を弾く。"""
-        assert rd.JOBS["bench:rhat-scale"].measured_min * rd.JOB_HEADROOM > rd.JOB_BUDGET_MIN
-        assert self._pick(["bench:rhat-scale", "gate:macro"]) == ["bench:rhat-scale"]
+        assert rd.JOBS["beta"].measured_min * rd.JOB_HEADROOM > rd.JOB_BUDGET_MIN
+        assert self._pick(["beta", "sample:a"]) == ["beta"]
 
     def test_a_window_filling_head_gets_the_whole_budget(self):
         """1件だけの日は現行と完全に同じ＝退行していない。"""
-        steps, _ = rd.steps_for_many("py", ["bench:rhat-scale"])
-        job = next(s for s in steps if s.name == "bench_rhat_scale")
+        steps, _ = rd.steps_for_many("py", ["beta"])
+        job = next(s for s in steps if s.name == "macro_beta")
         assert job.budget_min == rd.JOB_BUDGET_MIN
 
     def test_todays_short_queue_runs_three_in_one_window(self):
         """2026-09-20 のキューの形。4件目（440分）で打ち切る。"""
-        queue = ["gate:macro", "gate:ttm", "gate:demean", "bench:rhat-scale"]
-        assert self._pick(queue) == ["gate:macro", "gate:ttm", "gate:demean"]
+        queue = ["sample:a", "gate:ttm", "sample:c", "beta"]
+        assert self._pick(queue) == ["sample:a", "gate:ttm", "sample:c"]
 
     def test_budgets_are_the_window_split_evenly_not_the_measurement(self):
-        keys = ["gate:macro", "gate:ttm", "gate:demean"]
+        keys = ["sample:a", "gate:ttm", "sample:c"]
         steps, owner = rd.steps_for_many("py", keys)
         budgets = {owner[s.name]: s.budget_min for s in steps if s.name in owner}
         assert set(budgets) == set(keys)
@@ -2466,10 +2060,10 @@ class TestHowManyJobsFitTheWindow:
             "予算が所要の按分になっている（パネルは毎晩伸びるので実測から逆算しない）")
 
     @pytest.mark.parametrize("queue", [
-        ["gate:macro"],
-        ["bench:rhat-scale"],
-        ["gate:macro", "gate:ttm", "gate:demean", "bench:rhat-scale"],
-        ["wf:preset-weights"] * 6,
+        ["sample:a"],
+        ["beta"],
+        ["sample:a", "gate:ttm", "sample:c", "beta"],
+        ["sample:b"] * 6,
         ["disclosures", "interim", "beta"],
         list(rd.JOBS),
     ])
@@ -2481,17 +2075,17 @@ class TestHowManyJobsFitTheWindow:
 
     def test_the_same_job_is_not_taken_twice_in_one_day(self):
         """ステップ名は results 辞書のキー。重複すると結果が片方に潰れる。"""
-        assert self._pick(["gate:macro", "gate:macro", "gate:ttm"]) == ["gate:macro"]
+        assert self._pick(["sample:a", "sample:a", "gate:ttm"]) == ["sample:a"]
 
     def test_a_job_that_lost_its_definition_is_taken_alone_and_fails_loudly(self):
-        assert self._pick(["gone", "gate:macro"]) == ["gone"]
+        assert self._pick(["gone", "sample:a"]) == ["gone"]
         steps, _ = rd.steps_for_many("py", ["gone"])
         assert [s.name for s in steps] == ["unknown:gone"]
 
     def test_the_dependency_smoke_is_added_once_for_the_whole_run(self):
-        steps, _ = rd.steps_for_many("py", ["beta", "bench:rhat-scale", "gate:macro"])
+        steps, _ = rd.steps_for_many("py", ["beta", "model:macro_transformer", "sample:a"])
         assert [s.name for s in steps].count(rd.DEPS_SMOKE_WSL) == 1
-        steps, _ = rd.steps_for_many("py", ["gate:macro", "gate:ttm", "gate:demean"])
+        steps, _ = rd.steps_for_many("py", ["sample:a", "gate:ttm", "sample:c"])
         assert [s.name for s in steps].count("deps_smoke") == 1
 
     def test_the_smoke_is_absent_when_nothing_needs_it(self):
@@ -2512,19 +2106,19 @@ class TestHowManyJobsFitTheWindow:
         """祝日は敏感な仕事だけを読み飛ばし、残りは同じ規則で集める（#684 の複数件版）。"""
         holiday = date(2026, 9, 21)
         keys, why = rd.select_jobs(
-            ["beta", "interim", "gate:macro", "disclosures"], holiday)
+            ["beta", "interim", "sample:a", "disclosures"], holiday)
         assert keys == ["interim", "disclosures"]
         assert why and "飛ばして" in why
 
     def test_a_blocked_day_with_only_sensitive_jobs_takes_nothing(self):
         holiday = date(2026, 9, 21)
-        keys, why = rd.select_jobs(["beta", "gate:macro"], holiday)
+        keys, why = rd.select_jobs(["beta", "sample:a"], holiday)
         assert keys == []
         assert why and "取り出さない" in why
 
     def test_select_job_still_answers_with_the_head(self):
         """既存の読み手のための包み。先頭が一致することを縛る。"""
-        queue = ["gate:macro", "gate:ttm"]
+        queue = ["sample:a", "gate:ttm"]
         assert rd.select_job(queue, self.DAY)[0] == rd.select_jobs(queue, self.DAY)[0][0]
 
 
@@ -2547,49 +2141,49 @@ class TestInflightHoldsEveryUnfinishedJob:
 
     def test_every_unfinished_job_goes_back_in_order(self, db):
         rd.write_queue(["disclosures"], db=db)
-        rd.write_inflight(["gate:ttm", "gate:demean"], rd._STATE_RUNNING, 0, db=db)
+        rd.write_inflight(["gate:ttm", "sample:c"], rd._STATE_RUNNING, 0, db=db)
 
         rd.reclaim_inflight(db=db)
 
-        assert rd.read_queue(db=db) == ["gate:ttm", "gate:demean", "disclosures"]
-        assert rd.inflight_jobs(rd.read_inflight(db=db)) == ["gate:ttm", "gate:demean"]
+        assert rd.read_queue(db=db) == ["gate:ttm", "sample:c", "disclosures"]
+        assert rd.inflight_jobs(rd.read_inflight(db=db)) == ["gate:ttm", "sample:c"]
 
     def test_a_finished_job_is_not_reclaimed(self, db):
         """マーカーは1件終わるごとに縮む。完了済みまで巻き戻すと計算を捨てる。"""
-        rd.write_inflight(["gate:demean"], rd._STATE_RUNNING, 0, db=db)   # 1件目は済み
+        rd.write_inflight(["sample:c"], rd._STATE_RUNNING, 0, db=db)   # 1件目は済み
 
         rd.reclaim_inflight(db=db)
 
-        assert rd.read_queue(db=db) == ["gate:demean"]
+        assert rd.read_queue(db=db) == ["sample:c"]
 
     def test_a_missing_definition_is_dropped_but_the_rest_comes_back(self, db):
-        rd.write_inflight(["gone", "gate:macro"], rd._STATE_RUNNING, 0, db=db)
+        rd.write_inflight(["gone", "sample:a"], rd._STATE_RUNNING, 0, db=db)
 
         lines = rd.reclaim_inflight(db=db)
 
-        assert rd.read_queue(db=db) == ["gate:macro"]
+        assert rd.read_queue(db=db) == ["sample:a"]
         assert any("JOBS に無い" in ln for ln in lines)
 
     def test_a_duplicate_in_the_queue_is_offset_only_once(self, db):
-        """同じ名前をわざと複数積む運用（bench:rhat-scale ×3）で、残りの回まで消さない。"""
-        rd.write_queue(["bench:rhat-scale", "bench:rhat-scale"], db=db)
-        rd.write_inflight(["bench:rhat-scale"], rd._STATE_RUNNING, 0, db=db)
+        """同じ名前をわざと複数積む運用（続きから回る仕事）で、残りの回まで消さない。"""
+        rd.write_queue(["beta", "beta"], db=db)
+        rd.write_inflight(["beta"], rd._STATE_RUNNING, 0, db=db)
 
         lines = rd.reclaim_inflight(db=db)
 
-        assert rd.read_queue(db=db) == ["bench:rhat-scale"] * 2
+        assert rd.read_queue(db=db) == ["beta"] * 2
         assert any("相殺" in ln for ln in lines), "黙って1つ減らしている"
 
     def test_the_requeue_cap_is_counted_from_the_head(self, db):
-        rd.write_inflight(["gate:ttm", "gate:demean"], rd._STATE_RUNNING, 0, db=db)
+        rd.write_inflight(["gate:ttm", "sample:c"], rd._STATE_RUNNING, 0, db=db)
         rd.reclaim_inflight(db=db)
 
         assert rd.carried_requeue("gate:ttm", db=db) == 1
-        assert rd.carried_requeue("gate:demean", db=db) == 0
+        assert rd.carried_requeue("sample:c", db=db) == 0
 
     def test_every_message_survives_cp932(self, db):
-        rd.write_queue(["bench:rhat-scale"], db=db)
-        rd.write_inflight(["bench:rhat-scale", "gone"], rd._STATE_RUNNING, 0, db=db)
+        rd.write_queue(["beta"], db=db)
+        rd.write_inflight(["beta", "gone"], rd._STATE_RUNNING, 0, db=db)
         for line in rd.reclaim_inflight(db=db):
             line.encode("cp932")
 
@@ -2615,14 +2209,14 @@ class TestMultiJobLifecycleInMain:
             return 0
 
         monkeypatch.setattr(rd.bc, "run_batch", _run_batch)
-        rd.write_queue(["gate:macro", "gate:ttm", "gate:demean"], db=db)
+        rd.write_queue(["sample:a", "gate:ttm", "sample:c"], db=db)
         rd.main([])
 
         assert seen == [
-            ["gate:macro", "gate:ttm", "gate:demean"],
-            ["gate:macro", "gate:ttm", "gate:demean"],   # 確認（deps_smoke・#1371）は仕事ではないので縮めない
-            ["gate:ttm", "gate:demean"],
-            ["gate:demean"],
+            ["sample:a", "gate:ttm", "sample:c"],
+            ["sample:a", "gate:ttm", "sample:c"],   # 確認（deps_smoke・#1371）は仕事ではないので縮めない
+            ["gate:ttm", "sample:c"],
+            ["sample:c"],
             [],
         ]
         assert rd.read_inflight(db=db) is None
@@ -2643,23 +2237,23 @@ class TestMultiJobLifecycleInMain:
             raise KeyboardInterrupt
 
         monkeypatch.setattr(rd.bc, "run_batch", _run_batch)
-        rd.write_queue(["gate:macro", "gate:ttm", "gate:demean"], db=db)
+        rd.write_queue(["sample:a", "gate:ttm", "sample:c"], db=db)
         with pytest.raises(KeyboardInterrupt):
             rd.main([])
         assert rd.read_queue(db=db) == [], "3件とも take されている"
 
         db.store[rd.KEY_INFLIGHT] = died["mark"]      # 消える直前の状態を復元する
         assert rd.reclaim_inflight(db=db)
-        assert rd.read_queue(db=db) == ["gate:ttm", "gate:demean"]
+        assert rd.read_queue(db=db) == ["gate:ttm", "sample:c"]
 
     def test_steps_filter_only_takes_the_jobs_that_survive(self, db, monkeypatch):
         """`--steps` で絞った日に、走らせていない仕事をキューから消さない。"""
         monkeypatch.setattr(rd.bc, "run_batch", lambda *a, **k: 0)
-        rd.write_queue(["gate:macro", "gate:ttm", "gate:demean"], db=db)
+        rd.write_queue(["sample:a", "gate:ttm", "sample:c"], db=db)
 
-        assert rd.main(["--steps", "gate_macro", "--no-issue"]) == 0
+        assert rd.main(["--steps", "sample_a", "--no-issue"]) == 0
 
-        assert rd.read_queue(db=db) == ["gate:ttm", "gate:demean"]
+        assert rd.read_queue(db=db) == ["gate:ttm", "sample:c"]
 
 
 class TestPeekReportsEveryJobItWillTake:
@@ -2677,38 +2271,38 @@ class TestPeekReportsEveryJobItWillTake:
         return json.loads(line)
 
     def test_the_head_fields_are_unchanged(self, db, capsys):
-        rd.write_queue(["gate:macro", "gate:ttm", "gate:demean"], db=db)
+        rd.write_queue(["sample:a", "gate:ttm", "sample:c"], db=db)
         got = self._peek(capsys)
-        assert got["key"] == "gate:macro"
-        assert got["name"] == "gate_macro"
+        assert got["key"] == "sample:a"
+        assert got["name"] == "sample_a"
         assert got["known"] is True
-        assert got["measured_min"] == rd.JOBS["gate:macro"].measured_min
+        assert got["measured_min"] == rd.JOBS["sample:a"].measured_min
         assert got["remaining"] == 3
 
     def test_every_job_and_the_total_are_reported(self, db, capsys):
-        rd.write_queue(["gate:macro", "gate:ttm", "gate:demean"], db=db)
+        rd.write_queue(["sample:a", "gate:ttm", "sample:c"], db=db)
         got = self._peek(capsys)
-        assert got["keys"] == ["gate:macro", "gate:ttm", "gate:demean"]
+        assert got["keys"] == ["sample:a", "gate:ttm", "sample:c"]
         # 合計は JOBS から導く。数値を書き写すと、実走のたびに `measured_min` を実測へ
         # 差し替える運用（CLAUDE.md）でこのテストだけが落ちる。
         assert got["total_measured_min"] == pytest.approx(
-            sum(rd.JOBS[k].measured_min for k in ("gate:macro", "gate:ttm", "gate:demean"))
+            sum(rd.JOBS[k].measured_min for k in ("sample:a", "gate:ttm", "sample:c"))
         )
 
     def test_one_sensitive_job_makes_the_whole_run_sensitive(self, db, capsys):
         """`-Force` の門はここで開く。混ざっていたら安全側へ倒す。"""
-        rd.write_queue(["disclosures", "gate:macro"], db=db)
+        rd.write_queue(["disclosures", "sample:a"], db=db)
         got = self._peek(capsys)
-        assert got["keys"] == ["disclosures", "gate:macro"]
+        assert got["keys"] == ["disclosures", "sample:a"]
         assert got["sensitive"] is True
 
     def test_an_all_insensitive_run_stays_insensitive(self, db, capsys):
-        rd.write_queue(["disclosures", "wf:preset-weights"], db=db)
+        rd.write_queue(["disclosures", "interim"], db=db)
         got = self._peek(capsys)
         assert got["sensitive"] is False
 
     def test_the_output_is_ascii(self, db, capsys):
-        rd.write_queue(["gate:macro", "gate:ttm"], db=db)
+        rd.write_queue(["sample:a", "gate:ttm"], db=db)
         rd.main(["--peek"])
         capsys.readouterr().out.encode("ascii")
 
@@ -2754,8 +2348,8 @@ class TestPreviewSeesTheInflightReclaim:
 
     def test_queue_view_dry_run_and_real_run_agree(self, db, capsys, monkeypatch):
         """見せる並び（`--queue`・`--peek`・ドライラン）と実走で取り出す並びが同じ。"""
-        rd.write_queue(["gate:ttm", "gate:macro"], db=db)
-        self._mark(db, ["gate:demean"])
+        rd.write_queue(["gate:ttm", "sample:a"], db=db)
+        self._mark(db, ["sample:c"])
 
         peek = self._peek(capsys)["keys"]
 
@@ -2774,7 +2368,7 @@ class TestPreviewSeesTheInflightReclaim:
         assert rd.main(["--dry-run"]) == 0
         assert rd.main([]) == 0
         assert ran == [want, want]
-        assert peek[0] == "gate:demean"
+        assert peek[0] == "sample:c"
 
     def test_a_marker_at_the_limit_is_not_previewed(self, db, capsys):
         """上限に達した仕事は実走も戻さず捨てる＝見込みにも入れない。"""

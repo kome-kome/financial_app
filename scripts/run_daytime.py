@@ -62,7 +62,7 @@ PC を触っている時間帯に叩かれるのが前提で、それはこの�
 - **予算は窓から導く**（`JOB_BUDGET_MIN / 件数` の等分）。`measured_min` は**どれだけ取り出すかの
   計画にだけ**使い、打ち切りの閾値にはしない——パネルは毎晩伸びるので、所要から逆算した予算は
   必ず陳腐化する
-- **先頭の1件は無条件**。これが無いと `bench:rhat-scale`（実測440分）が自分で自分を弾く。
+- **先頭の1件は無条件**。これが無いと `beta`（実測 401 分）が自分で自分を弾く。
   先頭が窓に入ることは `enqueue` の検査（`measured_min <= JOB_BUDGET_MIN`）が保証している
 
 件数の上限定数は置かない。窓からも約束からも導けない恣意的な数になるため（上限の役は
@@ -126,7 +126,7 @@ from scripts import run_monthly, run_monthly_beta
 from scripts.batch_common import LOG_DIR, ROOT, Runner, Step  # noqa: F401 （既存 import 互換）
 # 仕事の一覧の実体は daytime_jobs.py。ここの名前（`run_daytime.JOBS` など）は計測の道具とテストが読む。
 from scripts.daytime_jobs import (  # noqa: F401 （再エクスポート）
-    DEPS_SMOKE_EXEMPT, JOBS, RHAT_GRID_ARGV, WSL_PINS, Job, grid_argv,
+    DEPS_SMOKE_EXEMPT, JOBS, KEEP_DAYS, RHAT_GRID_ARGV, WSL_PINS, Job, grid_argv, keep_until, past_keep,
 )
 
 KEY_LAST_RUN = "daytime_last_run"
@@ -269,7 +269,8 @@ def enqueue(names: Sequence[str], db=None) -> list[str]:
         job = JOBS.get(n)
         if job is None:
             raise SystemExit(
-                f"未知の仕事 {n!r}。積めるのは {sorted(JOBS)} のいずれか")
+                f"未知の仕事 {n!r}。積めるのは {sorted(JOBS)} のいずれか"
+                "（測り終えて外した仕事は docs/SCRIPTS_REFERENCE.md「一覧から外す基準」の表にある）")
         if job.measured_min > JOB_BUDGET_MIN:
             raise SystemExit(
                 f"{n!r} は実測 {job.measured_min:.0f}分で日中枠の予算 {JOB_BUDGET_MIN}分に入らない。"
@@ -482,7 +483,7 @@ def plan_reclaim(mark: Optional[dict], queue: Sequence[str]) -> ReclaimPlan:
         return ReclaimPlan(queue, False, ("clear",), known, lines)
 
     # **重複を作らない**（マーカーとキューが食い違っていたときに同じ仕事を2回走らせない）。
-    # ただし取り除くのは**戻す1件につき1つまで**——`bench:rhat-scale` のように同じ名前を
+    # ただし取り除くのは**戻す1件につき1つまで**——続きから回る仕事は、同じ名前を
     # わざと複数積む運用があり、全部消すと残りの回まで黙って消える。
     rest = list(queue)
     dropped: list[str] = []
@@ -1227,6 +1228,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         note = holiday_table_note(today)
         if note:
             print("  " + note)
+        # 測り終えた仕事が一覧に溜まるのを止める（#1600）。CI では落とさず、毎回見るここに出す。
+        past = past_keep(today, JOBS)
+        if past:
+            print(f"  [keep] 一覧に残す期限を過ぎた仕事: {', '.join(past)}。"
+                  "外し方は docs/SCRIPTS_REFERENCE.md「一覧から外す基準」")
         # 探索の周回（#1114）。キューの外で窓の残りを使うので、キューの行とは別に出す。
         cycle_state = read_cycle_state()
         if cycle_state:

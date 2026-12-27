@@ -38,6 +38,7 @@ description: >
 - `*.disabled` の workflow ファイル（一時停止以外の理由のもの）
 - どこからも `import` / 参照されない `.py` ファイル（`scripts/` 配下を重点確認）
 - `_old`, `_backup`, `_v2` など命名で明らかに古いファイル
+- 日中枠の一覧（`scripts/daytime_jobs.py`）に残った、測り終えた仕事: `./run_daytime.ps1 -Queue` の `[keep]` の行と、`planned:` に書いた Issue が閉じていないか。基準は `docs/SCRIPTS_REFERENCE.md`「一覧から外す基準」
 
 ### 1-4. 重複記述
 - 同じ説明が複数 .md ファイルに存在する箇所（「正本」を指す参照リンクに変換できるもの）

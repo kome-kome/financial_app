@@ -21,7 +21,6 @@ from model_stats import bootstrap_mean_se  # noqa: E402
 from plugins.macro_snapshots import TOP_K_REFERENCE  # noqa: E402
 from scripts import measure_top_k_veto as X  # noqa: E402
 from scripts import prereg  # noqa: E402
-from scripts import run_daytime as rd  # noqa: E402
 
 PREREG = ROOT / "docs" / "prereg" / "top-k-veto.md"
 FROZEN = prereg.recorded_sha(PREREG.read_text(encoding="utf-8"))
@@ -265,22 +264,7 @@ class TestProductionRow:
         assert "macro_gbdt:production" in lam["by_model"]
 
 
-class TestDaytimeJob:
-    KEY = "measure:top-k-veto"
-
-    def test_frozen_value_matches_the_prereg_appendix(self):
-        argv = rd.JOBS[self.KEY].argv
-        doc = ROOT / argv[argv.index("--prereg") + 1]
-        sha = argv[argv.index("--prereg-sha") + 1]
-        text = doc.read_text(encoding="utf-8")
-        # 凍結し直したら（本文と追記節の凍結値を変えたら）日中キューの引数も直す
-        assert sha == prereg.recorded_sha(text) == prereg.body_sha256(text)
-
-    def test_runs_alone(self):
-        job = rd.JOBS[self.KEY]
-        assert job.argv[1:4] == ("-m", "scripts.measure_top_k_veto", "--prereg")
-        assert job.parallel_sensitive is True
-
+class TestResultIsRecorded:
     def test_result_section_records_the_chosen_k(self):
         # 2026-10-28 の実走で K は該当なし（ADR-0069 accepted）。書き写した結果を消さない
         text = PREREG.read_text(encoding="utf-8")
@@ -397,23 +381,7 @@ class TestPctRankCli:
         assert not out.exists()
 
 
-class TestPctRankDaytimeJob:
-    KEY = "measure:top-k-veto-pct-rank"
-
-    def test_frozen_value_matches_the_prereg_appendix(self):
-        argv = rd.JOBS[self.KEY].argv
-        doc = ROOT / argv[argv.index("--prereg") + 1]
-        sha = argv[argv.index("--prereg-sha") + 1]
-        text = doc.read_text(encoding="utf-8")
-        assert doc == PREREG_PCT
-        assert sha == prereg.recorded_sha(text) == prereg.body_sha256(text)
-
-    def test_runs_the_pct_rank_series_alone(self):
-        job = rd.JOBS[self.KEY]
-        assert job.argv[1:5] == ("-m", "scripts.measure_top_k_veto", "--series", "pct_rank")
-        assert job.parallel_sensitive is True
-        assert job.measured_min * rd.JOB_HEADROOM <= rd.JOB_BUDGET_MIN
-
+class TestPctRankPrereg:
     def test_the_prereg_keeps_the_rule_of_1044(self):
         """系列と中心のほかは #1044 と同じ（対象・K の候補・閾値を変えるなら新しい ADR）。"""
         text = PREREG_PCT.read_text(encoding="utf-8")

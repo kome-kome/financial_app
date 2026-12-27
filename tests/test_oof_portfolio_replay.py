@@ -1398,21 +1398,3 @@ class TestTiesWiring:
         payload = json.loads(out.read_text(encoding="utf-8"))
         assert "buy_ties" not in payload["results"]["macro_enet"]
         assert op.TIE_NOTE not in payload["caveats"] and "tie_report" not in payload["params"]
-
-
-class TestTiesJob:
-    KEY = "measure:oof-replay-ties"
-
-    def test_job_counts_the_ties_on_three_paths_into_its_own_file(self):
-        job = rd.JOBS[self.KEY]
-        assert job.argv[1:3] == ("-m", "scripts.oof_portfolio_replay")
-        args = op.build_parser().parse_args(list(job.argv[3:]))
-        assert args.tie_report and args.start_shifts == (0, 1, 2) and not args.portfolio
-        assert args.sell_source == op.CANDIDATE and args.cost_bands_bps is None   # S2 を回さない＝買いの側だけを数える
-        assert args.allow_full_pull and args.refresh_cache and not args.smoke
-        others = {op.build_parser().parse_args(list(rd.JOBS[k].argv[3:])).out
-                  for k in ("measure:oof-replay", "measure:oof-replay-paths", "measure:oof-replay-bands",
-                            "measure:oof-replay-portfolio")}
-        assert args.out not in others
-        assert job.parallel_sensitive is True
-        assert job.measured_min * rd.JOB_HEADROOM <= rd.JOB_BUDGET_MIN

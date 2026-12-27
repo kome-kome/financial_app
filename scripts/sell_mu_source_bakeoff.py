@@ -50,7 +50,7 @@
 同じ `oof_backtest` の `short_side_spread` を、M-4 の共通域の行の順のまま売りのキーで測る（定義を書き写さない）。
 再計算した M-6 の値が M-4 実行の `base_oof_backtest` と一致しなければ、同じ域を測れていないので止める。
 既定プリセットの −R_macro を残すかの判定の規則は #1073 のコメントで計測の前に固定した。
-結果は `scripts/.cache/sell_in_layer.json`。日中枠 `measure:in-layer-sell`（並走に敏感）で単独に回す。
+結果は `scripts/.cache/sell_in_layer.json`。並走に敏感なので単独に回す。
 
 `--sell-candidates`（#1152）: 売り専用に学習した候補（S1＝その月の下位 1/5 に入る確率・L1+L2 のロジスティック回帰・
 `plugins.model_candidates.make_logistic_bottom_fit_predict`）を、本番の売りの μ̂（M-6）と比べる。事前登録
@@ -62,10 +62,10 @@
   - 主審: (a) M-6 の買いの並びの上位層の売り側spread（ユーザー判断・2026-11-09）、(b) 全社の売り側spread。差は
     候補 − M-6 を共通の期で対にした定常ブートストラップ（両側 p）。α は 0.05 /（候補数 × 2）
   - 判定は `sell_dedicated_decision` が `prereg_decision` に機械的に出す。結果は `scripts/.cache/sell_dedicated.json`。
-    日中枠 `measure:sell-dedicated`（並走に敏感）で単独に回す
+    並走に敏感なので単独に回す
   - `--sell-set s2`（#1158）: 候補を S2（52 週先リターンの下側 20% 点・丸めたピンボール損失の L1+L2 分位回帰を
     FISTA で解く・`make_quantile_enet_fit_predict`）に替える。事前登録は `docs/prereg/sell-quantile-model.md`、結果は
-    `scripts/.cache/sell_dedicated_s2.json`、日中枠は `measure:sell-quantile`。判定の規則（主審 2 本・α）は S1 と同じ形
+    `scripts/.cache/sell_dedicated_s2.json`。判定の規則（主審 2 本・α）は S1 と同じ形
 
 データは `scripts/_cache.py` 経由でローカル pickle を読む（Issue #355・本番 Egress ゼロ）。
 producer 永続化は `tuning_dry_run()` で no-op、現在μ̂スコアリングは `tuning_objective_only()`

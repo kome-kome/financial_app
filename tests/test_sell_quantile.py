@@ -8,7 +8,6 @@ import argparse
 import numpy as np
 import pytest
 
-import scripts.run_daytime as rd
 import scripts.sell_mu_source_bakeoff as B
 from plugins.model_candidates import (
     _EN_INNER_CV_PURGED, fit_quantile_enet_path, make_diag, make_elasticnet_fit_predict,
@@ -166,16 +165,7 @@ class TestSellSet:
         assert prereg.recorded_sha(prereg.read_document(S2_SET.prereg)) == SHA
 
 
-class TestDaytimeJob:
-    def test_job_passes_the_frozen_document(self):
-        job = rd.JOBS["measure:sell-quantile"]
-        argv = list(job.argv)
-        assert "--sell-candidates" in argv and job.parallel_sensitive is True
-        assert argv[argv.index("--sell-set") + 1] == "s2"
-        assert argv[argv.index("--prereg") + 1] == S2_SET.prereg
-        assert argv[argv.index("--prereg-sha") + 1] == SHA
-        assert "--smoke" not in argv
-
+class TestResultIsRecorded:
     def test_result_section_records_the_decision(self):
         # 2026-11-12 の実走で adopt（採用）。書き写した結果を消さない（#1158）。本番の切り替えは #1201
         section = prereg.appendix_section(prereg.read_document(S2_SET.prereg), "### 結果")

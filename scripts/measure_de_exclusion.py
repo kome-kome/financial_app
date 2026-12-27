@@ -38,8 +38,8 @@
     python -m scripts.measure_de_exclusion --json out.json
 
 接続先は `FINAPP_DB_TARGET`（既定 local）。計測中は `financial_metrics` に ACCESS EXCLUSIVE が掛かり、
-他の読み手（夜間バッチ・ローカルの API）を待たせるので、日中枠（`measure:de-exclusion`）で何も並走させずに
-回す。**#926 のマージ後に測る**（新しい定義の D/E でないと測る意味がない）。
+他の読み手（夜間バッチ・ローカルの API）を待たせるので、何も並走させずに回す。
+**#926 のマージ後に測る**（新しい定義の D/E でないと測る意味がない）。
 """
 from __future__ import annotations
 

@@ -8,7 +8,6 @@ import inspect
 
 import pytest
 
-import scripts.run_daytime as rd
 import scripts.sell_mu_source_bakeoff as sb
 from plugins import macro_ensemble
 from scripts.sell_mu_source_bakeoff import sell_score
@@ -136,19 +135,6 @@ class TestSellScore:
     def test_metric_without_stats_is_not_counted(self):
         score, cov = sell_score({"mu": -0.1, "neg_r_macro": -0.25}, self.W, {"mu": (0.0, 0.1)}, 0.4)
         assert score == pytest.approx(1.0) and cov == pytest.approx(1.0 / 1.5)
-
-
-class TestDaytimeJob:
-    KEY = "measure:in-layer-sell"
-
-    def test_job_argv_is_accepted_by_the_script(self):
-        argv = rd.JOBS[self.KEY].argv
-        assert argv[1:4] == ("-m", "scripts.sell_mu_source_bakeoff", "--in-layer")
-        args = sb.build_parser().parse_args(list(argv[3:]))
-        assert args.in_layer and not args.smoke
-
-    def test_job_is_parallel_sensitive(self):
-        assert rd.JOBS[self.KEY].parallel_sensitive is True
 
 
 class TestWholeUniverse:

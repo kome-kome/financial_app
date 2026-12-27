@@ -36,7 +36,8 @@
 - 週次の終値は学習ラベルと同じローダ（`plugins.macro_snapshots.load_weekly_prices_chunked`）で読み、
   別のローダを書かない（事前登録 §0）。売買代金（`turnover_sum`）だけは既存のローダが読まないので、
   対象の社と週に絞って読む（週次ローダの SELECT へ列を足すと差分ロードのキャッシュの形が変わる）。
-- 日中キューで単独に回す（`measure:index-event-a` / `-m` / `-b` / `-monitor` / `-monitor-add`・並走に敏感）。
+- 並走に敏感なので単独に回す（日中キューの `measure:index-event-monitor` / `-monitor-add`。`-a` / `-m` / `-b` は
+  測り終えて一覧から外した・#1600）。
 
 終了コード: 0 = 完了（R0 が pass か pending）/ 2 = 事前登録の不一致・台帳や断面が使えない /
 3 = R0 が不成立（JSON は書いてから止まる。first stage の t < 3 は暦の誤り＝事前登録 §5.3）。
