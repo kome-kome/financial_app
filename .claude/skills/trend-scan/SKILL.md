@@ -73,11 +73,14 @@ argument-hint: "[予測 / 組み方 / 市場 (省略すると 3 領域すべて)
 候補ごとに、**日本語名・英語名・略称**をつないで検索する。サブエージェントに読み比べさせない（漏れを「問題なし」と返すため）。
 
 ```bash
-grep -rliE "ランク学習|learning.to.rank|LambdaMART" docs/adr docs/prereg docs/MODELS.md docs/MODEL_REENTRY.md docs/TREND_LEDGER.md docs/archive
+grep -rnE "ランク学習|learning.to.rank|LambdaMART" docs/adr docs/prereg docs/MODELS.md docs/MODEL_REENTRY.md docs/TREND_LEDGER.md docs/archive | cut -c1-200
+gh issue list --state all --limit 10 --search "ランク学習" --json number,state,title    # 文書に残らず Issue だけに残った検討がある
 ```
 
 - **当たりが無い** → 未測定。言い換えをもう 1 通り試してから決める
-- **当たりがある** → 本文を読む。測った・決めた記録なら**既出**、参考文献や説明に名前が出るだけなら未測定
+- **当たりがある** → 件数で決めず、本文を読む。測った・やめた記録なら**既出**、名前が出るだけなら未測定。
+  例: Black-Litterman は 1 件しか当たらないが、読むと「似た縮小を使って、効かないのでやめた」記録（MODELS.md §9.6）
+- 今の仕組みが**すでに一部をやっていないか**も見る（コードを `git grep`）。案は「何が残っているか」で書く
 - 既出のモデルを測り直したいなら、この Skill の案にせず ADR-0083 の「再挑戦の条件」に従う
 
 ### 4. ふるい分け
