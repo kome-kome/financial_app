@@ -6,6 +6,8 @@
 利用者が決めた。[ADR-0069](0069-evaluation-metrics-have-roles.md) の 2026-11-14 の決定のうち「成功指標の判定は
 売買の記録の実現成績で行う」と、[ADR-0078](0078-portfolio-construction-stays-merged-equal-weight.md) の Consequences の
 「見直しの根拠は、売買の記録からの実際の成績」を置き換える。どちらの残りの決定（評価指標の役割・買い方）も変えない。
+**2026-12-29: 分割・併合の後で過去の株価が直っていない社は、写しに載せない**
+（[ADR-0094](0094-unrepaired-splits-leave-the-candidates-and-the-monthly-copy.md)・2027-01 の写しから）。
 
 ## Context
 

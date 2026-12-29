@@ -222,6 +222,12 @@ DBテーブル定義・upsert。主要テーブル（Company / FinancialRecord /
   `reporting_currency` を見て注記を出す。**変えていないもの**: `financial_records` の生値・学習パネル（母集団を動かすので測ってから）・
   バックテスト・予測の写し・`regression_results` に残る最後の乖離率（#780 の方針）。社を足すときは書類のユニットID を確かめ（漏れは夜間の照合が知らせる・#1528）、
   円へ戻った社は最新の通期が円になってから行を消す。テストは `tests/test_foreign_currency.py`。
+- **分割・併合の後で過去の株価が直っていない社も常に外す（Issue #1623・[ADR-0094](adr/0094-unrepaired-splits-leave-the-candidates-and-the-monthly-copy.md)）**:
+  夜間の検知が残した一覧（`database.unadjusted_splits`・`{edinet_code: 公式 ÷ DB}`）を `tradable_filters` が読む。人が登録する表では
+  なく、直して検知が消えた晩に自動で戻る。**検知に失敗した晩は前の晩の一覧のまま／読めなければ送出する**（空に倒さない）。
+  内訳は `unadjusted_split`（PRO Market の次）。共通の関数を通らない所は個別に見る: スクリーニング・売り候補ランキング（外貨の社と
+  同じ扱い）・買う前の確認（`buy_checks.evaluate(unadjusted=)`）・予測の月次の写し（`prediction_snapshots.snapshot_month` が載せない）。
+  テストは `tests/test_unadjusted_splits.py`。
 - **12 か月でない決算（決算期変更）は `database.annual_period_months` で見分ける（Issue #1473）**: 期首日の列は無いので、
   月数は**同じ社の 1 つ前の通期の期末日との日数**（年の順ではなく期末日の順。決算期変更の年は同じ year に通期が 2 行ある）。
   350〜380 日は 12 か月、18 か月超（途中の年が抜けているだけ）と前の通期が無い社は不明（None＝12 か月扱い）。1 か月未満（1〜27 日）は 0＝短い決算（#1483。9444 トーシンHD は 2026-05-01〜05-08 の 8 日間を 1 事業年度とする本物の有報を出しており、以前の「異常として 12 か月扱い」では 8 日分の売上が 1 年分として業種別OLS に入っていた）。企業詳細は「1か月未満」と出し、12 か月換算は出さない。
@@ -598,7 +604,7 @@ ADR-0050・#604）は、いずれも「重い推論/探索バッチが結果だ�
 
 ## `prediction_snapshots.py`
 
-**本番予測の月次の写し**（#1005・親 #1001）。`nightly_scores.py` が全モデルの後に `snapshot_month` を呼び、当月分が無い源（全 mu_source と sector_ols の gap と S2・#1208 と単純な基準線・#1430）だけを `prediction_snapshots` へ写す（写すだけ・新しい推定はしない・追記のみ）。**単純な基準線（源 `simple_baseline`）だけは保存表が無いので、写す夜に点を作る**（`_read_baseline`・`baseline_points`。朝の画面の参考の表示は `latest_baseline` で読む・#1436）: M-6 が予測を出した社について、M-6 の現断面と同じ決め方（最後の週次足の日付から見て使える最新の決算・`apply_fin_fill` の後）で 3 指標を読み、社の中の順位を平均する。M-6 の社の 1%（`BASELINE_MAX_MISSING`）を超えて読めなければ失敗、`FIN_EARNINGS_YIELD` が外れていれば向きが逆になるので失敗。定義は `scripts/simple_baseline_gate.py` と同じで、テストが一致を照合する。空・読めない源は失敗として返し（S2 の空だけは見送り）、接続先がローカルでなければ写さない。手で写すのは `python -m prediction_snapshots`（`--dry-run` で行数だけ）。実測（2026-10-21）: enet 3,169・gbdt 1,704・dlm 3,598・M-1 3,839・gap 3,634 行＝月約 1.6 万行
+**本番予測の月次の写し**（#1005・親 #1001）。`nightly_scores.py` が全モデルの後に `snapshot_month` を呼び、当月分が無い源（全 mu_source と sector_ols の gap と S2・#1208 と単純な基準線・#1430）だけを `prediction_snapshots` へ写す（写すだけ・新しい推定はしない・追記のみ）。**分割・併合の後で過去の株価が直っていない社は、どの源でも載せない**（#1623・ADR-0094・除いた社数を夜間ログの行に出す）。**単純な基準線（源 `simple_baseline`）だけは保存表が無いので、写す夜に点を作る**（`_read_baseline`・`baseline_points`。朝の画面の参考の表示は `latest_baseline` で読む・#1436）: M-6 が予測を出した社について、M-6 の現断面と同じ決め方（最後の週次足の日付から見て使える最新の決算・`apply_fin_fill` の後）で 3 指標を読み、社の中の順位を平均する。M-6 の社の 1%（`BASELINE_MAX_MISSING`）を超えて読めなければ失敗、`FIN_EARNINGS_YIELD` が外れていれば向きが逆になるので失敗。定義は `scripts/simple_baseline_gate.py` と同じで、テストが一致を照合する。空・読めない源は失敗として返し（S2 の空だけは見送り）、接続先がローカルでなければ写さない。手で写すのは `python -m prediction_snapshots`（`--dry-run` で行数だけ）。実測（2026-10-21）: enet 3,169・gbdt 1,704・dlm 3,598・M-1 3,839・gap 3,634 行＝月約 1.6 万行
 
 種別: ユーティリティ ／ 依存先: database.py, plugins/__init__.py, collector_utils.py（JST）
 

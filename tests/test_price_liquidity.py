@@ -238,7 +238,7 @@ class TestTradableFiltersDropIlliquid:
         db.commit()
         why = non_tradable_breakdown(db)
         assert why == {"delisted": set(), "stale": set(), "illiquid": {"E90002"}, "pro_market": set(),
-                       "foreign_currency": set()}
+                       "unadjusted_split": set(), "foreign_currency": set()}
 
 
 class TestTradableResultsCountsIlliquid:
@@ -251,7 +251,7 @@ class TestTradableResultsCountsIlliquid:
         kept, excluded = tradable_results(db, [{"edinet_code": "E90001"}, {"edinet_code": "E90002"}])
         assert [k["edinet_code"] for k in kept] == ["E90001"]
         assert excluded == {"delisted": 0, "stale": 0, "illiquid": 1, "pro_market": 0,
-                            "foreign_currency": 0, "fallback": False}
+                            "unadjusted_split": 0, "foreign_currency": 0, "fallback": False}
 
 
 @pytest.fixture

@@ -33,7 +33,7 @@ from database import (
     latest_year_subq, illiquid_price_codes, last_traded_date, price_liquidity,
     LIQUIDITY_LOW, LIQUIDITY_NONE, LIQUIDITY_WINDOW_BDAYS, PRO_MARKET, pro_market_codes,
     annual_month_pairs, annual_period_months, is_short_period,
-    FOREIGN_CURRENCY_REPORTERS, foreign_currency_codes,
+    FOREIGN_CURRENCY_REPORTERS, foreign_currency_codes, unadjusted_splits,
 )
 from collector_macro import all_macro_series
 
@@ -740,10 +740,11 @@ async def screening(request: Request, req: ScreenRequest, db: Session = Depends(
         pro = pro_market_codes(db)
         if pro:
             query = query.filter(FinancialMetric.edinet_code.notin_(pro))
-    # 財務が外貨建ての社（#1507）は数字の単位が合わないので、どの切り替えでも含めない。
-    foreign = foreign_currency_codes(db)
-    if foreign:
-        query = query.filter(FinancialMetric.edinet_code.notin_(foreign))
+    # 財務が外貨建ての社（#1507）と、分割・併合の後で過去の株価が直っていない社（#1623）は、PER などの数字が
+    # 正しくないので、どの切り替えでも含めない。
+    wrong = foreign_currency_codes(db) | unadjusted_splits(db).keys()
+    if wrong:
+        query = query.filter(FinancialMetric.edinet_code.notin_(wrong))
     if req.year:
         query = query.filter(FinancialMetric.year == req.year)
     if req.industry:

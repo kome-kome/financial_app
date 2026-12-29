@@ -380,7 +380,7 @@ class SellRankingPlugin(AnalysisPlugin):
 
         from database import (FOREIGN_CURRENCY_REPORTERS, FinancialMetric, StockPriceWeekly,
                               get_producer_asof, get_producer_saved, iso_week_start,
-                              latest_year_subq, tradable_filters)
+                              latest_year_subq, tradable_filters, unadjusted_splits)
 
         inp = read_holdings_input(params["holdings"])
         holdings, invalid = inp["holdings"], inp["invalid"]
@@ -401,7 +401,9 @@ class SellRankingPlugin(AnalysisPlugin):
         mu_available = bool(mu_scores)
         # 財務が外貨建ての社の予測は、ドルの数字を円として作った値なので使わない（#1507）。保有は一覧に残し、
         # 予測が無い社と同じ「データ不足」にする。S2 の予測も下で同じく除く
-        mu_scores = {ec: v for ec, v in mu_scores.items() if ec not in FOREIGN_CURRENCY_REPORTERS}
+        # 分割・併合の後で過去の株価が直っていない社（#1623）も、予測が正しくないので同じ扱いにする
+        unusable = FOREIGN_CURRENCY_REPORTERS.keys() | unadjusted_splits(db).keys()
+        mu_scores = {ec: v for ec, v in mu_scores.items() if ec not in unusable}
         # μ̂ の as-of（代表値=中央値・最古・古い銘柄数）。μ̂ は銘柄ごとに「その銘柄の最終週次バー」
         # 時点なので 1 個の日付には潰れない（Issue #417）。
         mu_asof = get_producer_asof(db, MU_SOURCE) if mu_available else None
@@ -478,7 +480,7 @@ class SellRankingPlugin(AnalysisPlugin):
             from database import get_sell_quantile_scores
             s2 = get_sell_quantile_scores(db)
             s2 = {**s2, "q20": {ec: v for ec, v in (s2.get("q20") or {}).items()
-                                if ec not in FOREIGN_CURRENCY_REPORTERS}}
+                                if ec not in unusable}}
         keys, key_source, key_fallback = choose_sell_keys(
             SELL_KEY_SOURCE, {c: s["mu"] for c, s in by_code.items()},
             {c: s["edinet_code"] for c, s in by_code.items()}, s2,

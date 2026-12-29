@@ -2286,17 +2286,21 @@ function _showUntradableNote(tabId, d) {
   const n = ex ? (ex.delisted || 0) + (ex.stale || 0) + (ex.illiquid || 0) + (ex.pro_market || 0) : 0;
   // 財務が外貨建ての社（#1507）は買える社なので、「今買えない」とは分けて数える
   const nForeign = ex ? (ex.foreign_currency || 0) : 0;
-  if (!ex || (!n && !nForeign && !ex.fallback)) { note.classList.add('hidden'); note.textContent = ''; return; }
+  // 分割・併合の後で過去の株価が直っていない社（#1623）も買える社。直れば次の夜の計算で戻る
+  const nSplit = ex ? (ex.unadjusted_split || 0) : 0;
+  if (!ex || (!n && !nForeign && !nSplit && !ex.fallback)) { note.classList.add('hidden'); note.textContent = ''; return; }
   if (ex.fallback) {
     note.style.borderLeftColor = 'var(--status-warn)';
-    note.textContent = `今買える社が1社も残らないため、上場廃止・価格停止・値付きなし・TOKYO PRO Market・財務が外貨建ての社（${n + nForeign} 社）も含めて全社を表示しています。`
+    note.textContent = `今買える社が1社も残らないため、上場廃止・価格停止・値付きなし・TOKYO PRO Market・財務が外貨建ての社・分割や併合の後で株価が直っていない社（${n + nForeign + nSplit} 社）も含めて全社を表示しています。`
       + '価格収集が止まっていないか確認してください。';
   } else {
     note.style.borderLeftColor = '';
     const gone = n ? `今買えない ${n} 社（上場廃止 ${ex.delisted || 0} 社・価格停止 ${ex.stale || 0} 社・値付きなし ${ex.illiquid || 0} 社・TOKYO PRO Market ${ex.pro_market || 0} 社）を結果から外しました。`
       + '株価が止まった日の予測は、今の社と順位を比べられないためです（予測値の保存と他の画面には影響しません）。' : '';
     const foreign = nForeign ? `財務を外貨で報告する ${nForeign} 社を結果から外しました。円の株価と単位が合わず、予測が正しくないためです。` : '';
-    note.textContent = gone + foreign;
+    const split = nSplit ? `株式の分割・併合の後で、過去の株価がまだ直っていない ${nSplit} 社を結果から外しました。`
+      + '値動きと割安さを正しく計算できないためです。株価を直すと、次の夜の計算で戻ります。' : '';
+    note.textContent = gone + foreign + split;
   }
   note.classList.remove('hidden');
 }

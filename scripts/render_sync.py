@@ -196,12 +196,12 @@ REPLICA_PLAN: dict[str, Replica] = {
     "xbrl_raw_documents": Replica(MODE_SKIP, note="Render は読まない（0行・再取得元は EDINET）"),
 }
 
-# `app_settings` のうち写すキー（Render の鮮度表示と weekly の世代印が読むもの）。
+# `app_settings` のうち写すキー（Render の鮮度表示と weekly の世代印、買い候補から外す社の一覧（#1623）が読むもの）。
 # `plugin_last_run_min:` は `routers/analysis.LAST_RUN_KEY_PREFIX` の値（ここから routers を
 # import すると api ごと読み込むので値で持ち、`tests/test_render_sync.py` が同値を照合する）。
 _FOOTPRINT_SUFFIXES = ("_last_run", "_last_success")
 _FOOTPRINT_PREFIXES = ("plugin_last_run_min:", tuning_cycle.STATE_KEY_PREFIX)
-_FOOTPRINT_KEYS = frozenset({weekly_price_cache.GENERATION_KEY})
+_FOOTPRINT_KEYS = frozenset({weekly_price_cache.GENERATION_KEY, database.KEY_UNADJUSTED_SPLITS})
 
 # 同期自身の足跡。ローカルから写さず、照合が合ったときに `mark_synced` が直接書く。
 # batch_common がローカルへ書くのは同期の**後**なので、写すと Render には常に1回前の時刻が

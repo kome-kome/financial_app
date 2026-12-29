@@ -1714,9 +1714,27 @@ def foreign_currency_codes(db) -> set:
                               .filter(Company.edinet_code.in_(list(FOREIGN_CURRENCY_REPORTERS))).all()}
 
 
+# ── 5f-6c. 分割・併合の後で過去の株価が直っていない社（Issue #1623・ADR-0094）──────────
+# 権利落ちの晩は最新の株価だけが分割後の値になり、修復（人がコマンドで行う）までは、大きく値下がりした割安な社に
+# 見える（2026-12-29 は 1:10 分割の 7500 が PER 1.18 倍・M-6 の 9 位）。直るまで候補・絞り込み・月初の写しに出さない。
+
+def unadjusted_splits(db) -> dict:
+    """夜間の検知が残した社と比 `{edinet_code: 公式 ÷ DB}`（1:2 分割なら 0.5）。まだ残していなければ空。
+
+    **読めなければ送出する**（`stale_price_codes` と同じ）。空に倒すと、除外が黙って無効になる。
+    """
+    raw = get_setting(db, KEY_UNADJUSTED_SPLITS)
+    if raw is None:
+        return {}
+    found = json.loads(raw)
+    if not isinstance(found, dict):
+        raise ValueError(f"app_settings.{KEY_UNADJUSTED_SPLITS} の書式が不正（社ごとの比の表ではない）")
+    return {ec: float(ratio) for ec, ratio in found.items()}
+
+
 def tradable_filters(db, *, is_active=None, edinet_code=None, include_pro_market: bool = False) -> list:
     """「買える銘柄」の WHERE 条件（#315 の上場廃止除外 ＋ #605 の価格停止除外 ＋ #1471 の値付きなし除外
-    ＋ #1472 の TOKYO PRO Market 除外 ＋ #1507 の財務が外貨建ての社の除外）。
+    ＋ #1472 の TOKYO PRO Market 除外 ＋ #1507 の財務が外貨建ての社の除外 ＋ #1623 の株価が未調整の社の除外）。
 
     **推奨・ギャップ・ネットキャッシュ・売却ランキングの4経路が必ずこれを共有する。**
     1箇所だけ直すと「推奨には出ないが売却候補には出る」状態になる。
@@ -1736,12 +1754,14 @@ def tradable_filters(db, *, is_active=None, edinet_code=None, include_pro_market
     含める」）。**計算の母集団（sector_ols の当日回帰・代表 as-of・標準化基準）は既定のまま呼ぶ**——
     買えない社の株価で係数を作らない。オンでも値付きなし・価格停止・廃止の除外は効いたまま。
 
-    財務が外貨建ての社（#1507）は**買えるが数字の単位が合わない**ので、切り替え無しで常に外す。
+    財務が外貨建ての社（#1507）と、分割・併合の後で過去の株価が直っていない社（#1623）は**買えるが数字が
+    正しくない**ので、切り替え無しで常に外す。後者は、直して検知が消えた晩に戻る。
     """
     is_active = FinancialMetric.is_active if is_active is None else is_active
     edinet_code = FinancialMetric.edinet_code if edinet_code is None else edinet_code
     conds = [is_active.isnot(False)]
-    codes = stale_price_codes(db) | illiquid_price_codes(db) | foreign_currency_codes(db)
+    codes = (stale_price_codes(db) | illiquid_price_codes(db) | foreign_currency_codes(db)
+             | unadjusted_splits(db).keys())
     if not include_pro_market:
         codes |= pro_market_codes(db)
     if codes:
@@ -1765,8 +1785,8 @@ def non_tradable_codes(db) -> set:
 
 
 def non_tradable_breakdown(db) -> dict:
-    """`non_tradable_codes` を理由別に分ける（#806・#1471・#1472・#1507）。
-    `{"delisted", "stale", "illiquid", "pro_market", "foreign_currency"}` の各 set。
+    """`non_tradable_codes` を理由別に分ける（#806・#1471・#1472・#1507・#1623）。
+    `{"delisted", "stale", "illiquid", "pro_market", "unadjusted_split", "foreign_currency"}` の各 set。
 
     分析タブが「何社をなぜ外したか」を1行で出すために使う。**どれに入るかを決めるのは
     `non_tradable_codes` だけ**で、ここは理由の札を付けるだけ（判定を書き写さない）。
@@ -1774,21 +1794,24 @@ def non_tradable_breakdown(db) -> dict:
 
     廃止社のほとんどは価格も止まっているので、上場廃止（`is_active=False`）を優先し、次に価格停止
     （`is_active` が立ったまま最終株価日が古い＝廃止の追随待ち・#605）、値付きなし（行はあるが
-    売買が成立していない・#1471）、TOKYO PRO Market（#1472）、残りを財務が外貨建ての社（#1507）とする。
+    売買が成立していない・#1471）、TOKYO PRO Market（#1472）、分割・併合の後で株価が直っていない社（#1623）、
+    残りを財務が外貨建ての社（#1507）とする。
     二重に数えると内訳の和が除外数と合わない。
     除外対象が無ければ追加の問い合わせをしない。
     """
     codes = non_tradable_codes(db)
     if not codes:
         return {"delisted": set(), "stale": set(), "illiquid": set(), "pro_market": set(),
-                "foreign_currency": set()}
+                "unadjusted_split": set(), "foreign_currency": set()}
     delisted = {ec for (ec,) in db.query(Company.edinet_code)
                                   .filter(Company.is_active.is_(False)).all() if ec} & codes
     stale = (stale_price_codes(db) & codes) - delisted
     illiquid = (illiquid_price_codes(db) & codes) - delisted - stale
     pro_market = (pro_market_codes(db) & codes) - delisted - stale - illiquid
+    unadjusted = (unadjusted_splits(db).keys() & codes) - delisted - stale - illiquid - pro_market
     return {"delisted": delisted, "stale": stale, "illiquid": illiquid, "pro_market": pro_market,
-            "foreign_currency": codes - delisted - stale - illiquid - pro_market}
+            "unadjusted_split": unadjusted,
+            "foreign_currency": codes - delisted - stale - illiquid - pro_market - unadjusted}
 
 
 # ── 5f-7. 12か月でない決算（決算期変更・Issue #1473）──────────────────────────────
@@ -2071,6 +2094,11 @@ KEY_YAHOO_SCALE_REJECTIONS = "yahoo_scale_rejections"
 # なので、12 週遅れの `AdjFactor` を待たずに分割の倍率が分かる。書き手は毎晩の catchup、読み手は台帳
 # （`corporate_actions.load_pending_adjustments`）だけ。
 KEY_JQUANTS_PENDING_ADJ = "jquants_pending_adj"
+
+# 分割・併合の後で過去の株価が直っていないと検知した社（JSON `{edinet_code: 公式 ÷ DB の比}`・#1623・ADR-0094）。
+# 書き手は夜間の検知（`collector_prices.record_unadjusted_splits`・成功した晩だけ丸ごと置き換える）、読み手は
+# `unadjusted_splits`。Render にも写す（`render_sync._FOOTPRINT_KEYS`）。
+KEY_UNADJUSTED_SPLITS = "unadjusted_splits"
 
 # 財務を外貨で報告する社の、最新の決算の通貨（JSON・#1528）。登録表 `FOREIGN_CURRENCY_REPORTERS` と毎晩比べるための
 # 記録で、分析の対象から外す判断には使わない。書き手も読み手も `collector_financials`（通期と半期の収集・夜間の照合）。
