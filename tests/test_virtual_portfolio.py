@@ -110,6 +110,43 @@ class TestReviewWindow:
         assert not re.search(r"\d+・\d+・\d+・\d+ 月の末", text), "期間の長さが分からない古い書き方"
 
 
+class TestWhichPathIsClosestToTheRealReview:
+    """実際の見直しに時期がいちばん近い本（内訳の説明に書いた月・#1612）。"""
+
+    @staticmethod
+    def _closest(copied_on):
+        """2027〜2031 年の見直しごとに、売買した日がいちばん近い本と、その差（日）・次に近い本との差（日）。"""
+        weeks = _weeks("2026-12-28", n=290)
+        prices, bench = V.Prices(_flat(ECS[:V.TOP_K], weeks)), _bench(weeks)
+        scores = {ec: 1.0 for ec in ECS[:V.TOP_K]}
+        days = {}
+        for path in range(V.N_PATHS):
+            months = V.path_months(path, "2032-03")
+            snaps = {ym: _snap(f"{ym}-{copied_on:02d}", scores) for ym in months}
+            days[path] = [date.fromisoformat(r["day"]) for r in V.plan_path(months, snaps, prices, bench, weeks, V.LEGS)]
+        out, w = [], V.review_window(date(2027, 1, 4))
+        while w["start"].year < 2032:
+            gap = {p: min(max((w["start"] - d).days, (d - w["end"]).days, 0) for d in ds) for p, ds in days.items()}
+            near = sorted(gap, key=gap.get)
+            out.append((near[0], gap[near[0]], gap[near[1]]))
+            w = V.review_window(w["end"] + timedelta(days=1))
+        return out
+
+    @pytest.mark.parametrize("copied_on", [1, 4])       # 写しは月初の夜。遅れて数日後になることもある
+    def test_the_same_path_is_closest_every_time(self, copied_on):
+        rows = self._closest(copied_on)
+        assert len(rows) == 20                          # 5 年 × 年 4 回
+        assert {r[0] for r in rows} == {2}
+        assert max(r[1] for r in rows) <= 7             # 見直しの期間から 1 週間以内に売買している
+        assert min(r[2] for r in rows) >= 14            # ほかの本は 2 週間以上離れている
+
+    @pytest.mark.parametrize("path", ["templates/analysis.html", "templates/guide.html"])
+    def test_the_screens_name_that_path(self, path):
+        text = (Path(__file__).resolve().parent.parent / path).read_text(encoding="utf-8")
+        y, m = V.add_months(V.START_MONTH, self._closest(1)[0][0]).split("-")
+        assert f"実際の見直しの時期にいちばん近いのは、{int(y)} 年 {int(m)} 月に始めた本" in text
+
+
 class TestNoLookAhead:
     def test_buys_at_the_first_week_end_after_the_copy(self):
         weeks = _weeks()
