@@ -573,7 +573,7 @@ Yahoo は TOB 後のスクイーズアウトの株式併合を split として�
 | 書き手 | 基準 | 段差があったとき |
 |---|---|---|
 | gap-fill（夜間） | `latest_prices`（日次の最終行・無ければ週次） | **離れたバーだけ**捨てる（`scale_keep_mask`）。基準の無い社は応答内に段差があれば全部捨てる |
-| `backfill_weekly_history_yahoo`（月次） | その社の最古の週次終値（取る範囲の後ろ） | 社ごと書かない |
+| `backfill_weekly_history_yahoo`（月次） | その社の最古の週次終値（取る範囲の最後の日） | 社ごと書かない |
 | `repair_price_scale_breaks`（手動） | `latest_prices` | 社ごと書かない（範囲をまとめて書き換える道具なので一部だけ書かない） |
 
 gap-fill が社ごと捨てないのは、捨てた社は最終日付が進まず毎晩同じ直近数日を取り直すから

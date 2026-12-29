@@ -15,7 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from database import (
     Company, FinancialRecord,
     StockPriceDaily, StockPriceWeekly, DAILY_WINDOW_DAYS,
-    record_prices_batch, trim_daily, latest_prices, prices_on_or_after,
+    iso_week_start, record_prices_batch, trim_daily, latest_prices, prices_on_or_after,
     sync_active_status, db_timeouts,
     get_setting, upsert_setting, KEY_JQUANTS_PENDING_ADJ, KEY_UNADJUSTED_SPLITS, KEY_YAHOO_SCALE_REJECTIONS,
     upsert_jquants_adj_factor_events,
@@ -1513,7 +1513,7 @@ async def backfill_weekly_history_yahoo(
     ストレージ安全性: 1社処理ごとに record_prices_batch(trim=True) を呼び、daily を保持窓
     （DAILY_WINDOW_DAYS）以外は都度 trim する。これにより 5年×全社の daily が同時展開して
     Supabase Free 500MB を超えるのを防ぐ。weekly は古い daily から再集約済みのため情報損失なし。
-    既存 weekly 行は ON CONFLICT UPDATE で同値上書き（破壊なし）。
+    既存 weekly 行のうち触るのは、つなぎ目の週（その社の最古の週）だけ。
     J-Quants カバー外の過去も Yahoo で取得でき、GitHub Actions（Azure IP）から動作する。
 
     `only`（edinet_code のリスト）を渡すとその社だけに絞る（#555）。用途は
@@ -1553,7 +1553,9 @@ async def backfill_weekly_history_yahoo(
         if oldest is None:
             d_to = today
         elif oldest > floor_str:
-            d_to = date.fromisoformat(oldest) - timedelta(days=1)
+            # 最古の日（＝その週の最終営業日）まで取る。前日で切ると、つなぎ目の週を月〜木だけで
+            # 作り直し、金曜の終値を持つ行を木曜の値で上書きする（#1624）
+            d_to = date.fromisoformat(oldest)
         else:
             continue  # 既に years_back 以上カバー済み
         to_fetch.append((sec_code, edinet_code, d_to.strftime("%Y%m%d"), yahoo_suffix))
@@ -1563,7 +1565,7 @@ async def backfill_weekly_history_yahoo(
         log.info(f"backfill_weekly_history_yahoo: 全社 {years_back}年以上カバー済み（対象なし）")
         return {"skipped": True, "reason": "already_covered", "companies": 0}
 
-    # 取ってくる範囲のすぐ後ろにある DB の最古の週次終値（#765）。Yahoo が株式併合を split と
+    # 取ってくる範囲の最後の日の、DB の週次終値（#765）。Yahoo が株式併合を split と
     # して持つと過去側が比率倍で返り、DB の既存の週との境目に取引では起こりえない段差ができる。
     # この経路は範囲をまとめて書くので、段差があれば**その社は丸ごと書かない**（一部だけ書くと
     # 単位が混ざる）。
@@ -1589,6 +1591,10 @@ async def backfill_weekly_history_yahoo(
             if brk is not None:
                 scale_rejected.append({"edinet_code": edinet_code, **brk})
                 records = []
+            # Yahoo が最古の日を返さなければ、つなぎ目の週は DB の行を残す（上と同じ理由）
+            seam = min_week.get(edinet_code)
+            if seam and all(r["trade_date"] != seam for r in records):
+                records = [r for r in records if iso_week_start(r["trade_date"]) != iso_week_start(seam)]
             if records:
                 try:
                     # 1社ごとに trim=True：daily を都度 trim して保持窓外の過去を残さない
