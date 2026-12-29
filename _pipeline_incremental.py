@@ -24,7 +24,7 @@ from collector_prices import (
     local_exchange_step_log_line,
     scale_rejection_log_line, scale_step_log_line,
     scan_local_exchange_steps, scan_price_scale_steps,
-    scan_unadjusted_corporate_actions, unadjusted_split_log_line,
+    record_unadjusted_splits, scan_unadjusted_corporate_actions, unadjusted_split_log_line,
 )
 from corporate_actions import build_ledger, rebuild_split_adjustment_factors
 from ttm_composite import rebuild_ttm_financial_records
@@ -257,8 +257,11 @@ async def main():
         # 過去の行を自動で調整する経路は無い（手で回す修復だけ）。上の走査は 100 倍以上しか見ないので、
         # 2〜10 倍の分割・併合は鳴らない（2026-11-16 に 61 社が 7 週残っていた）。公式 AdjC と比が分割の
         # 比にそろう社だけを数える（形だけでは選ばない）。状態を持たない＝直すまで毎晩出る。直さない。
+        # 見つけた社は一覧に残し、直るまで買い候補と月初の写しから外す（#1623）。失敗した晩は前の晩の一覧のまま。
         try:
-            log(f"  {unadjusted_split_log_line(await scan_unadjusted_corporate_actions(db4))}")
+            unadjusted = await scan_unadjusted_corporate_actions(db4)
+            record_unadjusted_splits(db4, unadjusted)
+            log(f"  {unadjusted_split_log_line(unadjusted)}")
         except Exception as e:
             db4.rollback()
             log(f"  未調整の分割・併合の検知に失敗（継続します）: {type(e).__name__}: {e}")

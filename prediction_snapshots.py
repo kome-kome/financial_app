@@ -280,8 +280,11 @@ def snapshot_month(db, *, today: date, code_version: Optional[str], preprocess_v
     1 つの源の失敗で他を止めない。表は書き込み側でも `checkfirst` で作る——`init_db()` は API の
     起動時にしか走らないので、表を足した直後の夜間バッチが「表が無い」で落ちるのを防ぐ（既存の表には
     触らない・前例は `scripts/backfill_adj_factor_events.py`）。
+
+    分割・併合の後で過去の株価が直っていない社（#1623・ADR-0094）は、どの源でも載せない。画面では買わない社を、
+    仮想運用（写しのとおりに買う計算）だけが買うことになるため。一覧を読めなければ写さず、翌晩また試す。
     """
-    from database import PredictionSnapshot, _is_local, insert_prediction_snapshots
+    from database import PredictionSnapshot, _is_local, insert_prediction_snapshots, unadjusted_splits
 
     if not (_is_local if is_local is None else is_local):
         return {s: (STATUS_NOT_LOCAL, "接続先がローカルではないので写さない") for s in sources}
@@ -309,16 +312,18 @@ def snapshot_month(db, *, today: date, code_version: Optional[str], preprocess_v
             if all(r[col] is None for r in rows):
                 out[source] = (STATUS_ERROR, f"{len(rows)} 社の行があるのに {col} が全部空（読み方の誤り）")
                 continue
+            broken = unadjusted_splits(db).keys() & {r["edinet_code"] for r in rows}
             payload = [dict(row, snapshot_date=snapshot_date, source=source,
                             code_version=code_version, preprocess_version=preprocess_version)
-                       for row in rows]
+                       for row in rows if row["edinet_code"] not in broken]
             insert_prediction_snapshots(db, payload)
             got = _count(db, source, snapshot_date)
             if got != len(payload):
                 raise SnapshotError(f"{len(payload)} 行を書いたはずが DB には {got} 行")
             asof = sorted({r["data_asof"] for r in rows if r["data_asof"]})
             out[source] = (STATUS_WROTE, f"{got} 行（data_asof {asof[0] if asof else '不明'}"
-                                         f"{'〜' + asof[-1] if len(asof) > 1 else ''}）")
+                                         f"{'〜' + asof[-1] if len(asof) > 1 else ''}）"
+                                         + (f"・株価が未調整の {len(broken)} 社を除く" if broken else ""))
         except Exception as e:   # noqa: BLE001 — 1 つの源の失敗で他を止めない
             db.rollback()
             out[source] = (STATUS_ERROR, f"{type(e).__name__}: {e}")

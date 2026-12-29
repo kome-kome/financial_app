@@ -594,7 +594,9 @@ Phase 4 の末尾では、書き手によらず株価表そのもの（日次＝
 `WITHHELD_OFFICIAL_ADJUSTMENTS` と `collector_utils.PRICE_BREAK_ACCEPTED` の社は除いて数だけ出す。書式は
 `unadjusted_split_log_line` が唯一の源で、`check_nightly_collect` の警告の種類 `unadjusted_splits` になる。
 **直さない**（直すのは人が `collector.py --repair-price-breaks --persist` で行う・GOTCHAS「株価のスケール（1）」）。
-失敗（J-Quants のキーが無い・応答の異常）は握って「検知に失敗」と出し、収集は続ける。
+失敗（J-Quants のキーが無い・応答の異常・1 社も突合できない）は握って「検知に失敗」と出し、収集は続ける。
+**見つけた社は、直るまで買い候補と月初の写しから外す**（#1623・ADR-0094）。成功した晩だけ `record_unadjusted_splits` が
+`app_settings.unadjusted_splits` を丸ごと置き換え、`database.unadjusted_splits` が読む（Render にも写す）。
 
 札証・福証だけに上場する社（`companies.yahoo_suffix` のある社）は J-Quants が行を返さず、上の突合に出ない。そこで
 日次の終値だけを読み、前の取引日から 1.4 倍以上（か 1/1.4 以下）跳んで 3 本以内に戻らない段差を数える
@@ -757,7 +759,7 @@ sequenceDiagram
 
     Note over API,DB: 各企業の「最新年度」レコードのみを対象にサブクエリで絞り込む<br/>派生指標フィルタ（ROE・営業利益率等）は financial_metrics VIEW を対象にする
     Note over API,DB: 既定は廃止社を外す（is_active IS NOT FALSE・#801）。tradable_filters は使わない<br/>＝価格停止の判定は今日基準なので、Render の写しの同期が止まって古くなると株価を持つ全社が「停止」になり結果が空になる<br/>画面の「廃止社も含める」で include_delisted:true、結果の廃止社には「廃止」タグ
-    Note over API,DB: 値付きなし（#1471・廃止社も含めるときは外さない）、TOKYO PRO Market（#1472・画面で含められる）、財務が外貨建ての社（#1507・常に）も外す
+    Note over API,DB: 値付きなし（#1471・廃止社も含めるときは外さない）、TOKYO PRO Market（#1472・画面で含められる）、財務が外貨建ての社（#1507・常に）、分割・併合の後で株価が直っていない社（#1623・常に）も外す
     API  ->> DB  : SELECT 表と CSV が読む列だけ（SCREEN_COLUMNS） FROM financial_metrics m<br/>JOIN (SELECT edinet_code, MAX(year) FROM financial_records WHERE period_type='annual') subq<br/>WHERE m.is_active IS NOT FALSE AND [各条件フィルタ]<br/>ORDER BY m.market_cap DESC NULLS LAST, m.edinet_code<br/>（件数で切らない＝切ると、画面の並べ替えの上位が黙って抜ける・#1542）
     DB  -->> API : 条件に合致した全社
 

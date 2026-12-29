@@ -102,6 +102,7 @@
 | [0091](0091-morning-verdict-follows-the-trade-candidates.md) | **朝の判定は、売買候補の元データが新しいかを見る**——「買ってよい」とは言わず、見直しの時期かどうかを別の行で出す | #1539 | accepted（2026-12-23） |
 | [0092](0092-a-new-yardstick-reopens-every-model-once.md) | **関門に使う評価の物差しが変わったら、全モデルを 1 回だけ測り直す**——状態は変えず、審査へ進めてよいかだけを見る | #1581, #1583 | accepted（2026-12-25・計測は #1573 の決着後） |
 | [0093](0093-outside-ideas-are-capped-and-pass-probation.md) | **調査で見つけた新しい手法は、12 か月に 4 本まで事前登録して測り、見習いを経てから使う**——過去の成績で合格しただけでは売買に入れない | — | accepted（2026-12-27） |
+| [0094](0094-unrepaired-splits-leave-the-candidates-and-the-monthly-copy.md) | **分割・併合の後で過去の株価が直っていない社は、直るまで買い候補と月初の写しに載せない**——検知に失敗した晩は前の晩の一覧のまま | #1623 | accepted（2026-12-29） |
 
 ## 運用
 

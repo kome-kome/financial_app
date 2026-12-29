@@ -81,7 +81,7 @@ class TestTradableFilters:
     def test_breakdown_is_disjoint_and_sums_to_the_excluded_set(self, seeded):
         why = non_tradable_breakdown(seeded)
         assert why == {"delisted": {"E92003"}, "stale": set(), "illiquid": set(),
-                       "pro_market": {"E92004"}, "foreign_currency": {FOREIGN}}
+                       "pro_market": {"E92004"}, "unadjusted_split": set(), "foreign_currency": {FOREIGN}}
         assert set().union(*why.values()) == non_tradable_codes(seeded)
         assert sum(len(v) for v in why.values()) == len(non_tradable_codes(seeded))
 

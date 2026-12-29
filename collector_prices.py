@@ -17,7 +17,7 @@ from database import (
     StockPriceDaily, StockPriceWeekly, DAILY_WINDOW_DAYS,
     record_prices_batch, trim_daily, latest_prices, prices_on_or_after,
     sync_active_status, db_timeouts,
-    get_setting, upsert_setting, KEY_JQUANTS_PENDING_ADJ, KEY_YAHOO_SCALE_REJECTIONS,
+    get_setting, upsert_setting, KEY_JQUANTS_PENDING_ADJ, KEY_UNADJUSTED_SPLITS, KEY_YAHOO_SCALE_REJECTIONS,
     upsert_jquants_adj_factor_events,
 )
 
@@ -2028,13 +2028,28 @@ async def scan_unadjusted_corporate_actions(db, api_key: Optional[str] = None, *
 
     直前に catchup が J-Quants を叩いているので、最初の問い合わせの前に `JQUANTS_RATE_SLEEP` 待つ
     （キーが無ければ待たずに落とす＝夜間は握って「検知に失敗」と出す）。
+
+    **1 社も突合できなければ失敗にする**（#1623）。突合日が全部 429 で取れないと段差は 0 件になり、そのまま返すと
+    「0 社」が一覧（`record_unadjusted_splits`）を空にして、直っていない社が候補へ戻る。
     """
     api_key = api_key or os.environ.get("JQUANTS_API_KEY", "")
     if not api_key:
         raise RuntimeError("環境変数 JQUANTS_API_KEY が未設定です")
     if JQUANTS_RATE_SLEEP > 0:
         await asyncio.sleep(JQUANTS_RATE_SLEEP)
-    return classify_unadjusted_breaks(await detect_price_scale_breaks(db, api_key, months=months))
+    found = await detect_price_scale_breaks(db, api_key, months=months)
+    if not found["compared"]:
+        raise RuntimeError(f"公式の株価と 1 社も突合できなかった（突合日 {len(found['probe_dates'])}日）")
+    return classify_unadjusted_breaks(found)
+
+
+def record_unadjusted_splits(db, res: dict) -> None:
+    """検知した社の一覧を丸ごと置き換えて残す（#1623・読み手は `database.unadjusted_splits`）。
+
+    呼ぶのは検知に成功した晩だけ。失敗した晩は前の晩の一覧が残り、直っていない社は外れたままになる。
+    """
+    upsert_setting(db, KEY_UNADJUSTED_SPLITS,
+                   json.dumps({c["edinet_code"]: c["canonical"] for c in res["companies"]}))
 
 
 def unadjusted_split_log_line(res: dict) -> str:

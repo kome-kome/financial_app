@@ -41,7 +41,7 @@ from sqlalchemy import func
 
 import corporate_actions as CA
 from database import (
-    FinancialMetric, JQuantsAdjFactorEvent, StatementDisclosure, period_months_from_days,
+    FinancialMetric, JQuantsAdjFactorEvent, StatementDisclosure, period_months_from_days, unadjusted_splits,
 )
 
 DIV_RISE_RATIO = 1.5                     # 前の期のこの倍率以上なら「増配」。目安であって検証した線ではない
@@ -284,7 +284,15 @@ def _check_forecast(annuals: list, disclosures: Iterable, sp: Splits) -> tuple:
     return tags, "".join(parts)
 
 
-def _check_split(now: Annual, prev: Optional[Annual], sp: Splits) -> tuple:
+def _check_split(now: Annual, prev: Optional[Annual], sp: Splits, unadjusted: Optional[float] = None) -> tuple:
+    if unadjusted is not None:
+        key = "split" if unadjusted < 1 else "consolidation"
+        word = TAGS[key]["label"]
+        text = (f"{_ratio(1 / unadjusted)}があったとみていますが、過去の株価がまだ直っていません（毎晩の照合で、公式の"
+                f"株価と比が合いません）。直るまでは予測・PER・PBR が正しくないので、買い候補と銘柄の絞り込みから外しています。"
+                f"{word}の比率と日付を、{ASK}")
+        tags, known = _check_split(now, prev, sp) if sp.key else ([], "")
+        return [key, *tags], text + known
     if sp.key is None:
         which = "前の期末" if prev else "最新の期末"
         return [], f"{which}（{(prev or now).period_end}）より後に、分割・併合の記録はありません。"
@@ -304,15 +312,20 @@ def _check_split(now: Annual, prev: Optional[Annual], sp: Splits) -> tuple:
     return [sp.key], what + state + ask
 
 
-def evaluate(annuals: list, disclosures: Iterable, splits: Iterable = ()) -> dict:
-    """1 社ぶんの 3 行（`items`）と印（`tags`）。`annuals` は期末日の古い順（新しい方から 3 期あれば足りる）。"""
+def evaluate(annuals: list, disclosures: Iterable, splits: Iterable = (), *,
+             unadjusted: Optional[float] = None) -> dict:
+    """1 社ぶんの 3 行（`items`）と印（`tags`）。`annuals` は期末日の古い順（新しい方から 3 期あれば足りる）。
+
+    `unadjusted` は、過去の株価が直っていないと検知した社だけに渡す「公式 ÷ DB」の比（#1623）。公式の記録
+    （`splits`）は約 12 週遅れるので、それだけを見ると権利落ちの晩に「記録はありません」と出る。
+    """
     now, prev = annuals[-1], annuals[-2] if len(annuals) > 1 else None
     sp = _find_splits(now, prev, splits)
     items, notes = [], {}
     for key, title, (tags, text) in (
             ("dividend", "特別配当・記念配当", _check_dividend(annuals, sp)),
             ("forecast", "減配・赤字の見込み", _check_forecast(annuals, disclosures, sp)),
-            ("split", "分割・併合", _check_split(now, prev, sp))):
+            ("split", "分割・併合", _check_split(now, prev, sp, unadjusted))):
         levels = {TAGS[t]["level"] for t in tags}
         level = STOP if STOP in levels else CHECK if levels else OK
         items.append({"key": key, "title": title, "level": level, "label": LEVEL_LABELS[level], "text": text})
@@ -340,13 +353,14 @@ def load(db, codes: Iterable[str]) -> dict:
     official: dict = {}
     for ec, day, f in db.query(J.edinet_code, J.event_date, J.adj_factor).filter(J.edinet_code.in_(codes)):
         official.setdefault(ec, {})[str(day)[:10]] = f
+    unadjusted = unadjusted_splits(db)
     out = {}
     for ec, rows in annuals.items():
         events = official.get(ec, {})
         for day, *_ in CA.withheld_official_events(ec, list(events.items())):     # 新株予約権の割当など、分割でないもの
             del events[day]
         events.update({day: f for day, f, *_ in CA.REGISTERED_SPLITS.get(ec, ())})   # 札証・福証は公式の表に無い
-        out[ec] = evaluate(rows[-3:], disclosures.get(ec, []), events.items())
+        out[ec] = evaluate(rows[-3:], disclosures.get(ec, []), events.items(), unadjusted=unadjusted.get(ec))
     return out
 
 

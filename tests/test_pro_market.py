@@ -73,7 +73,7 @@ class TestTradableFilters:
         seed(db, make_price, make_company, make_metric)
         assert non_tradable_breakdown(db) == {"delisted": set(), "stale": set(),
                                               "illiquid": {"E91003"}, "pro_market": {"E91002"},
-                                              "foreign_currency": set()}
+                                              "unadjusted_split": set(), "foreign_currency": set()}
 
 
 class TestOnlyDisplayPathsPassTheSwitch:
