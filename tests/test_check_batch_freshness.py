@@ -99,7 +99,8 @@ def settings(monkeypatch, tmp_path):
     # 「テストが本物の DB へ届きかけた」印でしかなく、判定の検証にはならない。既定は
     # 「全部健全」で、固着を試すテストは snap["producers"] を自分で組む。
     monkeypatch.setattr(cbf, "collect_producers",
-                        lambda db, now: _producers(FRESH_PRODUCERS, now))
+                        lambda db, now, read=None: (bf.collect_producers(db, now, read=read) if read
+                                                    else _producers(FRESH_PRODUCERS, now)))
     return store
 
 
@@ -1526,3 +1527,137 @@ class TestWatchdogSuccessFootprint:
         before = settings[cbf.KEY_LAST_SUCCESS]
         cbf.main(["--now", NOW.isoformat()])
         assert settings[cbf.KEY_LAST_SUCCESS] == before
+
+
+BLOCK = "アプリケーション制御ポリシーによってこのファイルがブロックされました。"
+
+
+class TestBlockedDatabaseIsReadThroughWsl:
+    """Windows に `psycopg2` を止められた晩は、DB の読み書きだけを WSL2 に頼む（#1605・ADR-0080）。
+
+    2026-12-27 の晩は「DB を読めない」としか言えず、足跡も書けなかったので、翌晩「watchdog 自身が
+    走っていなかった」（#1617）まで誤って起票した。
+    """
+
+    @pytest.fixture
+    def blocked(self, settings, monkeypatch, capsys):
+        """Windows の側は遮断・WSL2 の側は本物の `--read-db` を同じプロセスで呼ぶ。"""
+        def refuse():
+            raise ImportError(f"DLL load failed while importing _psycopg: {BLOCK}")
+
+        monkeypatch.setattr(cbf.bc.jax_import_guard, "block_message", lambda: BLOCK)
+        monkeypatch.setattr(cbf, "_open_session", refuse)
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            assert argv[0] == "wsl.exe", f"WSL2 以外を起動した: {argv}"
+            calls.append(list(argv))
+            args = cbf.bc.wsl_argv(())
+            capsys.readouterr()
+            with monkeypatch.context() as m:
+                m.setattr(cbf, "_open_session", lambda: _FakeDB())
+                code = cbf.main(list(argv[len(args) + 2:]))          # `-m scripts.check_batch_freshness` の後ろ
+            out = capsys.readouterr().out
+            return subprocess.CompletedProcess(argv, code, stdout=f"noise\n{out}[egress] summary\n", stderr="")
+
+        monkeypatch.setattr(cbf.subprocess, "run", fake_run)
+        # 成功の足跡は `batch_common` が書く（遮断なら WSL2 から）。ここでは頼んだことだけを見る。
+        self.success = []
+        monkeypatch.setattr(cbf.bc, "record_footprint",
+                            lambda results, run, ok: self.success.append((results, run, ok)))
+        monkeypatch.setattr(cbf, "notify", lambda found, *a, **k: self.filed.extend(found) or [])
+        monkeypatch.setattr(cbf, "close_recovered", lambda *a, **k: [])
+        self.filed = []
+        return calls
+
+    def test_a_blocked_night_is_judged_as_usual(self, settings, blocked, tmp_path):
+        assert cbf.main([]) == 0
+        assert len(blocked) == 1 and self.filed == []
+        log = (tmp_path / "watchdog.log").read_text(encoding="utf-8")
+        assert "DB を読めない:" not in log
+        assert cbf.bc.WSL_RERUN_MARK in log, "黙って切り替えた（日数を数えられない）"
+        assert "接続先: ローカル（financial_app）" in log
+        log.encode("cp932")
+
+    def test_the_verdict_is_the_same_as_on_windows(self, settings, blocked, monkeypatch):
+        """日時・無し・読めない、のどれも WSL2 を通して同じ判定になる。"""
+        ages = {**FRESH_PRODUCERS, M3_LABEL: 90.0, "半期財務（H1）": None}
+
+        def read(db, produced):
+            if produced.label == "JPX 業種マスタ":
+                raise RuntimeError("relation does not exist")
+            days = ages[produced.label]
+            # DB は naive な UTC を返す（ADR-0043）。JSON を通しても 9 時間ずれない
+            return None if days is None else (NOW - timedelta(days=days)).replace(tzinfo=None)
+
+        real = bf.collect_producers
+        monkeypatch.setattr(cbf, "collect_producers", lambda db, now, read_=read, read=None:
+                            real(db, now, read=read or read_))
+        settings[run_nightly.KEY_LAST_RUN] = _iso(48.0)
+        settings[run_backup.KEY_LAST_RUN] = "壊れた値"
+        del settings[run_monthly.KEY_LAST_RUN]
+        native = _snap(settings)
+        native["producers"] = real(_FakeDB(), NOW, read=read)
+
+        snap, error, note = cbf._read_through_wsl(NOW, footprint=False)
+        assert (error, note) == (None, None)
+        assert snap["rows"] == native["rows"]
+        assert snap["producers"] == native["producers"]
+        assert cbf.problems(snap) == cbf.problems(native)
+
+    def test_both_footprints_are_written(self, settings, blocked):
+        before = settings[cbf.KEY_LAST_RUN]
+        assert cbf.main([]) == 0
+        assert settings[cbf.KEY_LAST_RUN] != before                     # 読み取りの側が書く
+        assert self.success == [({}, cbf.KEY_LAST_RUN, cbf.KEY_LAST_SUCCESS)]
+
+    def test_our_own_silence_is_read_before_it_is_overwritten(self, settings, blocked):
+        settings[cbf.KEY_LAST_RUN] = _iso(72.0)
+        assert cbf.main([]) == cbf.EXIT_UNHEALTHY
+        assert [p["title"] for p in self.filed] == [SELF.issue_title]
+
+    @pytest.mark.parametrize("flag", ["--dry-run", "--no-footprint"])
+    def test_a_trial_run_writes_nothing(self, settings, blocked, flag):
+        before = dict(settings)
+        assert cbf.main([flag]) == 0
+        assert settings == before and self.success == []
+        assert "--no-footprint" in blocked[0]
+
+    @pytest.mark.parametrize("flag", ["--dry-run", "--no-footprint"])
+    def test_reading_alone_does_not_write_either(self, settings, flag, capsys):
+        before = dict(settings)
+        assert cbf.main(["--read-db", flag]) == 0
+        assert settings == before
+        assert json.loads(capsys.readouterr().out)["settings"][cbf.KEY_LAST_RUN] == before[cbf.KEY_LAST_RUN]
+
+    def test_another_failure_does_not_start_wsl(self, settings, blocked, monkeypatch):
+        def down():
+            raise RuntimeError("could not connect to server")
+
+        monkeypatch.setattr(cbf, "_open_session", down)
+        assert cbf.main([]) == cbf.EXIT_UNHEALTHY
+        assert blocked == [] and [p["title"] for p in self.filed] == [cbf.DB_ERROR_TITLE]
+
+    @pytest.mark.parametrize("stdout, stderr, code, reason", [
+        ("", "database is down\n[egress] summary job=x\n", 1, "database is down"),
+        ("no json here\n", "", 0, "JSON"),
+        ('{"settings": {}}\n', "", 0, "JSON"),
+    ])
+    def test_a_failure_in_wsl_is_filed_with_both_reasons(self, settings, blocked, monkeypatch,
+                                                         stdout, stderr, code, reason):
+        monkeypatch.setattr(cbf.subprocess, "run", lambda argv, **k: subprocess.CompletedProcess(
+            argv, code, stdout=stdout, stderr=stderr))
+        assert cbf.main([]) == cbf.EXIT_UNHEALTHY
+        assert [p["title"] for p in self.filed] == [cbf.DB_ERROR_TITLE]
+        assert BLOCK in self.filed[0]["message"] and reason in self.filed[0]["message"]
+        assert self.success == []
+
+    def test_an_unwritten_footprint_is_reported(self, settings, blocked, monkeypatch, tmp_path):
+        monkeypatch.setattr(cbf, "record_self", lambda db: "watchdog の足跡を残せなかった: down")
+        cbf.main([])
+        assert "足跡を残せなかった: down" in (tmp_path / "watchdog.log").read_text(encoding="utf-8")
+
+    def test_the_worst_wait_fits_the_task_limit(self):
+        """WSL2 を 2 回（読み取り・成功の足跡）＋ gh の再試行が、タスクの上限を食い尽くさない。"""
+        worst = 2 * cbf.bc.WSL_FOOTPRINT_TIMEOUT_SEC + 2 * cbf.GH_TIMEOUT_SEC + cbf.GH_RETRY_PAUSE_SEC
+        assert worst < cbf.SELF_WINDOW_MIN * 60

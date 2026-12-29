@@ -833,27 +833,37 @@ def record_footprint(results: dict[str, int], key_run: str, key_success: str) ->
             db.close()
 
 
+def run_in_wsl(args: Sequence[str], run=None) -> tuple[Optional[str], Optional[str]]:
+    """WSL2 の venv の python を 1 回呼び、`(標準出力, None)` か `(None, 理由)` を返す。例外は投げない。
+
+    足跡（`_footprint_in_wsl`・#1602）と watchdog の読み取り（`check_batch_freshness --read-db`・#1605）が使う。
+    数秒〜数十秒の DB の読み書き専用で、重い仕事は `Runner.step` の WSL2 の段で回す（予算と打ち切りはそちらが持つ）。
+    """
+    run = run or subprocess.run
+    # `WSL_UTF8` は wsl.exe 自身への指定（無いと「ディストリビューションが無い」等が UTF-16 で返り、読めない）
+    env = {**wsl_env({**os.environ, "PYTHONIOENCODING": "utf-8"}), "WSL_UTF8": "1"}
+    try:
+        proc = run(wsl_argv(args), cwd=str(ROOT), env=env, capture_output=True, text=True, encoding="utf-8",
+                   errors="replace", timeout=WSL_FOOTPRINT_TIMEOUT_SEC)
+    except (OSError, subprocess.SubprocessError) as e:
+        return None, str(e)
+    if proc.returncode != 0:
+        # `db_egress` の要約は終了時に標準エラーの最後へ出る。残すと、本当の理由がその行に隠れる。
+        lines = [ln for ln in ((proc.stderr or "") + (proc.stdout or "")).splitlines()
+                 if ln.strip() and not ln.startswith("[egress]")]
+        return None, f"exit={proc.returncode}: {lines[-1][:200] if lines else ''}"
+    return proc.stdout or "", None
+
+
 def _footprint_in_wsl(results: dict[str, int], key_run: str, key_success: str, run=None) -> Optional[str]:
     """足跡を WSL2 の中の `record_footprint` で書く（#1602）。書けなければ理由を返す。例外は投げない。
 
     渡すのは「全部成功したか」とキーだけ（段ごとの exit code は足跡に使わない）。
     """
-    run = run or subprocess.run
     ok = all(code == 0 for code in results.values())
-    # `WSL_UTF8` は wsl.exe 自身への指定（無いと「ディストリビューションが無い」等が UTF-16 で返り、読めない）
-    env = {**wsl_env({**os.environ, "PYTHONIOENCODING": "utf-8"}), "WSL_UTF8": "1"}
-    try:
-        proc = run(wsl_argv(("-m", "scripts.batch_common", FOOTPRINT_OK if ok else FOOTPRINT_FAILED,
-                             key_run, key_success)),
-                   cwd=str(ROOT), env=env, capture_output=True, text=True, encoding="utf-8",
-                   errors="replace", timeout=WSL_FOOTPRINT_TIMEOUT_SEC)
-    except (OSError, subprocess.SubprocessError) as e:
-        return f"部品を止められて database を読めず、WSL2 でも書けない: {e}"
-    if proc.returncode != 0:
-        lines = ((proc.stderr or "") + (proc.stdout or "")).strip().splitlines()
-        return (f"部品を止められて database を読めず、WSL2 でも書けない（exit={proc.returncode}）: "
-                f"{lines[-1][:200] if lines else ''}")
-    return None
+    _, error = run_in_wsl(("-m", "scripts.batch_common", FOOTPRINT_OK if ok else FOOTPRINT_FAILED,
+                           key_run, key_success), run=run)
+    return f"部品を止められて database を読めず、WSL2 でも書けない: {error}" if error else None
 
 
 def _footprint_main(argv: Sequence[str]) -> int:

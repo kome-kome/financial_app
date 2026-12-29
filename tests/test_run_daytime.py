@@ -20,6 +20,7 @@
 11. **祝日・年末年始も取り出さない。`-Now -Force` だけが今日の祝日の見送りを外す**（#684）
 12. **1回の実走で窓に収まるだけ取り出し、未完了の仕事をキューから失わない**（#707・ADR-0060）
 """
+import builtins
 import json
 import os
 import re
@@ -2668,3 +2669,61 @@ class TestTuningCycleStep:
     def test_the_step_name_is_accepted_by_steps(self):
         """`--steps tune_cycle:macro_gbdt` で周回だけを選べる（打ち間違い扱いにしない）。"""
         rd.build_parser().parse_args(["--steps", rd.CYCLE_STEP])
+
+
+class TestBlockedDatabaseSkipsTheDay:
+    """Windows に DB の部品を止められた日は、何も取り出さず、理由をログへ残して終わる（#1605・ADR-0080）。
+
+    足跡は進めない。進めると、遮断が何日続いても watchdog が「走っていない」と言えない。
+    """
+    BLOCK = "アプリケーション制御ポリシーによってこのファイルがブロックされました。"
+
+    @pytest.fixture
+    def day(self, fake_db, monkeypatch, tmp_path):
+        self.log = tmp_path / "daytime.log"
+        self.ran, self.footprints = [], []
+        monkeypatch.setattr(rd, "_session", lambda: fake_db)
+        monkeypatch.setattr(rd, "log_path", lambda *a, **k: self.log)
+        monkeypatch.setattr(rd, "record_footprint", lambda results: self.footprints.append(results))
+        monkeypatch.setattr(rd.bc, "run_batch", lambda *a, **k: self.ran.append(a) or 0)
+        monkeypatch.setattr(rd.bc.jax_import_guard, "block_message", lambda: self.BLOCK)
+        rd.write_queue(["sample:a"], db=fake_db)
+        fake_db.store[rd.KEY_INFLIGHT] = json.dumps(
+            {"job": "beta", "state": rd._STATE_RUNNING, "requeued": 0, "at": "x"})
+        return fake_db
+
+    def _refuse(self, monkeypatch, message):
+        real = builtins.__import__
+
+        def fake(name, *a, **k):
+            if name == "database":
+                raise ImportError(message)
+            return real(name, *a, **k)
+
+        monkeypatch.setattr(builtins, "__import__", fake)
+
+    def test_nothing_is_taken_and_the_reason_is_logged(self, day, monkeypatch):
+        from scripts import batch_gate
+
+        before = dict(day.store)
+        self._refuse(monkeypatch, f"DLL load failed while importing _psycopg: {self.BLOCK}")
+        assert rd.main([]) == 1
+        assert day.store == before and self.ran == [] and self.footprints == []
+        lines = [ln for ln in self.log.read_text(encoding="utf-8").splitlines() if "[blocked]" in ln]
+        assert len(lines) == 1 and self.BLOCK in lines[0]
+        lines[0].encode("cp932")
+        assert batch_gate.held() is None, "門を返していない（次のバッチが待たされる）"
+
+    def test_a_dry_run_says_so_without_writing_the_log(self, day, monkeypatch, capsys):
+        self._refuse(monkeypatch, self.BLOCK)
+        assert rd.main(["--dry-run"]) == 1
+        assert "[blocked]" in capsys.readouterr().out and not self.log.exists()
+
+    def test_another_import_error_is_not_hidden(self, day, monkeypatch):
+        self._refuse(monkeypatch, "No module named 'psycopg2'")
+        with pytest.raises(ImportError, match="No module named"):
+            rd.main([])
+
+    def test_an_ordinary_day_is_unchanged(self, day):
+        assert rd.main([]) == 0
+        assert len(self.ran) == 1

@@ -104,7 +104,15 @@ open Issue を閉じてしまう。起票は安全側の方向なので従来ど
   コメント欄が埋まり、変化が読めなくなる。比べる相手は Issue 上で watchdog が最後に書いた署名
   （`NIGHTLY_SIGNATURE`）で、ローカルに状態は持たない。
 
-読取のみ（自分の足跡1行の upsert を除く）。出力は ASCII 記号のみ（Windows cp932 対策）。
+## Windows に部品を止められた晩（#1605・ADR-0080）
+
+Smart App Control が `psycopg2` を止めた晩は、**DB の読み書きだけ**を WSL2 に頼む（自分を `--read-db` で
+1 回呼ぶ）。受け取るのは生の値だけで、判定・起票・ログは Windows の側が普段どおり行う。以前は
+「DB を読めない」としか言えず、足跡も書けないので、翌晩「watchdog 自身が走っていない」まで誤って
+起票した（2026-12-27 → #1617）。**遮断以外の失敗（DB の停止など）では WSL2 を起こさない**——
+同じ DB を読みに行くので結果は変わらず、起票が遅れるだけになる。
+
+読取のみ（自分の足跡の upsert を除く）。出力は ASCII 記号のみ（Windows cp932 対策）。
 
 実行: `python -m scripts.check_batch_freshness`（`-m` 必須）
 """
@@ -844,13 +852,16 @@ def record_success(open_session=None) -> Optional[str]:
     `record_self` と同じく読んだ後に書くので、今夜の判定が見るのは前の晩までの足跡。前の晩が
     exit 3 なら今夜の watchdog の行は `unconfirmed` に見え（起票はしない）、今夜が通れば翌朝から ok に戻る。
     セッションは `main` の判定とは別に開く（判定のセッションは gh を確かめる前に閉じている）。
+    部品を止められた晩は `bc.record_footprint` が WSL2 から書く（#1605。`watchdog_last_run` も同じ時刻に進む）。
     """
     db = None
     try:
         db = (open_session or _open_session)()
         _upsert_setting(db, KEY_LAST_SUCCESS, bc.utc_now_iso())
     except Exception as e:      # noqa: BLE001 — 足跡の失敗で watchdog を落とさない
-        return f"watchdog の成功の足跡を残せなかった: {e}"
+        error = (bc.record_footprint({}, KEY_LAST_RUN, KEY_LAST_SUCCESS) if bc.blocked_by_windows(e)
+                 else str(e))
+        return f"watchdog の成功の足跡を残せなかった: {error}" if error else None
     finally:
         if db is not None:
             db.close()
@@ -860,6 +871,67 @@ def record_success(open_session=None) -> Optional[str]:
 def _open_session():
     from database import SessionLocal
     return SessionLocal()
+
+
+def _dump_db(footprint: bool) -> int:
+    """`--read-db`＝WSL2 の側の入口（#1605）。DB の**生の値だけ**を JSON 1 行で標準出力へ出す。
+
+    判定した結果は渡さない（判定は `batch_freshness` の 1 か所に置いたままにする）。失敗は標準エラーに
+    1 行で残し exit 1。
+    """
+    db = None
+    try:
+        db = _open_session()
+        now = _utcnow()
+        snap = collect(db, now)
+        settings: dict = {}
+        for row in snap["rows"]:
+            settings[row["watched"].key_run] = row["run_raw"]
+            if row["watched"].key_success:
+                settings[row["watched"].key_success] = row["success_raw"]
+        producers = {row["produced"].issue_title: {
+            "last": row["last"].isoformat() if row["last"] else None, "error": row["error"],
+        } for row in collect_producers(db, now)}
+        footprint_error = record_self(db) if footprint else None
+    except Exception as e:      # noqa: BLE001 — 理由を親へ返す（親が起票する）
+        # 接続の失敗は複数行で、最後の行は説明ページの URL。1 行に畳まないと理由が落ちる。
+        print(f"DB を読めない: {' '.join(str(e).split())[:300]}", file=sys.stderr)
+        return 1
+    finally:
+        if db is not None:
+            db.close()
+    print(json.dumps({"db_label": snap["db_label"], "settings": settings, "producers": producers,
+                      "footprint_error": footprint_error}))
+    return 0
+
+
+def _read_through_wsl(now: datetime, footprint: bool) -> tuple[Optional[dict], Optional[str], Optional[str]]:
+    """DB の読み取り（と自分の足跡）を WSL2 の `--read-db` に頼み、判定はここでする（#1605）。
+
+    `(snap, 読めなかった理由, 足跡を書けなかった理由)` を返す。例外は投げない。
+    """
+    args = ["-m", "scripts.check_batch_freshness", "--read-db"]
+    out, error = bc.run_in_wsl(args if footprint else [*args, "--no-footprint"])
+    if error is not None:
+        return None, error, None
+    try:
+        # 標準出力にほかの行が混ざっても、自分の 1 行だけを拾う。
+        raw = json.loads(next(ln for ln in reversed(out.splitlines()) if ln.startswith("{")))
+        settings, producers = raw["settings"], raw["producers"]
+        snap = collect(None, now, get=lambda _db, key: settings[key])
+        label, footprint_error = raw["db_label"], raw["footprint_error"]
+    except (StopIteration, ValueError, KeyError, TypeError) as e:
+        return None, f"返ってきた JSON を読めない: {type(e).__name__} {e}", None
+
+    def read(_db, produced):
+        value = producers[produced.issue_title]
+        if value["error"]:
+            raise RuntimeError(value["error"])
+        return _parse(value["last"])
+
+    snap["producers"] = collect_producers(None, now, read=read)
+    snap["db_label"] = label        # こちら側の `db_label()` は遮断で「不明」になる
+    return snap, None, footprint_error
 
 
 def _log_path() -> Path:
@@ -905,7 +977,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     help="自分の足跡を書かない（検証時に自己監視の状態を汚さない）")
     ap.add_argument("--now", default=None,
                     help="判定時刻を ISO8601 で差し替える（欠落状態の再現・検証用）")
+    ap.add_argument("--read-db", action="store_true",
+                    help="DB の生の値だけを JSON で出して終わる（部品を止められた晩に WSL2 の側で呼ぶ入口・#1605）")
     args = ap.parse_args(argv)
+    if args.read_db:
+        return _dump_db(footprint=not (args.dry_run or args.no_footprint))
 
     now = _utcnow() if not args.now else _parse(args.now)
     if now is None:
@@ -927,9 +1003,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if not (args.dry_run or args.no_footprint):
                 footprint_error = record_self(db)
         except Exception as e:      # noqa: BLE001 — 接続不能も「判定結果」として扱う
-            snap = {"now": now, "rows": [], "producers": [],
-                    "db_error": str(e)[:300],
-                    "db_label": db_label(), "gh_error": None}
+            snap, reason = None, str(e)[:300]
+            if bc.blocked_by_windows(e):
+                snap, wsl_error, footprint_error = _read_through_wsl(
+                    now, footprint=not (args.dry_run or args.no_footprint))
+                if snap is not None:
+                    say(f"[warn] Windows に部品を止められて DB を読めないので、読み書きだけ {bc.WSL_RERUN_MARK}"
+                        "（#1605・ADR-0080）")
+                else:
+                    reason += f" / WSL2 でも読めない: {wsl_error}"
+            if snap is None:
+                snap = {"now": now, "rows": [], "producers": [],
+                        "db_error": reason,
+                        "db_label": db_label(), "gh_error": None}
         finally:
             if db is not None:
                 db.close()

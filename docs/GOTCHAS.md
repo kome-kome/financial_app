@@ -435,7 +435,9 @@ TTM 合成（`ttm_composite.py`）の実装で実測して分かったこと。*
   - **`psycopg2` が止まると、画面もバッチも DB につながらない（2026-10-10・2026-12-27）**: 止まるのは `psycopg2/_psycopg.cp313-win_amd64.pyd` か、同梱の `psycopg2_binary.libs/libpq-*.dll`（どちらも署名なし）。`import database` の段で落ちるので、サーバー・バッチ・テストが一度に動かなくなる。**直前のコードの変更が原因に見えやすい**（12/27 はマージの直後に気づいたが、遮断は 01:10 から始まっていた）。
     - **見分け方**: `logs/server.log` の末尾が `DLL load failed while importing _psycopg: アプリケーション制御ポリシー…` か。始まった時刻は CodeIntegrity ログの 3077 で分かる
     - **画面**: `launch.py` が自動で WSL2 へ退避する（[MODULE_REFERENCE.md](MODULE_REFERENCE.md#launchpy)）。`run_local.ps1` は起動前の接続確認を Windows の Python で行うので、遮断中は使えない（`launch.py` を案内して終わる）
-    - **夜間・写し・バックアップ・月次**: 落ちた段だけを自動で WSL2 で回し直す（#1602・[SCRIPTS_REFERENCE.md](SCRIPTS_REFERENCE.md#scriptsbatch_commonpy) の `Step.wsl_fallback`）。ログと終わりの一覧に「WSL2 で回し直した」と残る。日中枠と watchdog は親が DB を直接読むので対象外で、遮断中は動かない（watchdog は読めないことを起票する）
+    - **夜間・写し・バックアップ・月次**: 落ちた段だけを自動で WSL2 で回し直す（#1602・[SCRIPTS_REFERENCE.md](SCRIPTS_REFERENCE.md#scriptsbatch_commonpy) の `Step.wsl_fallback`）。ログと終わりの一覧に「WSL2 で回し直した」と残る
+    - **watchdog**: DB の読み書きだけを WSL2 に頼み、判定と起票は Windows で普段どおり行う（#1605・`check_batch_freshness --read-db`）。以前は「DB を読めない」としか言えず、足跡も書けないので、翌晩に「watchdog 自身が走っていなかった」と誤って起票した（12/27 → #1617）
+    - **日中枠**: その日は見送る（#1605）。ログの `[blocked]` の行に理由が残り、exit 1。キューは減らず、次の平日に続きから進む。足跡も進めないので、続けば watchdog が「走っていない」と起票する
     - **WSL2 から `pg_dump` を使うとき**は、Linux 版を入れずに Windows の `pg_dump.exe`（EDB の署名済み）をそのまま呼ぶ。`.exe` は `/mnt/c/...` を読めないので `C:/...` で渡し、`PGPASSWORD` は `WSLENV` に載せる（`mirror_common` が行う）
     - **DB を読むだけなら** `C:\Program Files\PostgreSQL\18\bin\psql.exe`（EDB の署名済み）は動く
   - **jax の遮断が数日続くなら、jax の仕事は WSL2 で回す（#1316・ADR-0080）**: 2026-11-23 午前〜11/27 は jaxlib が戻らず（部品は `cpu_feature_guard` → `_mlir` → `_jax_mlir_ext` → `utils` → `_sdyMpmd` と移った）、M-7 の計測を積めなかった。SAC は Windows の部品を見る仕組みで、WSL2 の中の Linux の部品は止めない（11/27 に WSL では `check_heavy_imports` が exit 0）。`run_daytime.Job(runner="wsl")` の仕事（2026-12 から jax を使う仕事の全部）は `batch_common.wsl_argv` で WSL の中から起動し、依存の確認も `deps_smoke_wsl` が Linux 側で行う。

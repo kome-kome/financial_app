@@ -572,6 +572,11 @@ NUTS 軌道長（`max_tree_depth`）× `target_accept` の格子ドライバ（I
   - **閉じるのは元の値を読めた種類だけ**（行が無い＝不明を ok と読まない）
   - **警告文が前回と同じ晩は追記しない**。比べる相手は Issue 上で watchdog が最後に書いた署名（`NIGHTLY_SIGNATURE`）で、ローカルに状態は持たない（実測「解決済みなのに空」は15晩連続）
   - 夜間ログはファイルなので、DB を読めない回も判定する
+- **部品を止められた晩は、DB の読み書きだけを WSL2 に頼む**（#1605・[ADR-0080](adr/0080-jax-jobs-run-in-wsl2-while-smart-app-control-stays-on.md) の 2026-12-29 の追記）。DB を開く所の失敗が `bc.blocked_by_windows()` に当たるときだけ、自分を `--read-db` で1回呼ぶ（`bc.run_in_wsl`）
+  - **受け取るのは生の値だけ**（足跡の文字列・成果物の最終更新・接続先の表示名・JSON 1 行）。判定は `collect(get=…)` / `collect_producers(read=…)` の差し替え口へ渡して Windows の側で行う＝判定の式を2か所に持たない
+  - 自分の足跡は WSL2 の側が**読んだ後に**書く。成功の足跡は `bc.record_footprint`。`--dry-run` / `--no-footprint` では `--no-footprint` を渡して書かせない
+  - ログに `[warn] … WSL2 で回し直した` が残る（遮断の日数を数える文字列と同じ）。WSL2 でも読めなければ、両方の理由を書いて「DB を読めない」を起票する
+  - 遮断以外の失敗（DB の停止など）では WSL2 を起こさない。最悪の待ち（WSL2 2回＋ gh の打ち直し＝約13分）が窓の 15 分に収まることをテストが照合する
 
 経緯: 足跡を書く仕組みはあったが読む側が無く、2026-08-21 の欠落を丸1日誰も知らなかった（ADR-0042）。閉じるのを人に任せていた間、#634 は起票の16分後に解消したのに翌日まで open のまま残った（#635）。#765 の比率倍の株価は4か月、毎晩ログに出ながら exit 0 で誰にも届かなかった（#767）。
 
@@ -699,7 +704,7 @@ watchdog をタスクスケジューラへ登録する（毎日 JST 20:00・上�
 - **部品を止められて落ちた段は WSL2 で1回だけ回し直す `Step.wsl_fallback`**（#1602・[ADR-0080](adr/0080-jax-jobs-run-in-wsl2-while-smart-app-control-stays-on.md) の 2026-12-27 の追記）: Windows の段が 0 以外で終わり、**その段が書いた範囲のログ**に遮断の文言（`jax_import_guard.block_message()`＝OS から取る）があるときだけ、同じ引数を `wsl_argv()` で組み直して回す。部品の名前では見分けない。夜間・写し・バックアップ・月次の Windows の段の全部に付く（付け忘れは `tests/test_batch_common_wsl.py` が落とす）。既定は False で、日中枠には付けない（過去の Windows の計測と比べる仕事がある）
   - 別の理由の失敗と予算切れ（124）は回し直さない。渡す予算は**残りの分だけ**で、`deadline_at` も残りの分数へ畳む（そのまま渡すと、残りが少ないとき SKIP の 0 が返り、失敗が成功に化ける）
   - **黙って成功にしない**: 1回目の END 行（exit≠0）・`[warn]` の行・終わりの一覧の印 `WSL_RERUN_MARK`（「WSL2 で回し直した」）が残る。何日 WSL2 で回ったかは、この文字列でログを数える
-  - 足跡（`record_footprint`）も、`database` の import が遮断で落ちたときは WSL2 の中の同じ関数で書く（`python -m scripts.batch_common <ok|failed> <key_run> <key_success>`）。門・実行中の目印・起票（`gh`）は DB を使わないので Windows のまま。状態 md（`BATCH_STATUS.md`）だけは、その日は書き直せず `[warn]` が残る
+  - 足跡（`record_footprint`）も、`database` の import が遮断で落ちたときは WSL2 の中の同じ関数で書く（`python -m scripts.batch_common <ok|failed> <key_run> <key_success>`）。WSL2 の python を1回呼んで標準出力を受け取る `run_in_wsl()` は watchdog と共有する（#1605）。門・実行中の目印・起票（`gh`）は DB を使わないので Windows のまま。状態 md（`BATCH_STATUS.md`）だけは、その日は書き直せず `[warn]` が残る
   - 回し直した段が予算を超えると `terminate_wsl()` が走り、**WSL2 で動いている GUI（`launch.py`）も一緒に止まる**
 
 種別: ユーティリティ ／ 依存先: database, sysmem
@@ -841,6 +846,7 @@ macro_beta 専用タスクの登録（既定 毎月2日 JST 01:00・窓16時間�
   - **立てたプロセスの `pid` も持つ**。`inflight_alive()` が `sysmem.process_alive`（プロセス一覧で探す＝対話セッションからセッション0のバッチも見える・名前が python か照らす）で確かめ、**まだいれば `--queue` は「実行中」と出し、見込み（`preview_queue`）は回収を当てない**。以前は日中枠の最中に見ると、走っている仕事を「結論を出す前に消えている」と出し、`[today]` にもう一度並べた（2026-12-07）。**実走の `reclaim_inflight` は生死を見ない**（pid の再利用で「生きている」と誤ると、本当に消えた仕事を戻し損ねる。実走はタスクの `IgnoreNew` で前の回と重ならない）。pid の無い古い印は「見分けられない」と出す
 - **`--peek`・`--queue`・ドライランは中断の回収を見込んだ計画を出す**（#742）。回収の判断は純関数 `plan_reclaim` に置き、実走の `reclaim_inflight` はその結果を書くだけ。読み手は `apply_schedule(write=False, preview_reclaim=True)` で同じ並びを見る（以前は `--peek` が回収予定の敏感な仕事を見落とし、`-Now` が人の作業中に実走を起動した）。
 - **キューが空の日は exit 0**（平日毎日走るので、起票すると鳴りっぱなしになる）。
+- **Windows に `psycopg2` を止められた日は、キューに触る前に見送る**（#1605・`_blocked_note`）。ログへ `[blocked]` の行を残して exit 1。キュー・in-flight の印・暦の印は変えず、**足跡も進めない**（進めると、遮断が何日続いても watchdog が「走っていない」と言えない）。その場では起票しない（仕事はキューに残り、次の平日に続きから進む）。WSL2 では回さない（Windows で計測した値と比べる仕事があり、黙って環境を替えられない・ADR-0080）
 - **引数はキューに触る前に全部解析する**（#692・`build_parser` は共通パーサにキュー操作を足した上位集合）。以前は `"--x" in args` の手書き判定のあと `bc.run_batch` の中で初めて解析していたため、`--help` や打ち間違いが `take` の後で `SystemExit` になり、先頭の仕事が exit 0 のまま黙って消えた（in-flight マーカーも `finally` で消えるので回収にも掛からない）。`--steps` の検証も `take` の前。**キュー操作は互いに排他**（2つ渡すと exit 2）。`--steps` で絞った日は生き残ったステップの仕事だけを `take` する。
 - **`Job.parallel_sensitive` は「裏で作業されると困るか」**を表す——所要が延びて窓・予算や所要の計測を外す、または並走で答えが変わらないかを測っていない（WSL・250 銘柄の `macro_beta` では変わらなかった・#1388）。`beta` / `tune:*` / `gate:*` / `measure:*` / `bench:*` は True、`interim` / `disclosures` / `refetch:financials` は False。**既定値を持たせない必須フィールド**（足し忘れを `TypeError` で落とす）。分岐するのは `-Now` の手動キックだけ。
 - **`JOBS` に無い名前と予算超過の仕事は `enqueue` の時点で弾く**（M-1 の探索は月次本体が回すので `JOBS` に無い・#1514）。引数は `run_monthly*.py` と同一であることをテストが照合する。
