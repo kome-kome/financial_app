@@ -350,6 +350,29 @@ class TestRerunInWsl:
         assert code == 4 and len(started) == 2 and "SKIP" not in text
 
 
+class TestRunInWsl:
+    """WSL2 の python を 1 回呼んで標準出力を受け取る口（足跡と watchdog の読み取りが共有・#1605）。"""
+
+    @staticmethod
+    def _run(returncode=0, stdout="", stderr=""):
+        return lambda argv, **kw: subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr=stderr)
+
+    def test_success_returns_stdout(self):
+        assert bc.run_in_wsl(("-m", "x"), run=self._run(stdout="hi\n")) == ("hi\n", None)
+
+    def test_the_reason_is_not_hidden_by_the_egress_summary(self):
+        """要約行は終了時に標準エラーの最後へ出る。末尾の行をそのまま採ると理由が消える。"""
+        out, error = bc.run_in_wsl(("-m", "x"), run=self._run(1, stderr="boom\n[egress] summary job=x\n"))
+        assert out is None and "exit=1" in error and "boom" in error and "egress" not in error
+
+    def test_a_timeout_is_returned_not_raised(self):
+        def slow(argv, **kw):
+            raise subprocess.TimeoutExpired(argv, kw["timeout"])
+
+        out, error = bc.run_in_wsl(("-m", "x"), run=slow)
+        assert out is None and error
+
+
 class TestFootprintInWsl:
     """段を WSL2 で成功させても足跡が無ければ、watchdog は「走らなかった」と起票する。"""
 

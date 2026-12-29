@@ -1303,6 +1303,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if ns.dry_run:
         # ドライランは門を取らない（`run_batch` が門の見込みを 1 行で出す）。
+        if blocked := _blocked_note():
+            print(blocked)
+            return 1
         return _run_today(ns, args, dry=True)
     # 門（`scripts/batch_gate.py`・ADR-0090）。**回収とキューの take より前に取る**——後で取ると、
     # 待ちきれずに見送った回に、取り出した仕事がキューから消えたまま走らない。見送った日は
@@ -1313,9 +1316,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         record_footprint({})
         return 0
     try:
+        if blocked := _blocked_note():
+            with bc.Runner(log_path()) as runner:
+                runner.write(blocked)
+            return 1
         return _run_today(ns, args, dry=False)
     finally:
         gate.release()
+
+
+def _blocked_note() -> Optional[str]:
+    """Windows に DB の部品を止められていれば、今日を見送る理由の 1 行（#1605・ADR-0080）。使えれば None。
+
+    **キュー・中断の印・足跡のどれにも触る前に確かめる。** どれも DB の中にあり、読めないまま進むと理由が
+    ログに残らずに落ちる。見送った日は**足跡を進めない**——進めると、遮断が何日続いても watchdog が
+    「走っていない」と言えない。仕事はキューに残り、次の平日に続きから進む。遮断以外の失敗は隠さない。
+    """
+    try:
+        import database     # noqa: F401 — 読み込めるかだけを見る
+    except ImportError as e:
+        if not bc.blocked_by_windows(e):
+            raise
+        return (f"[{bc.utc_now_iso()}] [blocked] Windows に部品を止められて DB を読めないので、今日は何も"
+                f"取り出さない（キューはそのまま・足跡は進めない・#1605）: {e}")
+    return None
 
 
 def _take_gate() -> batch_gate.Gate:
