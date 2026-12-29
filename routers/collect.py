@@ -31,6 +31,7 @@ from collector import (
     update_industry_from_jpx, fill_industry_from_edinet_codelist,
     collect_macro_data, reparse_from_raw,
 )
+from collection_jobs import JobFailed
 from collector_utils import EdinetCodelistError, JpxIndustryError
 
 _READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -95,9 +96,7 @@ class ReparseRequest(BaseModel):
 
 def _reset_stuck_jobs(db: Session, message: str = "ユーザーによる強制リセット") -> int:
     """in-memory フラグと DB の running ジョブを強制 error 扱いに戻す。リセット件数を返す。"""
-    st = api.jobs.state(api._COLLECTION)
-    st.running = False
-    st.cancel_requested = False
+    api.jobs.state(api._COLLECTION).force_stop()
     stuck = db.query(CollectionLog).filter(CollectionLog.status == "running").all()
     for job in stuck:
         job.status      = "error"
@@ -185,6 +184,7 @@ async def collection_status(db: Session = Depends(api.get_db)):
     logs = db.query(CollectionLog).order_by(CollectionLog.id.desc()).limit(5).all()
     return {
         "running": api.jobs.is_running(api._COLLECTION),
+        "outcome": api.jobs.state(api._COLLECTION).outcome,
         "recent_jobs": [
             {"id": l.id, "status": l.status, "started": api._utc_to_jst_str(l.started_at),
              "companies": l.companies_processed, "records": l.records_saved}
@@ -377,6 +377,11 @@ async def cancel_reparse():
     return {"message": "停止リクエストを送信しました"}
 
 
+@router.get("/api/collect/reparse/status")
+async def reparse_status():
+    return api.jobs.snapshot("reparse")
+
+
 @router.post("/api/collect/industry")
 @api.limiter.limit(api.RATELIMIT_COLLECT)
 async def collect_industry(request: Request, db: Session = Depends(api.get_db)):
@@ -406,13 +411,20 @@ async def start_jquants_collection(
     async def body(on_progress, cancel_check):
         db = SessionLocal()
         try:
-            await collect_stock_price_history_jquants(
+            got = await collect_stock_price_history_jquants(
                 db, req.days_back, on_progress=on_progress, cancel_check=cancel_check,
             )
         except ValueError as e:
-            api.jobs.state("jquants").append_log(f"[設定エラー] {e}")
+            raise JobFailed(f"[設定エラー] {e}") from e
         finally:
             db.close()
+        # 収集の関数は 403 でも例外を投げない（夜間は次の Yahoo の補完へ進む約束・#425）ので、失敗かどうかはここで
+        # 決める（#1618）。打ち切りは 10 日続いたときだけ働くので、「7 日」の全日 403 は all_forbidden で拾う。
+        if got["aborted_days"] or got["all_forbidden"]:
+            why = ("J-Quants の契約が有効ではありません" if got["no_subscription"]
+                   else "J-Quants の契約の状態と API キーを確かめてください")
+            raise JobFailed(f"[エラー] アクセスを断られ（403）、{got['forbidden'] + got['aborted_days']} 日分の株価を"
+                            f"取得できませんでした。{why}")
 
     api.jobs.start("jquants", background_tasks, body,
                    busy_message="J-Quants収集ジョブが既に実行中です", force=req.force,

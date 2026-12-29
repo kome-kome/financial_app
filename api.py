@@ -255,7 +255,7 @@ from database import (
     Company, FinancialRecord, CollectionLog,
 )
 from collector import run_full_collection
-from collection_jobs import jobs
+from collection_jobs import JobRun, jobs
 import plugins as plugin_registry
 
 # ── edinet_code 検証正規表現 ────────────────────────────────────────────
@@ -478,16 +478,15 @@ def get_db():
 # ── バックグラウンドジョブ関数（テスト互換性のため api モジュールに保持）────────
 
 async def _run_bg_job(coro_factory, log_id: int, error_msg: str = "収集処理でエラーが発生しました（詳細はサーバーログを確認）") -> None:
-    """full / smart 収集ジョブの共通ライフサイクルラッパー。"""
-    st = jobs.state(_COLLECTION)
+    """full / smart 収集ジョブの共通ライフサイクルラッパー。終わり方の規則は `JobRun` が持つ（#1618）。"""
+    run = JobRun(jobs.state(_COLLECTION))
+    failed: Optional[str] = error_msg      # 最後まで進んだときだけ消す（途中で抜けたら失敗）
     _prog_ticks = [0]
     db = SessionLocal()
     baseline_records = db.query(FinancialRecord).count()
 
     def on_progress(current: int, total: int, msg: str) -> None:
-        st.progress = current
-        st.total    = total
-        st.append_log(msg)
+        run.progress(current, total, msg)
         _prog_ticks[0] += 1
         if _prog_ticks[0] % 10 == 0:
             try:
@@ -498,11 +497,8 @@ async def _run_bg_job(coro_factory, log_id: int, error_msg: str = "収集処理�
             except Exception:
                 db.rollback()
 
-    def cancel_check() -> bool:
-        return st.cancel_requested
-
     try:
-        cancelled = await coro_factory(on_progress, cancel_check, db)
+        cancelled = await coro_factory(on_progress, run.cancel, db)
         log_obj = db.get(CollectionLog, log_id)
         if log_obj:
             log_obj.status        = "done"
@@ -511,6 +507,7 @@ async def _run_bg_job(coro_factory, log_id: int, error_msg: str = "収集処理�
             if cancelled:
                 log_obj.message = "ユーザーにより停止"
             db.commit()
+        failed = None
     except Exception as e:
         log.error("収集ジョブエラー (log_id=%s): %s", log_id, e, exc_info=True)
         log_obj = db.get(CollectionLog, log_id)
@@ -521,8 +518,7 @@ async def _run_bg_job(coro_factory, log_id: int, error_msg: str = "収集処理�
             log_obj.records_saved = max(0, db.query(FinancialRecord).count() - baseline_records)
             db.commit()
     finally:
-        st.running          = False
-        st.cancel_requested = False
+        run.finish(failed)
         db.close()
 
 

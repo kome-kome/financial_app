@@ -17,6 +17,8 @@
 
 SSEエンドポイント（進捗のリアルタイム配信・全5本）: 収集=`/api/collect/stream`、市場データ=`/api/collect/market-stream`、再解析=`/api/collect/reparse/stream`、J-Quants=`/api/collect/jquants/stream`、マクロ=`/api/collect/macro/stream`（一覧の正本は ARCHITECTURE.md §8）
 
+**`running=false` を「成功」と読まない**（#1618）。失敗でも停止でも `running` は false になる。以前の画面はこれと接続切れを「完了」と出し、J-Quants のキー未設定でもエラーのすぐ下に「収集完了」と出ていた。終わり方は `outcome` で見る。収集の関数が例外を投げずに失敗を戻り値で伝える場合（J-Quants の 403 は、夜間バッチが次の補完へ進むためにそうしている・#425）は、呼ぶ側（`routers/collect.py`）が `JobFailed` に直さないと `done` になる
+
 ---
 
 ## 業種データの取得方法
