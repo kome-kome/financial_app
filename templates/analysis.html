@@ -939,24 +939,6 @@ details.fold[open]>summary,details.rerun[open]>summary{margin-bottom:8px}
     </div>
   </div>
 
-  <div class="card hidden" id="mrr-chart-card">
-    <div class="flex-between" style="flex-wrap:wrap;gap:8px;margin-bottom:8px">
-      <h2 class="section-title" style="margin-bottom:0">リスク-リターン散布図
-        <span class="tag tag-purple" style="margin-left:6px">効率的フロンティア</span>
-      </h2>
-      <div style="font-size:12px;color:var(--text-secondary);display:flex;gap:16px;align-items:center;flex-wrap:wrap">
-        <span>全社を描画・効用上位N社を強調（やや大・濃）</span>
-        <span>横軸 = リスク / 縦軸 = μ̂（1年先・モデルの素の期待リターン）</span>
-        <span>色の濃淡 = 効用 U（濃いほど高 U）</span>
-        <span>枠線強調＋線 = パレート優位（効率的フロンティア）</span>
-        <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="mrr-log-x">対数X軸（裾の外れ値を圧縮表示）</label>
-      </div>
-    </div>
-    <div style="position:relative;height:420px">
-      <canvas id="chart-mrr-bubble"></canvas>
-    </div>
-  </div>
-
   <div id="dynresult-macro_risk_return" class="card hidden">
     <div id="dynresult-content-macro_risk_return"></div>
   </div>
@@ -1055,6 +1037,6 @@ details.fold[open]>summary,details.rerun[open]>summary{margin-bottom:8px}
 </dialog>
 <script src="/static/vendor/chart.umd.js?v=4.4.1"></script>
 <script src="/static/js/common.js?v=20261227a"></script>
-<script src="/static/js/analysis.js?v=20261229a"></script>
+<script src="/static/js/analysis.js?v=20261230a"></script>
 </body>
 </html>

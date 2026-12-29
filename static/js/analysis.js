@@ -1387,7 +1387,7 @@ function renderVirtualPortfolio(d) {
 
 // ── モデル比較（OOF・model_comparison.COMPARISON_MODELS の横並び）─────────────
 // 各モデルの oof_backtest（無リーク walk-forward）を1列カードで並べる。指標・分位バーの
-// 視覚言語は _mrrOofHTML（M-1/M-2/M-3 の各パネル）と揃える。
+// 視覚言語は _oofPanelHTML（M-1/M-2/M-3 の各パネル）と揃える。
 async function runModelComparison() {
   if (!(await _confirmHeavyRun('model_comparison'))) return;
   const btn = document.getElementById('btn-model-comparison');
@@ -1714,7 +1714,7 @@ function _wrapRerun(tabId, d) {
   if (done) return done;
   // 折りたたむのは設定フォームを含むブロック＝タブ直下の .grid2（M-1 は設定と CV の詳細を
   // 2 段組にしている）か、非表示でない .card（保存済みカード以外）のうち最初の 1 つ。
-  // 非表示の結果カード（M-1 の #mrr-chart-card）を包むと、開いても中身が空になる。
+  // 非表示のカード（実行前の結果欄）を包むと、開いても中身が空になる。
   // 照合: tests/test_analysis_meta.py::TestRerunWrapsTheForm
   const formCard = tab.querySelector(':scope > .grid2, :scope > .card:not([id^="saved-"]):not(.hidden)');
   if (!formCard) return null;
@@ -2494,18 +2494,10 @@ function renderSectorOls(data) {
   return html + _renderGenericResult(data);
 }
 
-// 線形回帰（M-1）専用レンダラ: CV指標 + バブルチャート + ランキング表
-// M-1 リスク-リターン可視化。サーバーは全社の raw 値（mu_raw/r1/r2/r3）を返し、
-// 効用 U・パレート・並べ替え・top_n は λ／リスク軸に依存する後処理として
-// クライアント側で算出する（軸切替・λ調整は再計算なしで即時反映）。
-const MRR_AXIS_LABELS = {
-  r2:      'R2 実現ボラティリティ',
-  r_macro: 'R_macro マクロ起因リスク',
-  r1:      'R1 予測不確実性',   // 軸選択肢から除外（応答に載るだけで、画面では使わない）
-  r3:      'R3 モデル信頼性',   // 軸選択肢から除外（足切りゲートに降格）
-};
+// ── 将来リターンを予測するモデル（M-1・M-2・M-3・M-6・M-7）の共用の部品 ──────────────
+
 // 係数バー用: 特徴量コード → 表示ラベル（既知のものだけ。未知はコードのまま表示）。
-const MRR_FEAT_LABELS = {
+const FEAT_LABELS = {
   per: 'PER', pbr: 'PBR', div_yield: '配当利回り', roe: 'ROE', roa: 'ROA',
   op_margin: '営業利益率', net_margin: '純利益率', asset_turnover: '総資産回転率',
   equity_ratio: '自己資本比率', de_ratio: 'D/E', nc_ratio: 'ネットキャッシュ比率',
@@ -2519,13 +2511,9 @@ const MRR_FEAT_LABELS = {
   momentum_12m1: 'モメンタム(12-1)',
 };
 // 種別 → 色（財務/マクロ/交差項/テクニカル）。
-const MRR_COEF_COLOR_TOKENS = { fin: '--status-info', macro: '--status-warn-text', cross: '--accent-text', tech: '--status-good' };
-const MRR_COEF_COLORS = new Proxy({}, { get: (_, t) => { const v = MRR_COEF_COLOR_TOKENS[t]; return v && v.startsWith('--') ? `var(${v})` : v; } });
-const MRR_COEF_TYPE_LABELS = { fin: '財務', macro: 'マクロ', cross: '交差項', tech: 'テクニカル' };
-let _mrrChart = null;
-let _mrrData  = null;
-let _mrrPaintTimer = null;
-
+const COEF_COLOR_TOKENS = { fin: '--status-info', macro: '--status-warn-text', cross: '--accent-text', tech: '--status-good' };
+const COEF_COLORS = new Proxy({}, { get: (_, t) => { const v = COEF_COLOR_TOKENS[t]; return v && v.startsWith('--') ? `var(${v})` : v; } });
+const COEF_TYPE_LABELS = { fin: '財務', macro: 'マクロ', cross: '交差項', tech: 'テクニカル' };
 // #273: r_macro（macro_beta 推論バッチ／DLM自前計算）が全社 null で使えない場合の
 // 共通メッセージ。「結果がありません」だけでは理由不明になるため軸別に理由を明示する。
 function _riskAxisEmptyMessage(axis) {
@@ -2533,7 +2521,7 @@ function _riskAxisEmptyMessage(axis) {
     ? 'R_macro（マクロ起因リスク）データが利用できません。macro_beta推論バッチが未実行か、算出に十分なデータが蓄積されていない可能性があります。実現ボラ「R2」でご確認ください。'
     : '結果がありません（選択リスク軸の値が揃う銘柄がありません）';
 }
-// risk_axis セレクトの「R_macro」選択肢を availability に応じて無効化する（M-1/M-2 共用）。
+// risk_axis セレクトの「R_macro」選択肢を availability に応じて無効化する（M-1・M-2・M-6・M-7）。
 // 無効化時に現在の選択が r_macro なら r2 へ戻す（後続の recompute が正しい軸を読めるよう
 // この関数は recompute より前に呼ぶこと）。
 function _updateRiskAxisOption(tabId, available) {
@@ -2572,32 +2560,8 @@ function _hideChartEmpty(canvas) {
   canvas.classList.remove('hidden');
 }
 
-function renderMacroRiskReturn(data) {
-  _mrrData = data;
-  _updateRiskAxisOption('macro_risk_return', data.r_macro_available !== false);
-  _mrrPaintCv(data);                          // CV 指標（リスク軸に非依存・1回）
-  const v = _mrrRecompute();
-  setTimeout(() => _mrrPaintChart(v), 0);     // チャートは content 注入後に描画
-  return _mrrTableHTML(v);
-}
-
-// フォームの λ／リスク軸／表示件数／R3 ゲートを読む（未設定はサーバー echo をシード）。
-const _MRR_VALID_AXES = ['r2', 'r_macro'];
-function _mrrReadParams() {
-  const g = (id) => document.getElementById('param-macro_risk_return-' + id);
-  const d = _mrrData || {};
-  const lamEl = g('lambda_risk'), axEl = g('risk_axis'), tnEl = g('top_n'), gEl = g('r3_gate');
-  const lambda = (lamEl && lamEl.value !== '') ? parseFloat(lamEl.value) : (d.lambda_risk ?? 0.0);
-  const axis = _MRR_VALID_AXES.includes(axEl && axEl.value)
-    ? axEl.value
-    : (_MRR_VALID_AXES.includes(d.risk_axis) ? d.risk_axis : 'r2');
-  const topN = (tnEl && tnEl.value !== '') ? Math.max(1, Math.round(parseFloat(tnEl.value))) : (d.top_n ?? 30);
-  const r3Gate = (gEl && gEl.value !== '') ? parseFloat(gEl.value) : (d.r3_gate ?? 0.0);
-  return { lambda, axis, topN, r3Gate };
-}
-
 // 効率的フロンティア（最小リスク x・最大リターン y）の非劣解集合を O(n log n) で算出。
-function _mrrParetoSet(items, axisKey) {
+function _rrParetoSet(items, axisKey) {
   const arr = items.map(it => ({ c: it.edinet_code, x: it[axisKey], y: it.mu_raw }))
     .sort((a, b) => (a.x === b.x ? b.y - a.y : a.x - b.x));
   const set = new Set();
@@ -2608,7 +2572,7 @@ function _mrrParetoSet(items, axisKey) {
 
 // 非効率的フロンティア（最大リスク x・最小リターン y）の反Pareto集合を O(n log n) で算出。
 // B が A を支配 ⟺ x_B ≥ x_A かつ y_B ≤ y_A。x 降順に走査し y 新最小点を集合に追加。
-function _mrrAntiParetoSet(items, axisKey) {
+function _rrAntiParetoSet(items, axisKey) {
   const arr = items.map(it => ({ c: it.edinet_code, x: it[axisKey], y: it.mu_raw }))
     .sort((a, b) => (a.x === b.x ? a.y - b.y : a.x - b.x));
   const set = new Set();
@@ -2620,25 +2584,8 @@ function _mrrAntiParetoSet(items, axisKey) {
   return set;
 }
 
-// 全社 raw 値から、選択 λ／軸・R3 ゲートで U・D・パレートを算出し U 降順に並べた view を返す。
-function _mrrRecompute() {
-  const { lambda, axis, topN, r3Gate } = _mrrReadParams();
-  const items = (_mrrData && _mrrData.results ? _mrrData.results : [])
-    .filter(r => r[axis] != null && r.mu_raw != null)
-    .filter(r => r3Gate <= 0 || r.r3 == null || r.r3 <= r3Gate)
-    .map(r => ({ ...r, _u: r.mu_raw - lambda * r[axis], _d: lambda * r[axis] - r.mu_raw }));
-  const paretoSet = _mrrParetoSet(items, axis);
-  const antiParetoSet = _mrrAntiParetoSet(items, axis);
-  items.forEach(it => {
-    it._pareto = paretoSet.has(it.edinet_code);
-    it._anti_pareto = antiParetoSet.has(it.edinet_code);
-  });
-  items.sort((a, b) => b._u - a._u);
-  return { axis, lambda, topN, r3Gate, all: items, top: items.slice(0, topN) };
-}
-
 // 配列の分位点（0..1）。空なら null。少数点でも端に丸めず線形補間で安定させる。
-function _mrrPctl(vals, q) {
+function _rrPctl(vals, q) {
   const xs = vals.filter(v => v != null).sort((a, b) => a - b);
   if (!xs.length) return null;
   const pos = (xs.length - 1) * q;
@@ -2648,25 +2595,23 @@ function _mrrPctl(vals, q) {
 
 // 描画用の軸範囲 [p1, p99]（＋わずかな余白）。データ過少銘柄の外れ値（過大ボラ・
 // 過大μ）で軸が引き伸ばされ全点が隅へ潰れるのを防ぐ。範囲外の<2%は端へクランプし、
-// 三角マーカーで「軸外れ値の境界表示」だと視覚区別する（_mrrGeom）。
-function _mrrAxisRange(pts, key) {
+// 三角マーカーで「軸外れ値の境界表示」だと視覚区別する（_rrGeom）。
+function _rrAxisRange(pts, key) {
   const vals = pts.map(p => p[key]).filter(v => v != null);
   if (vals.length < 5) return {};
-  const lo = _mrrPctl(vals, 0.01), hi = _mrrPctl(vals, 0.99);
+  const lo = _rrPctl(vals, 0.01), hi = _rrPctl(vals, 0.99);
   if (lo == null || hi == null || hi <= lo) return {};
   const pad = (hi - lo) * 0.05;
   return { min: lo - pad, max: hi + pad };
 }
 
-// ── 散布図の軸外れ値表示ヘルパー（M-1/M-2/M-3 バブルチャート共用） ──────────────
-
 // 対数X軸用の範囲: 下限=正値の p0.5（log(0) 回避＋極小外れ値での引き伸ばし防止）、
 // 上限=真の最大値×1.05。対数圧縮により上側はクランプ不要＝全点を範囲内へ収められる。
 // 正値が5点未満なら {} を返し、呼び出し側は線形軸へフォールバックする。
-function _mrrLogAxisRange(pts, key) {
+function _rrLogAxisRange(pts, key) {
   const vals = pts.map(p => p[key]).filter(v => v != null && v > 0);
   if (vals.length < 5) return {};
-  const lo = _mrrPctl(vals, 0.005);
+  const lo = _rrPctl(vals, 0.005);
   const hi = Math.max(...vals);
   return (lo == null || lo <= 0 || hi <= lo) ? {} : { min: lo, max: hi * 1.05 };
 }
@@ -2674,8 +2619,8 @@ function _mrrLogAxisRange(pts, key) {
 // 散布点の描画座標＋クランプ方向を算出する。線形時は x,y とも軸範囲へクランプ
 //（外れ値は端に境界表示）、対数X時は x は下限フロアのみ（上側は全域が範囲内）。
 // クランプ点は三角マーカーにし、はみ出た方向へ回転させて軸外れ値だと視覚区別する。
-// yKey は縦軸の値（既定 mu_raw。M-6 は相対 μ̂ の mu_rel・#807）。
-function _mrrGeom(pts, xKey, xRange, yRange, logX, yKey = 'mu_raw') {
+// yKey は縦軸の値（M-6・M-7 は相対 μ̂ の mu_rel・#807）。
+function _rrGeom(pts, xKey, xRange, yRange, logX, yKey) {
   const clamp = (val, R) => (R.min == null || val == null) ? val : Math.min(R.max, Math.max(R.min, val));
   let outCount = 0;
   const geo = pts.map(p => {
@@ -2705,13 +2650,13 @@ function _mrrGeom(pts, xKey, xRange, yRange, logX, yKey = 'mu_raw') {
 // フロンティア線用の座標: クランプしない実値（クランプすると端で線が垂直に立つ偽形状に
 // なるため）。軸範囲外へ出る区間はデータセットの clip:0 で chartArea 端において切断され、
 // 実際の方向へ「抜けて消える」表現になる。対数X時のみ log(0) 回避の下限フロアを掛ける。
-function _mrrLineXY(p, xKey, xRange, logX, yKey = 'mu_raw') {
+function _rrLineXY(p, xKey, xRange, logX, yKey) {
   const x = (logX && xRange.min != null) ? Math.max(p[xKey], xRange.min) : p[xKey];
   return { x, y: p[yKey] };
 }
 
 // チャート右上に「軸外れ N点」の注記をオーバーレイ表示（0点なら消す）。
-function _mrrClipNote(canvas, outCount) {
+function _rrClipNote(canvas, outCount) {
   const host = canvas.parentElement;
   if (!host) return;
   let el = host.querySelector('.chart-clip-note');
@@ -2724,10 +2669,8 @@ function _mrrClipNote(canvas, outCount) {
   el.textContent = outCount > 0 ? `▲ ${outCount}点 = 軸範囲外（端に境界表示・実値はツールチップ参照）` : '';
 }
 
-// 対数X軸トグルの状態と切替 UI。表示のみの切替（効用計算・モデル実行に不関与）で、
-// id は param-* 形式でないためサーバーへ送られない。M-2/M-6/M-3 は結果 HTML ごとチェック
-// ボックスを再注入するため、状態を保持して checked を復元する（M-2/M-6 は共通ビューが持つ）。
-let _mrrLogX = false, _dlmLogX = false;
+// 対数X軸の切替 UI。表示のみの切替（効用計算・モデル実行に不関与）で、id は param-* 形式で
+// ないためサーバーへ送られない。結果を描くたびに作り直すので、状態はビュー（logX）が持つ。
 function _logToggleHTML(id, checked) {
   return `<div style="display:flex;justify-content:flex-end;margin-bottom:2px">
     <label style="font-size:11px;color:var(--text-secondary);display:inline-flex;align-items:center;gap:5px;cursor:pointer">
@@ -2736,16 +2679,12 @@ function _logToggleHTML(id, checked) {
 }
 document.addEventListener('change', (e) => {
   const id = e.target && e.target.id;
-  if (id === 'mrr-log-x')      { _mrrLogX = e.target.checked; if (_mrrData) _mrrPaintChart(_mrrRecompute()); }
-  else if (id === 'dlm-log-x') { _dlmLogX = e.target.checked; if (_dlmData) _dlmPaintBubbleChart(_dlmRecompute()); }
-  else {
-    const view = Object.values(_RR_VIEWS).find(w => id === `${w.cfg.prefix}-log-x`);
-    if (view) { view.logX = e.target.checked; if (view.data) _rrPaintChart(view, _rrRecompute(view)); }
-  }
+  const view = id && Object.values(_RR_VIEWS).find(w => id === `${w.cfg.prefix}-log-x`);
+  if (view) { view.logX = e.target.checked; if (view.data) _rrPaintChart(view, _rrRecompute(view)); }
 });
 
 // 効用 U → 色（スレート→紫の濃淡）。高 U ほど紫が濃い。
-function _mrrUColor(u, uMin, uMax, alpha) {
+function _rrUColor(u, uMin, uMax, alpha) {
   const t = uMax > uMin ? (u - uMin) / (uMax - uMin) : 0.5;
   const r = Math.round(100 + (167 - 100) * t);
   const g = Math.round(116 + (139 - 116) * t);
@@ -2754,7 +2693,7 @@ function _mrrUColor(u, uMin, uMax, alpha) {
 }
 
 // 負の効用 D → 色（オレンジ→赤の濃淡）。高 D（売り信号強）ほど赤が濃い。
-function _mrrDColor(d, dMin, dMax, alpha) {
+function _rrDColor(d, dMin, dMax, alpha) {
   const t = dMax > dMin ? Math.min(1, Math.max(0, (d - dMin) / (dMax - dMin))) : 0.5;
   const r = Math.round(251 + (239 - 251) * t);  // 251 → 239
   const g = Math.round(146 + (68  - 146) * t);  // 146 → 68
@@ -2764,7 +2703,7 @@ function _mrrDColor(d, dMin, dMax, alpha) {
 
 // アウトオブサンプル検証（OOF）: μ̂ が将来リターンを順序付けるか（無リーク・再学習なし・#272）。
 // M-1・M-2・M-6 が共有し、M-3 の _dlmOofHTML と同じ描画（同一指標でモデル横並び比較可能）。
-function _mrrOofHTML(data) {
+function _oofPanelHTML(data) {
   const oof = data.oof_backtest || {};
   const qr  = oof.quantile_returns || [];
   const ic  = oof.rank_ic || {};
@@ -2813,71 +2752,45 @@ function _mrrOofHTML(data) {
   </div>`;
 }
 
-// CV 指標パネル（リスク軸に非依存）。
-function _mrrPaintCv(data) {
-  const cv = data.cv_metrics || {};
-  const waiting = document.getElementById('mrr-cv-waiting');
-  const cvContent = document.getElementById('mrr-cv-content');
-  if (waiting) waiting.classList.add('hidden');
-  if (!cvContent) return;
-  cvContent.classList.remove('hidden');
-  const el = (id) => document.getElementById(id);
-  el('mrr-mean-r2').textContent    = cv.mean_r2  != null ? cv.mean_r2.toFixed(3)  : '-';
-  el('mrr-mean-rmse').textContent   = cv.mean_rmse != null ? cv.mean_rmse.toFixed(4) : '-';
-  el('mrr-n-features').textContent  = (data.selected_features || []).length;
-  el('mrr-features-list').textContent = (data.selected_features || []).join('、') || '（なし）';
-  _mrrPaintCoefBars(data.feature_coefs || {});
-  const folds = cv.folds || [];
-  el('mrr-fold-tbody').innerHTML = folds.length
-    ? folds.map((f, i) =>
-        `<tr><td>${i+1}</td><td>${f.n_train||'-'}</td><td>${f.n_test||'-'}</td>
-         <td class="${f.r2>0.3?'text-green':''}">${f.r2!=null?f.r2.toFixed(3):'-'}</td>
-         <td>${f.rmse!=null?f.rmse.toFixed(4):'-'}</td></tr>`).join('')
-    : '<tr><td colspan="5" style="color:var(--text-muted)">CVフォルドなし（学習月数が不足。株価週次履歴の蓄積を待つ必要があります）</td></tr>';
-  const oofEl = el('mrr-oof-content');
-  if (oofEl) oofEl.innerHTML = _mrrOofHTML(data);
-}
-
 // 特徴量コードを種別分類（交差項 > マクロ > テクニカル > 財務）。
-function _mrrCoefType(name) {
+function _coefType(name) {
   if (name.includes('_x_')) return 'cross';
   if (name.startsWith('macro_')) return 'macro';
   if (name.startsWith('momentum')) return 'tech';
   return 'fin';
 }
 // 特徴量コードを表示ラベル化。交差項は '_x_' で分割し各要素をラベル化して ' × ' で連結。
-function _mrrCoefLabel(name) {
+function _coefLabel(name) {
   if (name.includes('_x_')) {
-    return name.split('_x_').map(part => MRR_FEAT_LABELS[part] || part).join(' × ');
+    return name.split('_x_').map(part => FEAT_LABELS[part] || part).join(' × ');
   }
-  return MRR_FEAT_LABELS[name] || name;
+  return FEAT_LABELS[name] || name;
 }
 // 標準化係数の横バー（ゼロ中心・正右/負左）。種別で色分け、|係数| 降順に並べる。
-// hostId/legendId を省略すると既定の 'mrr-coef-bars'/'mrr-coef-legend' を使用（M-1 後方互換）。
-function _mrrPaintCoefBars(coefs, hostId, legendId) {
-  const host = document.getElementById(hostId || 'mrr-coef-bars');
-  const legend = document.getElementById(legendId || 'mrr-coef-legend');
+function _paintCoefBars(coefs, hostId, legendId) {
+  const host = document.getElementById(hostId);
+  const legend = document.getElementById(legendId);
   if (!host) return;
   const entries = Object.entries(coefs).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
   if (!entries.length) { host.innerHTML = '<span style="color:var(--text-muted);font-size:12px">（係数なし）</span>'; if (legend) legend.innerHTML = ''; return; }
   const maxAbs = Math.max(...entries.map(([, v]) => Math.abs(v))) || 1;
   // 凡例（出現した種別のみ）
   if (legend) {
-    const used = [...new Set(entries.map(([n]) => _mrrCoefType(n)))];
+    const used = [...new Set(entries.map(([n]) => _coefType(n)))];
     legend.innerHTML = used.map(t =>
-      `<span style="display:inline-flex;align-items:center;gap:4px"><span style="width:10px;height:10px;border-radius:3px;background:${MRR_COEF_COLORS[t]};display:inline-block"></span>${MRR_COEF_TYPE_LABELS[t]}</span>`
+      `<span style="display:inline-flex;align-items:center;gap:4px"><span style="width:10px;height:10px;border-radius:3px;background:${COEF_COLORS[t]};display:inline-block"></span>${COEF_TYPE_LABELS[t]}</span>`
     ).join('');
   }
   host.innerHTML = entries.map(([name, v]) => {
-    const t = _mrrCoefType(name);
-    const color = MRR_COEF_COLORS[t];
+    const t = _coefType(name);
+    const color = COEF_COLORS[t];
     const w = (Math.abs(v) / maxAbs) * 50;           // 片側 0–50%
     const pos = v >= 0;
     const bar = pos
       ? `<div style="position:absolute;left:50%;width:${w}%;height:14px;background:${color};border-radius:0 3px 3px 0"></div>`
       : `<div style="position:absolute;right:50%;width:${w}%;height:14px;background:${color};border-radius:3px 0 0 3px"></div>`;
     return `<div style="display:flex;align-items:center;gap:8px;margin-bottom:3px">
-        <div style="width:190px;flex:none;font-size:11px;color:var(--text-body);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${name}">${_mrrCoefLabel(name)}</div>
+        <div style="width:190px;flex:none;font-size:11px;color:var(--text-body);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${name}">${_coefLabel(name)}</div>
         <div style="position:relative;flex:1;height:14px;background:var(--border-subtle);border-radius:3px">
           <div style="position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:var(--text-muted)"></div>${bar}
         </div>
@@ -2886,211 +2799,20 @@ function _mrrPaintCoefBars(coefs, hostId, legendId) {
   }).join('');
 }
 
-// バブルチャート: x=選択リスク軸 / y=μ_raw / 色=効用U / 枠線・線=パレート。
-// 散布図は全社（リスク-リターンの全体像）を描き、効用上位 top_n を少し大きく濃く強調する。
-// 「Uで絞った上位N」だけを描くとリスク方向に潰れるため、母集団を描いてフロンティアを見せる。
-// 径は固定（R1 はほぼ一定で径エンコードが無意味なため）。
-function _mrrPaintChart(v) {
-  _keepRepaint('mrr', () => _mrrPaintChart(v));
-  const chartCard = document.getElementById('mrr-chart-card');
-  const canvas = document.getElementById('chart-mrr-bubble');
-  if (!chartCard || !canvas || !window.Chart) return;
-  if (_mrrChart) { _mrrChart.destroy(); _mrrChart = null; }
-  const pts = v.all;
-  if (!pts.length) { chartCard.classList.add('hidden'); return; }
-  chartCard.classList.remove('hidden');
-  const axisKey = v.axis;
-  const topSet = new Set(v.top.map(p => p.edinet_code));
-  const us = pts.map(p => p._u);
-  const uMin = Math.min(...us), uMax = Math.max(...us);
-  // 軸範囲: 線形時は [p1,p99] 固定（外れ値で潰れない）。対数X時は下限フロアのみで全域表示。
-  const logRange = _mrrLogX ? _mrrLogAxisRange(pts, axisKey) : {};
-  const useLogX = logRange.min != null;
-  const xRange = useLogX ? logRange : _mrrAxisRange(pts, axisKey);
-  const yRange = _mrrAxisRange(pts, 'mu_raw');
-  // 散布点は範囲へクランプして端に境界表示し、三角マーカーで軸外れ値だと視覚区別する。
-  const G = _mrrGeom(pts, axisKey, xRange, yRange, useLogX);
-  // D 範囲（反Pareto点のみで算出・着色用）。
-  const dsVals = pts.filter(p => p._anti_pareto).map(p => p._d);
-  const dMin = dsVals.length ? Math.min(...dsVals) : 0;
-  const dMax = dsVals.length && Math.max(...dsVals) > dMin ? Math.max(...dsVals) : dMin + 1;
-  // サイズは固定（R1 はほぼ一定で径エンコードが退化するため）。全社の雲が見えるよう
-  // 背景点も視認可能な大きさ・不透明度にし、上位 top_n とパレートを少し大きく強調する。
-  const bubble = pts.map((p, i) => ({
-    x: G.geo[i].x, y: G.geo[i].y,
-    r: (p._pareto || p._anti_pareto) ? 6 : (topSet.has(p.edinet_code) ? 5 : 3),
-    _p: p, _top: topSet.has(p.edinet_code), _clip: G.geo[i].clip,
-  }));
-  // 反Pareto点はオレンジ→赤グラデーション（D 値）、それ以外は紫（U 値）。
-  const bg = pts.map(p =>
-    p._anti_pareto
-      ? _mrrDColor(p._d, dMin, dMax, topSet.has(p.edinet_code) ? 0.85 : 0.6)
-      : _mrrUColor(p._u, uMin, uMax, topSet.has(p.edinet_code) ? 0.9 : 0.55)
-  );
-  const bc = pts.map(p =>
-    p._pareto      ? cssVar('--val-up-text') :
-    p._anti_pareto ? cssVar('--val-down-text') :
-    topSet.has(p.edinet_code) ? cssVarAlpha('--text', 0.9) : cssVarAlpha('--text-secondary', 0.4)
-  );
-  const bw = pts.map(p => (p._pareto || p._anti_pareto) ? 2.5 : (topSet.has(p.edinet_code) ? 1.2 : 0.5));
-  const front = pts.filter(p => p._pareto)
-    .map(p => _mrrLineXY(p, axisKey, xRange, useLogX))
-    .sort((a, b) => a.x - b.x);
-  const antifront = pts.filter(p => p._anti_pareto)
-    .map(p => _mrrLineXY(p, axisKey, xRange, useLogX))
-    .sort((a, b) => a.x - b.x);
-  _mrrChart = new Chart(canvas, {
-    data: { datasets: [
-      { type: 'line', label: '効率的フロンティア（買い）', data: front, clip: 0,
-        borderColor: cssVar('--val-up-text'), borderWidth: 2, pointRadius: 0, fill: false, tension: 0, order: 0 },
-      { type: 'line', label: '非効率的フロンティア（売り）', data: antifront, clip: 0,
-        borderColor: cssVar('--val-down-text'), borderWidth: 2, borderDash: [6, 3], pointRadius: 0, fill: false, tension: 0, order: 0 },
-      { type: 'bubble', label: `銘柄（全${pts.length}社・上位${v.top.length}を強調）`, data: bubble,
-        backgroundColor: bg, borderColor: bc, borderWidth: bw, order: 1,
-        pointStyle: G.styles, rotation: G.rots },
-    ]},
-    options: {
-      responsive: true, maintainAspectRatio: false,
-      plugins: {
-        legend: { position: 'top' },
-        tooltip: { filter: (ctx) => !ctx.raw || ctx.raw._top !== false || ctx.datasetIndex === 0,
-          callbacks: { label: (ctx) => {
-          const p = ctx.raw && ctx.raw._p;
-          if (!p) return '';
-          return [
-            p.company_name || p.edinet_code,
-            `${MU_HEAD.forecast.label}: ${((p.mu_raw ?? 0) * 100).toFixed(2)}%`,
-            `${MRR_AXIS_LABELS[axisKey] || axisKey}: ${(p[axisKey] ?? 0).toFixed(4)}`,
-            axisKey !== 'r2' && p.r2 != null ? `R2 ボラ: ${(p.r2 * 100).toFixed(2)}%` : null,
-            axisKey !== 'r_macro' && p.r_macro != null ? `R_macro: ${(p.r_macro * 100).toFixed(2)}%` : null,
-            `R3 信頼性: ${p.r3 != null ? p.r3.toFixed(4) : '-'}`,
-            `U（効用）: ${p._u != null ? p._u.toFixed(4) : '-'}`,
-            `D（負効用）: ${p._d != null ? p._d.toFixed(4) : '-'}`,
-            ctx.raw._clip ? '▲ 軸範囲外（チャート端に境界表示）' : '',
-            p._pareto ? '★ 効率的フロンティア（買い）' : '',
-            p._anti_pareto ? '▼ 非効率的フロンティア（売り）' : '',
-          ].filter(Boolean);
-        }}},
-      },
-      scales: {
-        // 数値スケールを明示。frontier の line データセットがあると Chart.js は x 軸を
-        // 既定で category スケールにし、数値 min/max を無視して点を等間隔配置するため
-        // （= x がクランプされず外れ値で潰れる主因）。linear / logarithmic を強制する。
-        x: { type: useLogX ? 'logarithmic' : 'linear',
-             title: { display: true, text: `リスク（${MRR_AXIS_LABELS[axisKey]}）` },
-             min: xRange.min, max: xRange.max },
-        y: { type: 'linear', title: { display: true, text: `期待リターン（${MU_HEAD.forecast.label}）` },
-             min: yRange.min, max: yRange.max },
-      },
-    },
-  });
-  _mrrClipNote(canvas, G.outCount);
-}
-
-// ランキング表（クライアント算出の U・パレートで描画）。
-// 画面の並び（U = μ − λR）を測った結果（#815・ADR-0050 の 2026-10-07 追記）。測ったのは当時の既定の
-// λ=1.0 だけ（R は画面と同じ生の値・分母は当時の既定の並び R2・λ=1.0）。R2 の並びは μ だけの並び（λ=0）と
-// 有意差なし、R_macro の並びは R2 より rank-IC・売り側スプレッドとも有意に劣後した。
-const _MRR_RISK_MEASURED_LAMBDA = 1.0;
-
-function _mrrLambdaNoteHTML(v) {
-  if (!(v.lambda > 0)) return '';
-  const warn = 'margin-bottom:8px;padding:8px 12px;border-radius:6px;font-size:11px;background:var(--status-warn-bg);color:var(--status-warn-text)';
-  if (v.axis === 'r_macro') {
-    return `<div style="${warn}">R_macro で並べると、λ=1.0 では順位とその後のリターンの相関（rank-IC）がほぼ 0（+0.015）まで落ち、R2 の並び（当時の既定）より rank-IC・売り側の成績とも有意に劣りました。過去の月にも 2026年に推定した β を当てた、未来情報を含む上限での結果です。</div>`;
-  }
-  if (v.lambda !== _MRR_RISK_MEASURED_LAMBDA) {
-    return `<div style="${warn}">λ=${v.lambda} の並び（U = μ − λR の順）は成績を測っていません（測ったのは λ=${_MRR_RISK_MEASURED_LAMBDA.toFixed(1)} だけ）。既定は λ=0（μ の順）です。</div>`;
-  }
-  return `<div style="${warn}">R2・λ=1.0 の並びは、全体の順位では μ だけの並び（λ=0・既定）と有意な差がありませんでしたが、上位10社の超過リターンは μ の順より有意に悪くなりました（−21.6%）。リスクを引くぶん上位は低ボラ寄りになります。</div>`;
-}
-
-function _mrrTableHTML(v) {
-  if (!v.top.length) {
-    return `<div class="text-sm" style="padding:20px;text-align:center;color:var(--text-secondary)">${esc(_riskAxisEmptyMessage(v.axis))}</div>`;
-  }
-  const total = (_mrrData && _mrrData.results ? _mrrData.results.length : v.top.length);
-  const header = `<tr><th>順位</th><th>証券コード</th><th>企業名</th><th>業種</th>
-    <th>${muHeadCell(MU_HEAD.forecast, '線形回帰の素の予測値（業種平均への収縮なし）。')}</th><th>R2 ボラ</th><th>R_macro</th><th>R3 信頼性</th><th>効用 U</th><th>D（負効用）</th><th>F</th></tr>`;
-  const rows = v.top.map((r, i) => {
-    const mu = r.mu_raw ?? 0;
-    const muClass = mu > 0 ? 'text-green' : 'text-red';
-    const frontierTag = r._pareto
-      ? `<span style="color:var(--val-up-text);font-weight:700" title="効率的フロンティア（買い）">★</span>`
-      : r._anti_pareto
-        ? `<span style="color:var(--val-down-text);font-weight:700" title="非効率的フロンティア（売り）">▼</span>`
-        : '';
-    const r3Warn = v.r3Gate > 0 && r.r3 != null && r.r3 > v.r3Gate * 0.8
-      ? ` style="color:var(--status-warn-text)"` : '';
-    return `<tr>
-      <td>${i+1}</td>
-      <td>${esc(r.sec_code||'-')}</td>
-      <td><a href="/company/${esc(r.edinet_code||'')}" class="co-link" target="_blank" rel="noopener">${esc(r.company_name||'-')}</a></td>
-      <td style="font-size:11px">${esc(r.industry||'-')}</td>
-      <td class="${muClass}">${(mu*100).toFixed(2)}%</td>
-      <td>${r.r2!=null?(r.r2*100).toFixed(2)+'%':'-'}</td>
-      <td style="font-size:11px;color:var(--text-secondary)">${r.r_macro!=null?(r.r_macro*100).toFixed(2)+'%':'-'}</td>
-      <td style="font-size:11px;color:var(--text-secondary)"${r3Warn}>${r.r3!=null?r.r3.toFixed(4):'-'}</td>
-      <td class="text-green">${r._u!=null?r._u.toFixed(4):'-'}</td>
-      <td style="color:var(--val-down-text)">${r._d!=null?r._d.toFixed(4):'-'}</td>
-      <td style="text-align:center">${frontierTag}</td>
-    </tr>`;
-  }).join('');
-
-  return `
-    <div class="flex-between" style="flex-wrap:wrap;gap:8px;margin-bottom:10px">
-      <h2 class="section-title" style="margin-bottom:0">
-        リスク-リターンランキング
-        <span class="tag tag-purple" style="margin-left:6px">上位${v.top.length} / 全${total}社</span>
-        <span class="tag" style="margin-left:6px">横軸: ${MRR_AXIS_LABELS[v.axis]}</span>
-        <span class="tag" style="margin-left:6px">λ=${v.lambda}</span>
-      </h2>
-      <div class="text-sm" style="color:var(--text-muted)">λ・リスク軸・表示件数は即時反映（再計算不要）</div>
-    </div>
-    ${_mrrLambdaNoteHTML(v)}
-    <div class="text-sm" style="color:var(--text-muted);margin-bottom:6px;font-size:11px">
-      ※ μ̂ は52週（1年）先の年率対数リターン予測（例: 表示10.00% = 年率+10%）。モデルの素の銘柄別推定（収縮なし）。検証 R² は低く推定にはノイズを含むため、
-      順位は目安。
-    </div>
-    <div style="overflow-x:auto">
-      <table><thead>${header}</thead><tbody>${rows}</tbody></table>
-    </div>`;
-}
-
-// λ／リスク軸／表示件数の変更でクライアント再描画（モデル再学習なし）。
-function _mrrRepaint() {
-  if (!_mrrData) return;
-  const v = _mrrRecompute();
-  _mrrPaintChart(v);
-  const content = document.getElementById('dynresult-content-macro_risk_return');
-  if (content) content.innerHTML = _mrrTableHTML(v);
-}
-function _mrrScheduleRepaint() {
-  if (!_mrrData) return;
-  clearTimeout(_mrrPaintTimer);
-  _mrrPaintTimer = setTimeout(_mrrRepaint, 80);  // スライダー連続入力をデバウンス
-}
-// λ/軸/件数/R3ゲートだけを即時クライアント反映（特徴量・マクロ等の変更は「実行」ボタンが必要）。
-const _MRR_CLIENT_PARAMS = ['lambda_risk', 'risk_axis', 'top_n', 'r3_gate'];
-function _mrrIsClientParam(id) {
-  const prefix = 'param-macro_risk_return-';
-  return id.startsWith(prefix) && _MRR_CLIENT_PARAMS.includes(id.slice(prefix.length));
-}
-document.addEventListener('input',  (e) => { if (e.target && e.target.id && _mrrIsClientParam(e.target.id)) _mrrScheduleRepaint(); });
-document.addEventListener('change', (e) => { if (e.target && e.target.id && _mrrIsClientParam(e.target.id)) _mrrScheduleRepaint(); });
-
-// ── リスク-リターン散布図の共通ビュー（M-2・M-6・#807）────────────────────────
-// サーバーは今買える社の全件の μ̂ とリスク軸を返し、λ・横軸・R3 ゲート・件数はここで
-// 再実行なしに描き直す。M-2 の `_mg*` をタブごとの設定（cfg）で動くようにしたもの。
-// M-1（_mrr*）と M-3（_dlm*）は未移行（同じ形のコピーが残っている）。
+// ── リスク-リターン散布図の共通ビュー（M-1・M-2・M-3・M-6・M-7・#807・#1619）─────────
+// サーバーは全社の μ̂ とリスク軸の値を返し、λ・横軸・R3 ゲート・件数はここで再実行なしに
+// 描き直す。図・効用・フロンティアを描くのはこの 1 本だけで、モデルごとの違いは設定（cfg）に置く。
 //   cfg.tabId          プラグイン名＝タブ id（param-<tabId>-* と dynresult-<tabId> を引く）
 //   cfg.prefix         この画面だけの DOM id の接頭辞（<prefix>-cv-wrap / chart-<prefix>-bubble 等）
-//   cfg.yKey / yLabel  縦軸の値と見出し（M-2 は mu_raw。M-6 は相対 μ̂ の mu_rel）
-//   cfg.defaultLambda  フォームにも応答にも λ が無いときの λ
-//   cfg.headerHTML(data) / afterHeader(data)   散布図の上のパネル（CV・OOF・係数）とその後の描画
-//   cfg.tableNote(v, data) / headCells(v) / rowCells(r, i, v)   表
+//   cfg.yKey / yLabel  縦軸の値と見出し（M-6・M-7 は相対 μ̂ の mu_rel。ほかは mu_raw）
 //   cfg.tooltipLines(p, axisKey)   散布点のツールチップ（銘柄名の次の行から）
-//   cfg.detailHTML(item, data)     行クリックで開くパネルの中身（null なら開かない）
+//   ── 次は必要なモデルだけが書く ──
+//   cfg.defaultLambda  フォームにも応答にも λ が無いときの λ（cfg.readParams があれば使わない）
+//   cfg.readParams(view) / rows(data)   フォームの読み方と、応答から銘柄の行を取り出す手順（M-3）
+//   cfg.headerHTML(data) / afterHeader(data)   散布図の上のパネル（CV・OOF・係数）とその後の描画
+//   cfg.tableNote(v, data) / headCells(v) / rowCells(r, i, v, c)   共通の形の表
+//   cfg.detailHTML(item, data)     行クリックで開くパネルの中身（無ければ「詳細」の入口を出さない）
+//   cfg.tableHTML(v, data) / afterTable()   表を丸ごと自分で描くモデル（M-1・M-3）とその後の描画
 // U とパレート集合は実際の μ̂（mu_raw）で取る。相対 μ̂ は全社を同じ量だけ平行移動した値
 // なので、縦軸を mu_rel にしても並びと集合は変わらない。
 const _RR_CLIENT_PARAMS = ['lambda_risk', 'risk_axis', 'top_n', 'r3_gate'];
@@ -3105,13 +2827,20 @@ function _riskReturnView(cfg) {
 }
 
 const _rrPct = (x, signed) => x == null ? '-' : `${signed && x > 0 ? '+' : ''}${(x * 100).toFixed(2)}%`;
+// 軸の目盛り（0.2 → 20%）。対数軸は Chart.js が文字を間引く（空文字を返す）ので、それに従う。
+// 両端の目盛りは軸の範囲そのもの（p1・p99 に余白を足した半端な値）なので、短く丸める。
+function _rrPctTick(value, index, ticks) {
+  if (this.type === 'logarithmic' && !Chart.Ticks.formatters.logarithmic.call(this, value, index, ticks)) return '';
+  const isEdge = index === 0 || index === ticks.length - 1;
+  return `${+(value * 100).toFixed(isEdge ? 1 : 2)}%`;
+}
 
 function _rrRender(view, data) {
   view.data = data;
   _updateRiskAxisOption(view.cfg.tabId, data.r_macro_available !== false);
   _rrInjectHeader(view, data);
   const v = _rrRecompute(view);
-  setTimeout(() => _rrPaintChart(view, v), 0);
+  setTimeout(() => { _rrPaintChart(view, v); if (view.cfg.afterTable) view.cfg.afterTable(); }, 0);
   return _rrTableHTML(view, v);
 }
 
@@ -3127,7 +2856,7 @@ function _rrInjectHeader(view, data) {
     wrap.id = `${c.prefix}-cv-wrap`;
     dynResult.insertAdjacentElement('beforebegin', wrap);
   }
-  wrap.innerHTML = `${c.headerHTML(data)}
+  wrap.innerHTML = `${c.headerHTML ? c.headerHTML(data) : ''}
   ${_logToggleHTML(`${c.prefix}-log-x`, view.logX)}
   ${makeChartContainer(`chart-${c.prefix}-bubble`, 360)}`;
   if (c.afterHeader) setTimeout(() => c.afterHeader(data), 0);
@@ -3147,13 +2876,14 @@ function _rrReadParams(view) {
 }
 
 function _rrRecompute(view) {
-  const { lambda, axis, topN, r3Gate } = _rrReadParams(view);
-  const items = (view.data && view.data.results ? view.data.results : [])
+  const c = view.cfg, data = view.data || {};
+  const { lambda, axis, topN, r3Gate } = (c.readParams || _rrReadParams)(view);
+  const items = (c.rows ? c.rows(data) : data.results || [])
     .filter(r => r[axis] != null && r.mu_raw != null)
     .filter(r => r3Gate <= 0 || r.r3 == null || r.r3 <= r3Gate)
     .map(r => ({ ...r, _u: r.mu_raw - lambda * r[axis], _d: lambda * r[axis] - r.mu_raw }));
-  const paretoSet = _mrrParetoSet(items, axis);
-  const antiParetoSet = _mrrAntiParetoSet(items, axis);
+  const paretoSet = _rrParetoSet(items, axis);
+  const antiParetoSet = _rrAntiParetoSet(items, axis);
   items.forEach(it => {
     it._pareto = paretoSet.has(it.edinet_code);
     it._anti_pareto = antiParetoSet.has(it.edinet_code);
@@ -3176,11 +2906,11 @@ function _rrPaintChart(view, v) {
   const us = pts.map(p => p._u);
   const uMin = Math.min(...us), uMax = Math.max(...us);
   const dMax = Math.max(...pts.filter(q => q._anti_pareto).map(q => q._d));
-  const logRange = view.logX ? _mrrLogAxisRange(pts, axisKey) : {};
+  const logRange = view.logX ? _rrLogAxisRange(pts, axisKey) : {};
   const useLogX = logRange.min != null;
-  const xRange = useLogX ? logRange : _mrrAxisRange(pts, axisKey);
-  const yRange = _mrrAxisRange(pts, yKey);
-  const G = _mrrGeom(pts, axisKey, xRange, yRange, useLogX, yKey);
+  const xRange = useLogX ? logRange : _rrAxisRange(pts, axisKey);
+  const yRange = _rrAxisRange(pts, yKey);
+  const G = _rrGeom(pts, axisKey, xRange, yRange, useLogX, yKey);
   const bubble = pts.map((p, i) => ({
     x: G.geo[i].x, y: G.geo[i].y,
     r: (p._pareto || p._anti_pareto) ? 6 : (topSet.has(p.edinet_code) ? 5 : 3),
@@ -3188,11 +2918,11 @@ function _rrPaintChart(view, v) {
   }));
   const bg = pts.map(p =>
     p._anti_pareto
-      ? _mrrDColor(p._d, 0, dMax, 0.75)
-      : _mrrUColor(p._u, uMin, uMax, topSet.has(p.edinet_code) ? 0.9 : 0.55)
+      ? _rrDColor(p._d, 0, dMax, 0.75)
+      : _rrUColor(p._u, uMin, uMax, topSet.has(p.edinet_code) ? 0.9 : 0.55)
   );
-  const front = pts.filter(p => p._pareto).map(p => _mrrLineXY(p, axisKey, xRange, useLogX, yKey));
-  const antiFront = pts.filter(p => p._anti_pareto).map(p => _mrrLineXY(p, axisKey, xRange, useLogX, yKey));
+  const front = pts.filter(p => p._pareto).map(p => _rrLineXY(p, axisKey, xRange, useLogX, yKey));
+  const antiFront = pts.filter(p => p._anti_pareto).map(p => _rrLineXY(p, axisKey, xRange, useLogX, yKey));
   view.chart = new Chart(canvas, {
     type: 'bubble',
     data: {
@@ -3210,12 +2940,12 @@ function _rrPaintChart(view, v) {
         tooltip:{callbacks:{label:ctx=>{const p=ctx.raw._p;if(!p)return'';return[`${esc(p.company_name||p.edinet_code)} (${esc(p.sec_code||'')})`,...c.tooltipLines(p,axisKey),ctx.raw._clip?'▲ 軸範囲外（チャート端に境界表示）':'',p._pareto?'★ 効率的フロンティア':p._anti_pareto?'▼ 非効率的フロンティア':''].filter(Boolean)}}}
       },
       scales:{
-        x:{type:useLogX?'logarithmic':'linear',title:{display:true,text:_RR_AXIS_LABELS[axisKey]||axisKey,color:cssVar('--text-secondary'),font:{size:11}},grid:{color:cssVar('--border-subtle')},ticks:{color:cssVar('--text-muted')},...(xRange.min!=null?{min:xRange.min,max:xRange.max}:{})},
-        y:{title:{display:true,text:c.yLabel,color:cssVar('--text-secondary'),font:{size:11}},grid:{color:cssVar('--border-subtle')},ticks:{color:cssVar('--text-muted')},...(yRange.min!=null?{min:yRange.min,max:yRange.max}:{})},
+        x:{type:useLogX?'logarithmic':'linear',title:{display:true,text:_RR_AXIS_LABELS[axisKey]||axisKey,color:cssVar('--text-secondary'),font:{size:11}},grid:{color:cssVar('--border-subtle')},ticks:{color:cssVar('--text-muted'),callback:_rrPctTick},...(xRange.min!=null?{min:xRange.min,max:xRange.max}:{})},
+        y:{title:{display:true,text:c.yLabel,color:cssVar('--text-secondary'),font:{size:11}},grid:{color:cssVar('--border-subtle')},ticks:{color:cssVar('--text-muted'),callback:_rrPctTick},...(yRange.min!=null?{min:yRange.min,max:yRange.max}:{})},
       }
     }
   });
-  _mrrClipNote(canvas, G.outCount);
+  _rrClipNote(canvas, G.outCount);
 }
 
 // 表の共通の列（先頭4列と末尾4列）。間の μ 列だけモデルごとに違う。
@@ -3234,16 +2964,16 @@ function _companyLink(edinetCode, name) {
 }
 function _rrLeadCells(r, i, c) {
   const name = r.company_name || r.edinet_code;
-  const btn = _rowDetailBtn(i + 1, name,
-    `data-click="_rrSelectRow" data-arg="${esc(c.tabId)}" data-arg2="${esc(r.edinet_code)}" aria-controls="${esc(c.prefix)}-detail-panel"`);
-  return `<td>${btn}</td>
+  const rank = c.detailHTML ? _rowDetailBtn(i + 1, name,
+    `data-click="_rrSelectRow" data-arg="${esc(c.tabId)}" data-arg2="${esc(r.edinet_code)}" aria-controls="${esc(c.prefix)}-detail-panel"`) : i + 1;
+  return `<td>${rank}</td>
       <td>${esc(r.sec_code||'-')}</td>
       <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${_companyLink(r.edinet_code, name)}</td>
       <td>${esc(r.industry||'-')}</td>`;
 }
 function _rrTailCells(r, axis) {
   const frontier = r._pareto ? '★' : r._anti_pareto ? '▼' : '';
-  return `<td>${r[axis]!=null?r[axis].toFixed(3):'-'}</td>
+  return `<td>${_rrPct(r[axis])}</td>
       <td>${r._u!=null?r._u.toFixed(3):'-'}</td>
       <td>${r.r3!=null?r.r3.toFixed(3):'-'}</td>
       <td style="color:${r._pareto?'var(--val-up-text)':r._anti_pareto?'var(--val-down-text)':'var(--text-muted)'}">${frontier}</td>`;
@@ -3251,15 +2981,18 @@ function _rrTailCells(r, axis) {
 
 function _rrTableHTML(view, v) {
   const c = view.cfg;
+  if (c.tableHTML) return c.tableHTML(v, view.data || {});
   if (!v.top.length) {
     return `<div class="text-sm" style="padding:20px;text-align:center;color:var(--text-secondary)">${esc(_riskAxisEmptyMessage(v.axis))}</div>`;
   }
   // 行クリックは data-click＋委譲（インラインの onclick は CSP の script-src-attr で遮断される・#807）
-  const rows = v.top.map((r, i) =>
-    `<tr style="cursor:pointer" data-click="_rrSelectRow" data-arg="${esc(c.tabId)}" data-arg2="${esc(r.edinet_code)}">${c.rowCells(r, i, v, c)}</tr>`
-  ).join('');
+  const open = r => c.detailHTML
+    ? ` style="cursor:pointer" data-click="_rrSelectRow" data-arg="${esc(c.tabId)}" data-arg2="${esc(r.edinet_code)}"` : '';
+  const rows = v.top.map((r, i) => `<tr${open(r)}>${c.rowCells(r, i, v, c)}</tr>`).join('');
+  const panel = c.detailHTML
+    ? `<div id="${c.prefix}-detail-panel" class="hidden" role="region" aria-label="選んだ銘柄の詳細" style="margin-bottom:16px;padding:12px 16px;background:var(--bg-sunken);border-radius:8px;border:1px solid var(--border-muted)"></div>` : '';
   return `${c.tableNote(v, view.data || {})}
-    <div id="${c.prefix}-detail-panel" class="hidden" role="region" aria-label="選んだ銘柄の詳細" style="margin-bottom:16px;padding:12px 16px;background:var(--bg-sunken);border-radius:8px;border:1px solid var(--border-muted)"></div>
+    ${panel}
     <div style="overflow-x:auto">
       <table>
         <thead><tr>${c.headCells(v)}</tr></thead>
@@ -3306,6 +3039,7 @@ function _rrRepaint(view) {
   _rrPaintChart(view, v);
   const content = document.getElementById(`dynresult-content-${view.cfg.tabId}`);
   if (content) content.innerHTML = _rrTableHTML(view, v);
+  if (view.cfg.afterTable) view.cfg.afterTable();
 }
 function _rrScheduleRepaint(view) {
   if (!view.data) return;
@@ -3322,6 +3056,120 @@ function _rrViewForParam(id) {
 }
 document.addEventListener('input',  (e) => { const w = e.target && e.target.id && _rrViewForParam(e.target.id); if (w) _rrScheduleRepaint(w); });
 document.addEventListener('change', (e) => { const w = e.target && e.target.id && _rrViewForParam(e.target.id); if (w) _rrScheduleRepaint(w); });
+
+// ── 線形回帰（M-1）レンダラ ──────────────────────────────────────────────
+// 図・効用・フロンティアは共通ビュー。表（D 列と R2・R_macro の 2 列を持つ）と CV の欄だけが M-1 のもの。
+const _mrrView = _riskReturnView({
+  tabId: 'macro_risk_return', prefix: 'mrr', yKey: 'mu_raw', defaultLambda: 0.0,
+  yLabel: `期待リターン（${MU_HEAD.forecast.label}）`,
+  afterHeader: _mrrPaintCv,
+  tableHTML: _mrrTableHTML,
+  tooltipLines: p => [
+    `${MU_HEAD.forecast.label}: ${_rrPct(p.mu_raw)}`,
+    `R2 ボラ: ${_rrPct(p.r2)}  R_macro: ${_rrPct(p.r_macro)}`,
+    `R3 信頼性: ${p.r3 != null ? p.r3.toFixed(4) : '-'}`,
+    `U（効用）: ${p._u.toFixed(4)}  D（負効用）: ${p._d.toFixed(4)}`,
+  ],
+});
+
+function renderMacroRiskReturn(data) {
+  return _rrRender(_mrrView, data);
+}
+
+// CV 指標パネル（リスク軸に非依存）。欄は templates/analysis.html の設定の隣にある。
+function _mrrPaintCv(data) {
+  const cv = data.cv_metrics || {};
+  const waiting = document.getElementById('mrr-cv-waiting');
+  const cvContent = document.getElementById('mrr-cv-content');
+  if (waiting) waiting.classList.add('hidden');
+  if (!cvContent) return;
+  cvContent.classList.remove('hidden');
+  const el = (id) => document.getElementById(id);
+  el('mrr-mean-r2').textContent    = cv.mean_r2  != null ? cv.mean_r2.toFixed(3)  : '-';
+  el('mrr-mean-rmse').textContent   = cv.mean_rmse != null ? cv.mean_rmse.toFixed(4) : '-';
+  el('mrr-n-features').textContent  = (data.selected_features || []).length;
+  el('mrr-features-list').textContent = (data.selected_features || []).join('、') || '（なし）';
+  _paintCoefBars(data.feature_coefs || {}, 'mrr-coef-bars', 'mrr-coef-legend');
+  const folds = cv.folds || [];
+  el('mrr-fold-tbody').innerHTML = folds.length
+    ? folds.map((f, i) =>
+        `<tr><td>${i+1}</td><td>${f.n_train||'-'}</td><td>${f.n_test||'-'}</td>
+         <td class="${f.r2>0.3?'text-green':''}">${f.r2!=null?f.r2.toFixed(3):'-'}</td>
+         <td>${f.rmse!=null?f.rmse.toFixed(4):'-'}</td></tr>`).join('')
+    : '<tr><td colspan="5" style="color:var(--text-muted)">CVフォルドなし（学習月数が不足。株価週次履歴の蓄積を待つ必要があります）</td></tr>';
+  const oofEl = el('mrr-oof-content');
+  if (oofEl) oofEl.innerHTML = _oofPanelHTML(data);
+}
+
+// ランキング表（クライアント算出の U・パレートで描画）。
+// 画面の並び（U = μ − λR）を測った結果（#815・ADR-0050 の 2026-10-07 追記）。測ったのは当時の既定の
+// λ=1.0 だけ（R は画面と同じ生の値・分母は当時の既定の並び R2・λ=1.0）。R2 の並びは μ だけの並び（λ=0）と
+// 有意差なし、R_macro の並びは R2 より rank-IC・売り側スプレッドとも有意に劣後した。
+const _MRR_RISK_MEASURED_LAMBDA = 1.0;
+
+function _mrrLambdaNoteHTML(v) {
+  if (!(v.lambda > 0)) return '';
+  const warn = 'margin-bottom:8px;padding:8px 12px;border-radius:6px;font-size:11px;background:var(--status-warn-bg);color:var(--status-warn-text)';
+  if (v.axis === 'r_macro') {
+    return `<div style="${warn}">R_macro で並べると、λ=1.0 では順位とその後のリターンの相関（rank-IC）がほぼ 0（+0.015）まで落ち、R2 の並び（当時の既定）より rank-IC・売り側の成績とも有意に劣りました。過去の月にも 2026年に推定した β を当てた、未来情報を含む上限での結果です。</div>`;
+  }
+  if (v.lambda !== _MRR_RISK_MEASURED_LAMBDA) {
+    return `<div style="${warn}">λ=${v.lambda} の並び（U = μ − λR の順）は成績を測っていません（測ったのは λ=${_MRR_RISK_MEASURED_LAMBDA.toFixed(1)} だけ）。既定は λ=0（μ の順）です。</div>`;
+  }
+  return `<div style="${warn}">R2・λ=1.0 の並びは、全体の順位では μ だけの並び（λ=0・既定）と有意な差がありませんでしたが、上位10社の超過リターンは μ の順より有意に悪くなりました（−21.6%）。リスクを引くぶん上位は低ボラ寄りになります。</div>`;
+}
+
+function _mrrTableHTML(v, data) {
+  if (!v.top.length) {
+    return `<div class="text-sm" style="padding:20px;text-align:center;color:var(--text-secondary)">${esc(_riskAxisEmptyMessage(v.axis))}</div>`;
+  }
+  const total = (data.results || v.top).length;
+  const header = `<tr><th>順位</th><th>証券コード</th><th>企業名</th><th>業種</th>
+    <th>${muHeadCell(MU_HEAD.forecast, '線形回帰の素の予測値（業種平均への収縮なし）。')}</th><th>R2 ボラ</th><th>R_macro</th><th>R3 信頼性</th><th>効用 U</th><th>D（負効用）</th><th>F</th></tr>`;
+  const rows = v.top.map((r, i) => {
+    const mu = r.mu_raw ?? 0;
+    const muClass = mu > 0 ? 'text-green' : 'text-red';
+    const frontierTag = r._pareto
+      ? `<span style="color:var(--val-up-text);font-weight:700" title="効率的フロンティア（買い）">★</span>`
+      : r._anti_pareto
+        ? `<span style="color:var(--val-down-text);font-weight:700" title="非効率的フロンティア（売り）">▼</span>`
+        : '';
+    const r3Warn = v.r3Gate > 0 && r.r3 != null && r.r3 > v.r3Gate * 0.8
+      ? ` style="color:var(--status-warn-text)"` : '';
+    return `<tr>
+      <td>${i+1}</td>
+      <td>${esc(r.sec_code||'-')}</td>
+      <td><a href="/company/${esc(r.edinet_code||'')}" class="co-link" target="_blank" rel="noopener">${esc(r.company_name||'-')}</a></td>
+      <td style="font-size:11px">${esc(r.industry||'-')}</td>
+      <td class="${muClass}">${(mu*100).toFixed(2)}%</td>
+      <td>${_rrPct(r.r2)}</td>
+      <td style="font-size:11px;color:var(--text-secondary)">${_rrPct(r.r_macro)}</td>
+      <td style="font-size:11px;color:var(--text-secondary)"${r3Warn}>${r.r3!=null?r.r3.toFixed(4):'-'}</td>
+      <td class="text-green">${r._u!=null?r._u.toFixed(4):'-'}</td>
+      <td style="color:var(--val-down-text)">${r._d!=null?r._d.toFixed(4):'-'}</td>
+      <td style="text-align:center">${frontierTag}</td>
+    </tr>`;
+  }).join('');
+
+  return `
+    <div class="flex-between" style="flex-wrap:wrap;gap:8px;margin-bottom:10px">
+      <h2 class="section-title" style="margin-bottom:0">
+        リスク-リターンランキング
+        <span class="tag tag-purple" style="margin-left:6px">上位${v.top.length} / 全${total}社</span>
+        <span class="tag" style="margin-left:6px">横軸: ${_RR_AXIS_LABELS[v.axis]}</span>
+        <span class="tag" style="margin-left:6px">λ=${v.lambda}</span>
+      </h2>
+      <div class="text-sm" style="color:var(--text-muted)">λ・リスク軸・表示件数は即時反映（再計算不要）</div>
+    </div>
+    ${_mrrLambdaNoteHTML(v)}
+    <div class="text-sm" style="color:var(--text-muted);margin-bottom:6px;font-size:11px">
+      ※ μ̂ は52週（1年）先の年率対数リターン予測（例: 表示10.00% = 年率+10%）。モデルの素の銘柄別推定（収縮なし）。検証 R² は低く推定にはノイズを含むため、
+      順位は目安。
+    </div>
+    <div style="overflow-x:auto">
+      <table><thead>${header}</thead><tbody>${rows}</tbody></table>
+    </div>`;
+}
 
 // ── 勾配ブースティング（M-2）レンダラ ─────────────────────────────────────
 // λ の既定は 0（#1112 で 1.0 から変更・ADR-0069 の 2026-11-06）・横軸の既定は R2（#816 で R_macro から変更・ADR-0050 の 2026-10-06 追記）。
@@ -3351,7 +3199,7 @@ const _mgView = _riskReturnView({
   headerHTML: _mgHeaderHTML,
   // SHAP バー（署名付き重要度＝棒長は重要度・左右は学習方向・#371）
   afterHeader: data => {
-    _mrrPaintCoefBars(data.feature_coefs_signed || data.feature_coefs || {}, 'mg-coef-bars', 'mg-coef-legend');
+    _paintCoefBars(data.feature_coefs_signed || data.feature_coefs || {}, 'mg-coef-bars', 'mg-coef-legend');
     _mgPaintInteractions(data.feature_interactions || []);
   },
   tableNote: v => `
@@ -3362,7 +3210,7 @@ const _mgView = _riskReturnView({
   rowCells: (r, i, v, c) => `${_rrLeadCells(r, i, c)}
       <td class="${r.mu_raw>0?'text-green':''}">${r.mu_raw!=null?(r.mu_raw*100).toFixed(2)+'%':'-'}</td>
       ${_rrTailCells(r, v.axis)}`,
-  tooltipLines: (p, axisKey) => [`μ=${p.mu_raw!=null?(p.mu_raw*100).toFixed(2)+'%':'-'}  R=${p[axisKey]!=null?p[axisKey].toFixed(3):'-'}  U=${p._u!=null?p._u.toFixed(3):'-'}`],
+  tooltipLines: (p, axisKey) => [`μ=${p.mu_raw!=null?(p.mu_raw*100).toFixed(2)+'%':'-'}  R=${_rrPct(p[axisKey])}  U=${p._u!=null?p._u.toFixed(3):'-'}`],
   detailHTML: _mgShapHTML,
 });
 
@@ -3415,7 +3263,7 @@ function _mgHeaderHTML(data) {
       <div id="mg-interact-bars" style="margin-top:4px"></div>
     </div>
   </div>
-  <div style="margin-bottom:16px">${_mrrOofHTML(data)}</div>`;
+  <div style="margin-bottom:16px">${_oofPanelHTML(data)}</div>`;
 }
 
 // SHAP 交互作用の上位ペア（#371）。棒長=交互作用強度・種別色は左特徴量で分類。
@@ -3429,8 +3277,8 @@ function _mgPaintInteractions(pairs) {
   const maxS = Math.max(...pairs.map(p => p.strength)) || 1;
   host.innerHTML = pairs.map(p => {
     const w = (p.strength / maxS) * 100;
-    const color = MRR_COEF_COLORS[_mrrCoefType(p.a)] || 'var(--status-info)';
-    const label = `${_mrrCoefLabel(p.a)} × ${_mrrCoefLabel(p.b)}`;
+    const color = COEF_COLORS[_coefType(p.a)] || 'var(--status-info)';
+    const label = `${_coefLabel(p.a)} × ${_coefLabel(p.b)}`;
     return `<div style="display:flex;align-items:center;gap:8px;margin-bottom:3px">
         <div style="width:240px;flex:none;font-size:11px;color:var(--text-body);text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(p.a)} × ${esc(p.b)}">${esc(label)}</div>
         <div style="position:relative;flex:1;height:14px;background:var(--border-subtle);border-radius:3px">
@@ -3446,7 +3294,7 @@ function _mgShapHTML(item) {
   if (!item.shap) return null;
   const entries = Object.entries(item.shap)
     .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
-    .map(([name, v]) => [MRR_FEAT_LABELS[name] || name, v]);
+    .map(([name, v]) => [FEAT_LABELS[name] || name, v]);
   return `
     <div style="font-size:12px;color:var(--accent-text);font-weight:600;margin-bottom:8px">
       SHAP 寄与内訳: ${esc(item.company_name||item.edinet_code)}（${esc(item.sec_code||'')}）
@@ -3481,7 +3329,7 @@ const _enetView = _riskReturnView({
   tabId: 'macro_enet', prefix: 'enet', yKey: 'mu_rel', defaultLambda: 0.0,
   yLabel: '相対 μ̂（今買える社の μ̂ 中央値との差・52週先対数リターン）',
   headerHTML: _enetHeaderHTML,
-  afterHeader: data => _mrrPaintCoefBars(data.feature_coefs || {}, 'enet-coef-bars', 'enet-coef-legend'),
+  afterHeader: data => _paintCoefBars(data.feature_coefs || {}, 'enet-coef-bars', 'enet-coef-legend'),
   tableNote: (v, data) => `
     ${_enetLambdaNoteHTML(v)}
     <div style="font-size:11px;color:var(--text-muted);margin-bottom:4px">※ μ̂ は52週（1年）先の年率対数リターン予測。相対 μ̂ = μ̂ − 今買える社の μ̂ 中央値（${_rrPct(data.mu_rel_center)}）。水準は未検証・順位は OOF で検証済み。</div>
@@ -3493,7 +3341,7 @@ const _enetView = _riskReturnView({
       ${_rrTailCells(r, v.axis)}`,
   tooltipLines: (p, axisKey) => [
     `相対μ̂=${_rrPct(p.mu_rel, true)}  μ̂=${_rrPct(p.mu_raw)}`,
-    `R=${p[axisKey]!=null?p[axisKey].toFixed(3):'-'}  U=${p._u!=null?p._u.toFixed(3):'-'}`,
+    `R=${_rrPct(p[axisKey])}  U=${p._u!=null?p._u.toFixed(3):'-'}`,
   ],
   detailHTML: _enetBreakdownHTML,
 });
@@ -3504,7 +3352,7 @@ function renderMacroEnet(data) {
 
 // ── M-7 時系列 Transformer（比較用・#1317・ADR-0079）──────────────────────────
 // 縦軸は M-6 と同じ相対 μ̂。M-7 も順位だけを OOF で答え合わせし、水準は検証の外。
-// 予測の内訳は出さない（注意機構の重みは寄与の和にならない）＝行クリックのパネルは開かない。
+// 予測の内訳は出さない（注意機構の重みは寄与の和にならない）＝ detailHTML を書かない。
 const _tfView = _riskReturnView({
   tabId: 'macro_transformer', prefix: 'tf', yKey: 'mu_rel', defaultLambda: 0.0,
   yLabel: '相対 μ̂（今買える社の μ̂ 中央値との差・52週先対数リターン）',
@@ -3519,9 +3367,8 @@ const _tfView = _riskReturnView({
       ${_rrTailCells(r, v.axis)}`,
   tooltipLines: (p, axisKey) => [
     `相対μ̂=${_rrPct(p.mu_rel, true)}  μ̂=${_rrPct(p.mu_raw)}`,
-    `R=${p[axisKey]!=null?p[axisKey].toFixed(3):'-'}  U=${p._u!=null?p._u.toFixed(3):'-'}`,
+    `R=${_rrPct(p[axisKey])}  U=${p._u!=null?p._u.toFixed(3):'-'}`,
   ],
-  detailHTML: () => null,
 });
 
 function renderMacroTransformer(data) {
@@ -3560,7 +3407,7 @@ function _tfHeaderHTML(data) {
     </div>
     <div style="margin-top:4px;font-size:11px;color:var(--text-muted)">${esc(seqLine)}</div>
   </div>
-  <div style="margin-bottom:16px">${_mrrOofHTML(data)}</div>
+  <div style="margin-bottom:16px">${_oofPanelHTML(data)}</div>
   <div style="margin-bottom:8px;padding:8px 12px;border-radius:6px;font-size:11px;background:var(--status-warn-bg);color:var(--status-warn-text)">
     M-7 が M-6・M-2 より当たるかは、事前に決めた物差しで測るまで分かりません。それまでは比較用として見てください。
   </div>`;
@@ -3597,7 +3444,7 @@ function _enetHeaderHTML(data) {
       <div style="font-size:11px;color:var(--text-muted);margin-top:4px">係数 0 は L1 で使われなかった列。マクロ列は同じ日付の全社で同じ値なので、同じ月の銘柄の順位は動かさない。</div>
     </div>
   </div>
-  <div style="margin-bottom:16px">${_mrrOofHTML(data)}</div>
+  <div style="margin-bottom:16px">${_oofPanelHTML(data)}</div>
   <div style="margin-bottom:8px;padding:8px 12px;border-radius:6px;font-size:11px;background:var(--bg-sunken);border:1px solid var(--border-muted);color:var(--text-secondary)">
     縦軸は<b>相対 μ̂</b>＝今買える社の μ̂ 中央値（${_rrPct(data.mu_rel_center)}）を 0 とした差です。全社を同じ量だけずらしただけなので、順位・フロンティア・U の並びは μ̂ と同じです。
     M-6 の μ̂ は<b>順位だけが OOF で検証済み</b>で、水準（何%上がるか）は検証していません。実際の μ̂ は表とツールチップに出します。
@@ -3614,7 +3461,7 @@ function _enetBreakdownHTML(item, data) {
   const hasSize = data.size_neutral != null;
   const entries = Object.entries(item.contrib)
     .sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]))
-    .map(([name, v]) => [MRR_FEAT_LABELS[name] || name, v]);
+    .map(([name, v]) => [FEAT_LABELS[name] || name, v]);
   const own = entries.reduce((s, [, v]) => s + v, 0);
   const row = (label, val, bold) =>
     `<div style="color:var(--text-secondary)${bold ? ';font-weight:600' : ''}">${label}</div><div style="text-align:right${bold ? ';font-weight:600' : ''}">${val}</div>`;
@@ -3642,123 +3489,33 @@ function _enetBreakdownHTML(item, data) {
 // サーバーは μ̂ 上位 N 銘柄の最新 α/β・信用区間・α/β 経路・1期先診断を返す。
 // 行クリックで銘柄を選択し、α または各 β の時系列（信用区間バンド）を Chart.js で描く。
 // λ スライダー操作で効用 U=μ̂−λR_macro・Pareto 判定をクライアント側で即時再計算。
-let _dlmData = null, _dlmChart = null, _dlmBubbleChart = null;
-let _dlmSel = null, _dlmSeries = 'alpha', _dlmPaintTimer = null;
+let _dlmChart = null, _dlmSel = null, _dlmSeries = 'alpha';
 
-// bubble wrap を dynresult-macro_dlm の直前に一度だけ注入する。
-function _dlmInjectBubble() {
-  let wrap = document.getElementById('dlm-bubble-wrap');
-  if (!wrap) {
-    wrap = document.createElement('div');
-    wrap.id = 'dlm-bubble-wrap';
-    const target = document.getElementById('dynresult-macro_dlm');
-    if (target) target.insertAdjacentElement('beforebegin', wrap);
-  }
-  wrap.innerHTML = _logToggleHTML('dlm-log-x', _dlmLogX) + makeChartContainer('chart-dlm-bubble', 360);
-}
-
-// λ・topN をパラメータフォームから読む（フォールバック: サーバー返却値）。
-function _dlmReadUtilityParams() {
+// 横軸は R_macro に固定で、λ と件数の既定もほかのモデルと違う（1.0・50 件）。
+function _dlmReadParams(view) {
   const g = id => document.getElementById('param-macro_dlm-' + id);
-  const d = _dlmData || {};
+  const d = view.data || {};
   const lamEl = g('lambda_risk'), tnEl = g('top_n');
   const lambda = lamEl && lamEl.value !== '' ? parseFloat(lamEl.value) : (d.lambda_risk ?? 1.0);
   const topN   = tnEl  && tnEl.value  !== '' ? Math.max(1, parseInt(tnEl.value)) : ((d.params && d.params.top_n) ?? 50);
-  return { lambda, topN };
+  return { lambda, axis: 'r_macro', topN, r3Gate: 0 };
 }
 
-// U = μ̂ − λ × R_macro を全銘柄について計算し、Pareto 判定して U 降順に返す。
-// _mrrParetoSet / _mrrAntiParetoSet は mu_raw を y 軸に使うため、mu_raw エイリアスを追加。
-function _dlmRecompute() {
-  const { lambda, topN } = _dlmReadUtilityParams();
-  const items = (_dlmData && _dlmData.results ? _dlmData.results : [])
-    .filter(r => r.r_macro != null && r.mu != null)
-    .map(r => ({ ...r, mu_raw: r.mu, _u: r.mu - lambda * r.r_macro, _d: lambda * r.r_macro - r.mu }));
-  const paretoSet = _mrrParetoSet(items, 'r_macro');
-  const antiParetoSet = _mrrAntiParetoSet(items, 'r_macro');
-  items.forEach(it => {
-    it._pareto = paretoSet.has(it.edinet_code);
-    it._anti_pareto = antiParetoSet.has(it.edinet_code);
-  });
-  items.sort((a, b) => b._u - a._u);
-  return { lambda, topN, all: items, top: items.slice(0, topN) };
-}
-
-// μ̂ × R_macro バブルチャート（効率的フロンティア付き）。
-function _dlmPaintBubbleChart(v) {
-  _keepRepaint('dlm-bubble', () => _dlmPaintBubbleChart(v));
-  const canvas = document.getElementById('chart-dlm-bubble');
-  if (!canvas || !window.Chart) return;
-  if (_dlmBubbleChart) { _dlmBubbleChart.destroy(); _dlmBubbleChart = null; }
-  const pts = v.all;
-  if (!pts.length) { _toggleChartEmpty(canvas, 'r_macro'); return; }
-  _hideChartEmpty(canvas);
-  const topSet = new Set(v.top.map(p => p.edinet_code));
-  const us = pts.map(p => p._u);
-  const uMin = Math.min(...us), uMax = Math.max(...us);
-  const logRange = _dlmLogX ? _mrrLogAxisRange(pts, 'r_macro') : {};
-  const useLogX = logRange.min != null;
-  const xRange = useLogX ? logRange : _mrrAxisRange(pts, 'r_macro');
-  const yRange = _mrrAxisRange(pts, 'mu_raw');
-  const G = _mrrGeom(pts, 'r_macro', xRange, yRange, useLogX);
-  const bubble = pts.map((p, i) => ({
-    x: G.geo[i].x, y: G.geo[i].y,
-    r: (p._pareto || p._anti_pareto) ? 6 : (topSet.has(p.edinet_code) ? 5 : 3),
-    _p: p, _clip: G.geo[i].clip,
-  }));
-  const antiDs = pts.filter(q => q._anti_pareto).map(q => q._d);
-  const dMax = antiDs.length ? Math.max(...antiDs) : 1;
-  const bg = pts.map(p =>
-    p._anti_pareto
-      ? _mrrDColor(p._d, 0, dMax, 0.75)
-      : _mrrUColor(p._u, uMin, uMax, topSet.has(p.edinet_code) ? 0.9 : 0.55)
-  );
-  const border = pts.map(p => p._pareto ? cssVar('--val-up-text') : p._anti_pareto ? cssVar('--val-down-text') : topSet.has(p.edinet_code) ? cssVarAlpha('--text', 0.9) : cssVarAlpha('--text-secondary', 0.3));
-  const bw = pts.map(p => (p._pareto || p._anti_pareto) ? 2.5 : topSet.has(p.edinet_code) ? 1.2 : 0.4);
-  const front     = pts.filter(p => p._pareto).sort((a, b) => a.r_macro - b.r_macro).map(p => _mrrLineXY(p, 'r_macro', xRange, useLogX));
-  const antiFront = pts.filter(p => p._anti_pareto).sort((a, b) => a.r_macro - b.r_macro).map(p => _mrrLineXY(p, 'r_macro', xRange, useLogX));
-  _dlmBubbleChart = new Chart(canvas, {
-    type: 'bubble',
-    data: {
-      datasets: [
-        { label: '全銘柄', data: bubble, backgroundColor: bg, borderColor: border, borderWidth: bw, pointStyle: G.styles, rotation: G.rots },
-        { label: '効率的フロンティア（買い）', data: front, type: 'line', clip: 0, borderColor: cssVar('--val-up-text'), borderWidth: 1.5, pointRadius: 0, fill: false, tension: 0.3, order: 0 },
-        { label: '非効率的フロンティア（売り）', data: antiFront, type: 'line', clip: 0, borderColor: cssVar('--val-down-text'), borderWidth: 1.5, pointRadius: 0, fill: false, tension: 0.3, order: 0 },
-      ]
-    },
-    options: {
-      responsive: true, maintainAspectRatio: false, animation: { duration: 0 },
-      plugins: {
-        legend: { display: false },
-        tooltip: { callbacks: { label: ctx => {
-          const p = ctx.raw._p;
-          if (!p) return '';
-          return [
-            `${esc(p.company_name || p.edinet_code)} (${esc(p.sec_code || '')})`,
-            `μ̂=${(p.mu * 100).toFixed(1)}%  R_macro=${p.r_macro != null ? (p.r_macro * 100).toFixed(2) + '%' : '-'}  U=${p._u != null ? p._u.toFixed(3) : '-'}`,
-            ctx.raw._clip ? '▲ 軸範囲外（チャート端に境界表示）' : '',
-            p._pareto ? '★ 効率的フロンティア（買い）' : p._anti_pareto ? '▼ 非効率的フロンティア（売り）' : '',
-          ].filter(Boolean);
-        }}}
-      },
-      scales: {
-        x: { type: useLogX ? 'logarithmic' : 'linear', title: { display: true, text: 'R_macro マクロ起因リスク（年率化）', color: cssVar('--text-secondary'), font: { size: 11 } }, grid: { color: cssVar('--border-subtle') }, ticks: { color: cssVar('--text-muted') }, ...(xRange.min != null ? { min: xRange.min, max: xRange.max } : {}) },
-        y: { title: { display: true, text: 'μ̂ 期待リターン（年率化アルファ）', color: cssVar('--text-secondary'), font: { size: 11 } }, grid: { color: cssVar('--border-subtle') }, ticks: { color: cssVar('--text-muted') }, ...(yRange.min != null ? { min: yRange.min, max: yRange.max } : {}) },
-      }
-    }
-  });
-  _mrrClipNote(canvas, G.outCount);
-}
+const _dlmView = _riskReturnView({
+  tabId: 'macro_dlm', prefix: 'dlm', yKey: 'mu_raw',
+  yLabel: 'μ̂ 期待リターン（年率化アルファ）',
+  readParams: _dlmReadParams,
+  rows: data => (data.results || []).map(r => ({ ...r, mu_raw: r.mu })),
+  tableHTML: (v, data) => _dlmTableHTML(data, v),
+  afterTable: _dlmAfterTable,
+  tooltipLines: p => [`μ̂=${(p.mu * 100).toFixed(1)}%  R_macro=${_rrPct(p.r_macro)}  U=${p._u.toFixed(3)}`],
+});
 
 function renderMacroDlm(data) {
-  _dlmData = data;
   const rows = data.results || [];
   _dlmSel = rows.length ? rows[0].edinet_code : null;
   _dlmSeries = 'alpha';
-  _dlmInjectBubble();
-  const v = _dlmRecompute();
-  setTimeout(() => { _dlmPaintBubbleChart(v); _dlmPaintChart(); }, 0);
-  return _dlmTableHTML(data, v);
+  return _rrRender(_dlmView, data);
 }
 
 function _dlmDiagHTML(data) {
@@ -3832,7 +3589,7 @@ function _dlmOofHTML(data) {
   </div>`;
 }
 
-// v: _dlmRecompute() の戻り値（null 可）。U / Pareto 列の注釈用。
+// v: _rrRecompute() の戻り値。U / Pareto 列の注釈用。
 function _dlmTableHTML(data, v) {
   const rows = data.results || [];
   const factors = data.macro_features || [];
@@ -3846,8 +3603,7 @@ function _dlmTableHTML(data, v) {
   }).join('');
   // U / Pareto の参照マップ（r_macro 未計算銘柄は null）。
   const utilMap = {};
-  if (v) v.all.forEach(it => { utilMap[it.edinet_code] = it; });
-  const lambda = v ? v.lambda : null;
+  v.all.forEach(it => { utilMap[it.edinet_code] = it; });
   const trs = rows.map((r, i) => {
     const seld = r.edinet_code === _dlmSel;
     const mu = r.mu;
@@ -3865,7 +3621,7 @@ function _dlmTableHTML(data, v) {
       <td style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${_companyLink(r.edinet_code, name)}</td>
       <td>${esc(r.industry || '-')}</td>
       <td class="${mu > 0 ? 'text-green' : 'text-red'}" style="text-align:right;font-family:monospace">${mu != null ? (mu * 100).toFixed(1) + '%' : '-'}</td>
-      <td style="text-align:right;font-family:monospace;color:var(--accent-text)">${r.r_macro != null ? (r.r_macro * 100).toFixed(2) + '%' : '-'}</td>
+      <td style="text-align:right;font-family:monospace;color:var(--accent-text)">${_rrPct(r.r_macro)}</td>
       <td style="text-align:right;font-family:monospace;color:${u != null && u > 0 ? 'var(--val-up-text)' : 'var(--val-down-text)'}">${u != null ? u.toFixed(3) : '-'}</td>
       <td style="text-align:center;color:${frontColor};font-weight:600">${frontier}</td>
       ${betaCells(r)}
@@ -3873,7 +3629,7 @@ function _dlmTableHTML(data, v) {
       <td style="text-align:right;font-family:monospace">${r.coverage95 != null ? (r.coverage95 * 100).toFixed(0) + '%' : '-'}</td>
     </tr>`;
   }).join('');
-  const lambdaTag = lambda != null ? `<span class="tag" style="margin-left:6px">λ=${lambda}</span>` : '';
+  const lambdaTag = `<span class="tag" style="margin-left:6px">λ=${v.lambda}</span>`;
   return _dlmDiagHTML(data) + _dlmOofHTML(data) + `
     <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap">
       <div style="font-size:11px;color:var(--text-muted)">順位のボタンか行をクリックすると、下に α/β の時系列（信用区間バンド）を表示します。銘柄名は企業詳細を新しいタブで開きます${lambdaTag}</div>
@@ -3892,15 +3648,16 @@ function _dlmTableHTML(data, v) {
 function _dlmPaintChart() {
   _keepRepaint('dlm', _dlmPaintChart);
   const canvas = document.getElementById('chart-dlm');
-  if (!canvas || !window.Chart || !_dlmData) return;
+  const data = _dlmView.data;
+  if (!canvas || !window.Chart || !data) return;
   if (_dlmChart) { _dlmChart.destroy(); _dlmChart = null; }
-  const row = (_dlmData.results || []).find(r => r.edinet_code === _dlmSel);
+  const row = (data.results || []).find(r => r.edinet_code === _dlmSel);
   if (!row || !row.path) return;
   const path = row.path;
   const ser = _dlmSeries === 'alpha' ? path.alpha : (path.beta || {})[_dlmSeries];
   if (!ser) return;
   const isAlpha = _dlmSeries === 'alpha';
-  const title = isAlpha ? 'α（週次・潜在アルファ）' : ('β: ' + ((_dlmData.factor_labels || {})[_dlmSeries] || _dlmSeries));
+  const title = isAlpha ? 'α（週次・潜在アルファ）' : ('β: ' + ((data.factor_labels || {})[_dlmSeries] || _dlmSeries));
   const band = cssVarAlpha('--accent', 0.16);
   _dlmChart = new Chart(canvas, {
     type: 'line',
@@ -3927,43 +3684,27 @@ function _dlmPaintChart() {
   });
 }
 
-function _dlmRepaint() {
-  if (!_dlmData) return;
-  const v = _dlmRecompute();
-  _dlmPaintBubbleChart(v);
-  const content = document.getElementById('dynresult-content-macro_dlm');
-  if (content) content.innerHTML = _dlmTableHTML(_dlmData, v);
+// 表を描き直すと時系列の図と系列の選択も作り直しになるので、描いた後に毎回戻す。
+function _dlmAfterTable() {
   const sel = document.getElementById('dlm-series');
-  if (sel) sel.value = _dlmSeries;          // 行クリック再描画で系列選択を保持
-  setTimeout(() => _dlmPaintChart(), 0);
+  if (sel) sel.value = _dlmSeries;
+  _dlmPaintChart();
 }
 // 行クリック（data-click から呼ばれる）。選択銘柄の α/β 経路を描き直す。
 function _dlmSelectRow(edinetCode) {
   // 表を描き直すとボタンが入れ替わってフォーカスが消える。キーボードで押したときは同じ銘柄のボタンへ戻す
   const refocus = document.activeElement && document.activeElement.classList.contains('row-detail');
   _dlmSel = edinetCode;
-  _dlmRepaint();
+  _rrRepaint(_dlmView);
   if (refocus) {
     const b = [...document.querySelectorAll('.row-detail[data-click="_dlmSelectRow"]')]
       .find(x => x.dataset.arg === edinetCode);
     if (b) b.focus();
   }
 }
-function _dlmScheduleRepaint() {
-  if (!_dlmData) return;
-  clearTimeout(_dlmPaintTimer);
-  _dlmPaintTimer = setTimeout(_dlmRepaint, 80);   // λ スライダーのデバウンス
-}
-const _DLM_CLIENT_PARAMS = ['lambda_risk', 'top_n'];
-function _dlmIsClientParam(id) {
-  const prefix = 'param-macro_dlm-';
-  return id.startsWith(prefix) && _DLM_CLIENT_PARAMS.includes(id.slice(prefix.length));
-}
 document.addEventListener('change', e => {
   if (e.target && e.target.id === 'dlm-series') { _dlmSeries = e.target.value; _dlmPaintChart(); }
-  if (e.target && e.target.id && _dlmIsClientParam(e.target.id)) _dlmScheduleRepaint();
 });
-document.addEventListener('input', e => { if (e.target && e.target.id && _dlmIsClientParam(e.target.id)) _dlmScheduleRepaint(); });
 
 // 汎用結果レンダラ（フォールバック）: results 配列を表に、無ければ JSON を整形表示する。
 function _renderGenericResult(data) {
