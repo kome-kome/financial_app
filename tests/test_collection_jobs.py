@@ -4,6 +4,7 @@
   - JobState の log_seq 累積／切り捨て
   - start の running ガード・force・progress/cancel 注入・例外時の error append と running 解除
   - request_cancel / snapshot / SSE 差分 / スロット独立性
+  - 終わり方（outcome）と、強制再開した後の古い実行の扱い（#1618）
 """
 import asyncio
 import os
@@ -14,7 +15,7 @@ from fastapi import BackgroundTasks, HTTPException
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from collection_jobs import CollectionJobs, JobState, _sse_stream, _LOG_MAX
+from collection_jobs import CollectionJobs, JobFailed, JobRun, JobState, _sse_stream, _LOG_MAX
 
 
 def _run_bg(bg: BackgroundTasks) -> None:
@@ -148,6 +149,7 @@ class TestSnapshot:
             "running": True,
             "progress": 2,
             "total": 7,
+            "outcome": "",
             "recent_logs": [str(i) for i in range(10, 30)],
         }
 
@@ -167,6 +169,100 @@ class TestSseStream:
         assert len(frames) == 1                  # not running → 1フレームで break
         assert '"running": false' in frames[0]
         assert "done" in frames[0]
+
+
+    def test_the_last_frame_is_never_dropped(self):
+        """送っている間に終わっても、結果を載せた 1 通を必ず送る。落とすと、画面は接続切れと見分けられない。"""
+        st = JobState()
+        st.reset_for_run()
+        run = JobRun(st)
+
+        async def consume():
+            frames = []
+            async for chunk in _sse_stream(st):
+                frames.append(chunk)
+                run.finish("[エラー] X")      # 1 通目を送っている間に終わった
+            return frames
+
+        frames = asyncio.run(consume())
+        assert '"running": true' in frames[0]
+        assert '"outcome": "error"' in frames[-1] and "[エラー] X" in frames[-1]
+
+
+class TestOutcome:
+    """止まったことだけでなく、どう終わったかを持つ（#1618）。画面は「止まった＝成功」とみなしていた。"""
+
+    def _run(self, body, jobs=None):
+        jobs = jobs or CollectionJobs()
+        bg = BackgroundTasks()
+        jobs.start("j", bg, body, busy_message="busy", error_message="[エラー] X")
+        assert jobs.state("j").outcome == ""       # 前の回の終わり方を持ち越さない
+        _run_bg(bg)
+        return jobs.state("j")
+
+    def test_done(self):
+        async def body(progress, cancel):
+            assert cancel() is False
+        assert self._run(body).outcome == "done"
+
+    def test_exception_is_an_error(self):
+        async def body(progress, cancel):
+            raise RuntimeError("秘密")
+        st = self._run(body)
+        assert st.outcome == "error"
+        assert st.log == ["[エラー] X"]             # 例外の文は画面へ出さない
+
+    def test_job_failed_shows_its_own_reason(self):
+        async def body(progress, cancel):
+            raise JobFailed("[設定エラー] キーが未設定です")
+        st = self._run(body)
+        assert (st.outcome, st.log) == ("error", ["[設定エラー] キーが未設定です"])
+
+    def test_cancelled_only_when_the_body_saw_the_request(self):
+        jobs = CollectionJobs()
+
+        async def stops(progress, cancel):
+            jobs.request_cancel("j")
+            assert cancel() is True
+
+        async def never_looks(progress, cancel):
+            jobs.request_cancel("j")
+
+        assert self._run(stops, jobs).outcome == "cancelled"
+        assert self._run(never_looks, jobs).outcome == "done"
+
+    def test_an_old_run_does_not_end_the_new_one(self):
+        """強制再開では、古い実行も裏で最後まで走る。その終わり・進捗・停止の印を、新しい実行に混ぜない。"""
+        st = JobState()
+        st.reset_for_run()
+        old = JobRun(st)
+        st.reset_for_run()
+        new = JobRun(st)
+        new.progress(1, 4, "新")
+        st.cancel_requested = True
+        assert old.cancel() is True
+        st.cancel_requested = False
+        old.progress(9, 9, "旧")
+        old.finish("[エラー] 旧")
+        assert (st.running, st.outcome, st.progress, st.log) == (True, "", 1, ["新"])
+        new.finish()
+        assert (st.running, st.outcome) == (False, "done")
+
+    def test_force_stop_is_an_error_and_stays_so(self):
+        st = JobState()
+        st.reset_for_run()
+        run = JobRun(st)
+        st.force_stop()
+        assert (st.running, st.outcome) == (False, "error")
+        run.finish()
+        assert st.outcome == "error"
+
+    def test_force_stop_leaves_a_finished_job_alone(self):
+        st = JobState()
+        st.reset_for_run()
+        JobRun(st).finish()
+        st.force_stop()
+        assert st.outcome == "done"
 
 
 class TestIndependentSlots:

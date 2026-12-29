@@ -512,8 +512,8 @@ sequenceDiagram
     Note over BGT,DB: フェーズ④: 後処理は不要<br/>成長率・Zスコアは financial_metrics VIEW が読み取り時に都度算出（事前計算を廃止）
 
     BGT -->> API : 完了通知
-    API -->> UI  : SSEイベント（running=false）
-    UI  ->> User : 「収集完了」を表示
+    API -->> UI  : SSEイベント（running=false・outcome=done / error / cancelled）
+    UI  ->> User : 終わり方に合わせて「完了」「失敗しました」「停止しました」を表示（§4-7）
 ```
 
 ---
@@ -530,7 +530,7 @@ sequenceDiagram
 3. BGT が `SELECT edinet_code, sec_code FROM companies WHERE sec_code IS NOT NULL` で企業一覧取得
 4. 日付ループ（J-Quants: 日付単位で全銘柄一括取得・`JQUANTS_RATE_SLEEP=20秒`）
 5. 単一チョークポイント `record_prices_batch`（database.py）で **①daily upsert → ②触れた週のみ daily から weekly を再集約 upsert（aggregate_weeks）→ ③daily を直近 `DAILY_WINDOW_DAYS` で trim**。株価を書く経路（J-Quants/Yahoo。stooq は #736 で撤去）はすべてここを通る。専用スケジューラ不要（収集に相乗り）
-6. `on_progress` → SSE で進捗配信 → 完了後 `running=false`
+6. `on_progress` → SSE で進捗配信 → 終わると `running=false` と `outcome`（§4-7）。403 で 1 日も取れなかった・途中で打ち切ったときは `error`
 7. UI が `GET /api/collect/history/coverage` で収録状況を更新表示
 
 制約値・優先度ルールは [DEPLOYMENT.md「外部サービス制約」](DEPLOYMENT.md) 参照。
@@ -800,12 +800,15 @@ sequenceDiagram
 
 > 収集中にエラーが発生した場合、またはユーザーが停止ボタンを押した場合の挙動です。
 
+どう終わったかは `JobState.outcome` が持つ（`done` / `error` / `cancelled`。空は「実行中」か「サーバーの起動後はまだ実行していない」）。SSE の最後の 1 通と各ジョブの状態の API が返し、画面はこれだけを見て文を選ぶ。`running=false` は「止まった」ことしか表さないので、成功の判定に使わない（#1618）。
+
 | ケース | 発生条件 | 動作 |
 |---|---|---|
-| **① 手動停止** | ユーザーが「停止」ボタン | `POST /api/collect/stop` → `jobs.request_cancel("collection")` → BGT が次ループ先頭の `cancel_check()` で検出 → 処理済み分を `DB.commit()` → `collection_logs.status="done"` → `running=False` → SSE → UI 表示 |
+| **① 手動停止** | ユーザーが「停止」ボタン | `POST /api/collect/stop` → `jobs.request_cancel("collection")` → BGT が次ループ先頭の `cancel_check()` で検出 → 処理済み分を `DB.commit()` → `collection_logs.status="done"`・`message="ユーザーにより停止"` → `outcome="cancelled"` → SSE → 「停止しました」。**停止を受け取る前に最後まで終わったら `done`**（市場データ更新は途中で停止を見ないので、いつもこちら） |
 | **② 1件単位エラー** | EDINET API / XBRL パースの例外 | `except` でスキップしてループ継続（`log.warning`）。収集自体は止まらない |
-| **③ 重大エラー** | 予期しない例外でループ全体停止 | `collection_logs.status="error"`・`message=str(e)` → `running=False` → SSE → UI にエラー状態表示 |
-| **④ ジョブスタック** | `finally` 未到達（強制終了等）で `running` フラグが残った | `POST /api/collect/reset-stuck`（または `smart-start { force:true }`）→ `jobs.state("collection").running=False`・DB の running ログを error 化 → 200 `{ reset_jobs: N }` |
+| **③ 重大エラー** | 予期しない例外でループ全体停止 | `collection_logs.status="error"`・`message` は決まった文（例外の文はサーバーのログだけに残す）→ 同じ文を画面のログへ → `outcome="error"` → SSE → 「失敗しました」。理由を画面に出したい失敗は `JobFailed` で投げる（J-Quants のキー未設定・403） |
+| **④ ジョブスタック** | `finally` 未到達（強制終了等）で `running` フラグが残った | `POST /api/collect/reset-stuck`（または `smart-start { force:true }`）→ `jobs.state("collection").force_stop()`（`outcome="error"`）・DB の running ログを error 化 → 200 `{ reset_jobs: N }`。古い処理が裏で動き続けていても、その進捗と終わりは実行の番号（`run_no`）が違うので画面に混ざらない |
+| **⑤ 接続切れ** | 画面とサーバーの間の SSE が切れた（処理はサーバーで続いている） | 画面が「接続が切れました」と出し、状態の API を 5 秒ごとに確かめる → 終わったら本当の終わり方を出す。12 回続けて応答が無い、または `outcome` が空（サーバーが再起動した）なら「結果を確認できません」 |
 
 ---
 
@@ -1178,6 +1181,7 @@ graph LR
         C23["POST /api/collect/reparse/start\nxbrl_raw_documentsから再解析（EDINET通信なし）\nRender可・年度/EDINETコードフィルタ対応"]
         C24["POST /api/collect/reparse/cancel\n再解析を停止"]
         C25["GET /api/collect/reparse/stream\nSSE: 再解析進捗"]
+        C25b["GET /api/collect/reparse/status\n再解析の状態"]
         C26["POST /api/collect/smart-start\nスマート収集（DB状態から自動判定）"]
         C27["POST /api/collect/reset-stuck\nスタックしたrunningジョブを強制リセット"]
     end

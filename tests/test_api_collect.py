@@ -4,6 +4,7 @@
 BackgroundTask が実際に走るのを防ぐため _run_collection_bg をノープロコルーチンに差し替える。
 閲覧専用の環境での書き込みガード（#733）は TestReadOnlyGuard。
 """
+import asyncio
 import os
 import re
 import sys
@@ -374,3 +375,72 @@ class TestWriteRouteRegistry:
     def test_enumeration_is_not_empty(self):
         # 列挙が壊れて0件になると、上の2本が静かに通る。
         assert len(self._app_write_routes()) >= 5
+
+
+class TestHowItEnded:
+    """失敗・停止を「完了」と見せないため、終わり方を API に出す（#1618）。"""
+
+    @pytest.fixture(autouse=True)
+    def _fresh_jobs(self):
+        api.jobs._states.clear()
+        yield
+        api.jobs._states.clear()
+
+    def _run_collection(self, db_session, monkeypatch, coro):
+        monkeypatch.setattr(api, "SessionLocal", lambda: db_session)
+        entry = collect_router._start_collection_job(db_session, "full")
+        log_id = entry.id
+        asyncio.run(api._run_bg_job(coro, log_id, error_msg="収集でエラー"))
+        return api.jobs.state(api._COLLECTION), db_session.get(CollectionLog, log_id).status
+
+    def test_a_failed_collection_says_so_on_the_screen(self, db_session, monkeypatch):
+        async def boom(progress, cancel, db):
+            raise RuntimeError("秘密")
+        st, db_status = self._run_collection(db_session, monkeypatch, boom)
+        assert (st.running, st.outcome, st.log, db_status) == (False, "error", ["収集でエラー"], "error")
+
+    def test_a_stopped_collection_is_cancelled(self, db_session, monkeypatch):
+        async def stopped(progress, cancel, db):
+            api.jobs.request_cancel(api._COLLECTION)
+            return cancel()
+        assert self._run_collection(db_session, monkeypatch, stopped)[0].outcome == "cancelled"
+
+    def test_status_carries_the_outcome(self, db_session, monkeypatch):
+        async def fine(progress, cancel, db):
+            return False
+        self._run_collection(db_session, monkeypatch, fine)
+        api.app.dependency_overrides[api.get_db] = lambda: db_session
+        got = client.get("/api/collect/status").json()
+        assert (got["running"], got["outcome"]) == (False, "done")
+
+    def test_forced_reset_is_an_error(self, db_session):
+        api.app.dependency_overrides[api.get_db] = lambda: db_session
+        collect_router._start_collection_job(db_session, "full")
+        assert client.post("/api/collect/reset-stuck").json()["reset_jobs"] == 1
+        assert client.get("/api/collect/status").json()["outcome"] == "error"
+
+    def test_reparse_has_a_status(self):
+        assert client.get("/api/collect/reparse/status").json() == {
+            "running": False, "progress": 0, "total": 0, "outcome": "", "recent_logs": []}
+
+    OK = {"aborted_days": 0, "all_forbidden": False, "forbidden": 0, "no_subscription": 0}
+
+    @pytest.mark.parametrize("result, outcome, word", [
+        (OK, "done", None),
+        ({**OK, "forbidden": 1}, "done", None),                                              # 1 日だけの 403 は続ける
+        ({**OK, "forbidden": 10, "aborted_days": 3}, "error", "13 日分"),                     # 連続 403 の打ち切り
+        ({**OK, "forbidden": 5, "all_forbidden": True}, "error", "5 日分"),                   # 7 日ぶん＝平日 5 日は打ち切りに届かない
+        ({**OK, "forbidden": 10, "aborted_days": 3, "no_subscription": 10}, "error", "契約が有効ではありません"),
+        (ValueError("環境変数 JQUANTS_API_KEY が未設定です"), "error", "[設定エラー]"),
+    ])
+    def test_jquants(self, db_session, monkeypatch, result, outcome, word):
+        async def fake(db, days_back, **kw):
+            if isinstance(result, Exception):
+                raise result
+            return result
+        monkeypatch.setattr(collect_router, "SessionLocal", lambda: db_session)
+        monkeypatch.setattr(collect_router, "collect_stock_price_history_jquants", fake)
+        assert client.post("/api/collect/jquants/start", json={"days_back": 7}).status_code == 200
+        got = client.get("/api/collect/jquants/status").json()
+        assert (got["running"], got["outcome"]) == (False, outcome)
+        assert got["recent_logs"] == [] if word is None else word in got["recent_logs"][-1]

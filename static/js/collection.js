@@ -236,6 +236,7 @@ async function startSmartCollection(force=false){
       method:'POST', body: JSON.stringify({years_back: years, force: force})
     });
     log(force ? 'スマート収集ジョブを強制再開しました' : 'スマート収集ジョブを開始しました','success');
+    _resetCollectionUi();   // 強制再開で上書きした、全件・差分の側の進捗とボタンを片付ける
     document.getElementById('smart-details').open = true;   // 進捗と停止は囲みの中（畳んだままだと見えない）
     document.getElementById('smart-progress').classList.remove('hidden');
     const badge = document.getElementById('smart-mode-badge');
@@ -243,7 +244,7 @@ async function startSmartCollection(force=false){
     badge.textContent     = '判定中...';
     badge.style.color     = 'var(--text-secondary)';
     document.getElementById('btn-smart').disabled        = true;
-    document.getElementById('btn-smart-stop').style.display = '';
+    _stopButton('ready', 'btn-smart-stop');
     _startSmartSSE();
   }catch(e){
     if(!force && /既に実行中/.test(e.message)){
@@ -282,16 +283,25 @@ async function resetStuckJobs(){
 }
 
 // ── 進捗の受信 ─────────────────────────────────────────────────────
-// サーバは「開始からの進捗」と「前回からの新しいログ」を 1 秒ごとに配り、running=false で終わりを知らせる。
+// サーバは「開始からの進捗」と「前回からの新しいログ」を 1 秒ごとに配り、outcome（done / error / cancelled）で
+// 終わり方を知らせる。**running=false だけでは終わり方が分からない**——以前は「止まった＝成功」とみなし、失敗も
+// 停止も接続切れも「完了」と出していた（#1618）。
 // 同じ名前で開き直すと、前の受信を閉じてから開く（二重に受けるとログが 2 行ずつ出る）。
+//   what        … 「〜完了」「〜に失敗しました」に入る名前
+//   status      … 接続が切れた後に、状態を確かめる口（running と outcome を返す）
 //   bar / label … 進捗の棒と文字の要素の id（無ければ省く）。label には最後のログを出す
 //   log         … ログ 1 行を書く関数
 //   onMessage   … 画面ごとの追加の表示（d, 進捗の % または null, 新しいログ）
-//   onDone      … 終わったとき。onError を省くと、接続が切れたときも同じ後始末をする
+//   onEnd       … どの終わり方でも呼ぶ後始末（ボタンを開始前へ戻す）
 const _progressStreams = {};
-function openProgressStream(name, path, { bar, label, log, onMessage, onDone, onError = onDone }){
+const PROGRESS_CHECK_MS = 5000;
+const PROGRESS_CHECK_MAX_FAILS = 12;   // 続けて失敗した回数で諦める。時間では切らない（全件収集は数時間かかる）
+
+function openProgressStream(name, path, { what, status, bar, label, log, onMessage, onEnd }){
   if(_progressStreams[name]) _progressStreams[name].close();
-  const es = _progressStreams[name] = new EventSource(path);
+  const es = new EventSource(path);
+  const me = _progressStreams[name] = { closed: false, stopAsked: false, close(){ this.closed = true; es.close(); } };
+  const end = outcome => { me.close(); onEnd(); log(..._endMessage(what, outcome, me.stopAsked)); };
   es.onmessage = e => {
     const d = JSON.parse(e.data);
     const pct = d.total > 0 ? Math.round(d.progress / d.total * 100) : null;
@@ -300,15 +310,60 @@ function openProgressStream(name, path, { bar, label, log, onMessage, onDone, on
     if(label && lines.length) document.getElementById(label).textContent = lines[lines.length-1];
     if(onMessage) onMessage(d, pct, lines);
     lines.forEach(msg => log(msg,'info'));
-    if(!d.running && d.progress > 0){ es.close(); onDone(); }
+    if(d.outcome) end(d.outcome);
   };
-  es.onerror = () => { es.close(); onError(); };
+  // 受信が切れても、処理はサーバーで続いている。終わるまで状態だけを確かめる
+  es.onerror = () => {
+    es.close();
+    log('接続が切れました。状態を確認しています','warn');
+    let fails = 0;
+    const check = async () => {
+      if(me.closed) return;            // 待つ間にもう一度始めた
+      let d = null;
+      try{ d = await apiFetch(status); }catch(e){ /* 下で数える */ }
+      if(me.closed) return;
+      if(d && !d.running) return end(d.outcome);   // 結果が空＝サーバーが再起動して残っていない
+      fails = d ? 0 : fails + 1;
+      if(fails >= PROGRESS_CHECK_MAX_FAILS) return end('');
+      setTimeout(check, PROGRESS_CHECK_MS);
+    };
+    check();
+  };
+}
+
+// 終わり方ごとの [文, ログの種類]
+function _endMessage(what, outcome, stopAsked){
+  if(outcome === 'error') return [`${what}に失敗しました`, 'error'];
+  if(outcome === 'cancelled') return [`${what}を停止しました`, 'warn'];
+  if(outcome === 'done') return stopAsked ? [`${what}は、停止の前に最後まで終わりました`, 'info'] : [`${what}完了`, 'success'];
+  return [`${what}の結果を確認できません。サーバーが止まったか、再起動した可能性があります`, 'warn'];
+}
+
+// 停止ボタンの状態: hidden（出さない）/ ready（押せる）/ busy（停止を求めた後）。文言は最初に触ったときに覚える
+const _stopLabels = {};
+function _stopButton(state, ...ids){
+  ids.forEach(id => {
+    const b = document.getElementById(id);
+    if(!(id in _stopLabels)) _stopLabels[id] = b.innerHTML;
+    b.style.display = state === 'hidden' ? 'none' : '';
+    b.disabled = state === 'busy';
+    b.innerHTML = state === 'busy' ? '停止中...' : _stopLabels[id];
+  });
+}
+
+// 停止の要求が通った。もう終わっていたら（応答より先に終わりが届いた）ボタンに触らない
+function _stopAsked(name, ...ids){
+  const stream = _progressStreams[name];
+  if(!stream || stream.closed) return;
+  stream.stopAsked = true;
+  _stopButton('busy', ...ids);
 }
 
 function _startSmartSSE(){
-  openProgressStream('smart', '/api/collect/stream', {
+  openProgressStream('collection', '/api/collect/stream', {
+    what: 'スマート収集', status: '/api/collect/status',
     bar: 'smart-progress-fill', label: 'smart-progress-label', log,
-    onMessage: (d, pct, lines) => _showSmartMode(lines), onDone: _onSmartComplete,
+    onMessage: (d, pct, lines) => _showSmartMode(lines), onEnd: _onCollectionEnd,
   });
 }
 
@@ -329,11 +384,15 @@ function _showSmartMode(lines){
   }
 }
 
-function _onSmartComplete(){
-  document.getElementById('smart-progress').classList.add('hidden');
-  document.getElementById('btn-smart').disabled        = false;
-  document.getElementById('btn-smart-stop').style.display = 'none';
-  log('スマート収集完了','success');
+// 全件・差分・スマートは、サーバーでは同じ 1 つのジョブ。受信の名前（'collection'）も後始末も 1 つにする
+// ——別々に受けると、強制再開の後に終わりの表示が 2 回出る
+function _resetCollectionUi(){
+  ['collect-progress', 'smart-progress'].forEach(id => document.getElementById(id).classList.add('hidden'));
+  ['btn-incremental', 'btn-collect', 'btn-run-now', 'btn-smart'].forEach(id => { document.getElementById(id).disabled = false; });
+  _stopButton('hidden', 'btn-stop', 'btn-smart-stop');
+}
+function _onCollectionEnd(){
+  _resetCollectionUi();
   checkApi(); initWizardState();
 }
 
@@ -348,7 +407,7 @@ async function startIncremental(){
     document.getElementById('collect-progress').classList.remove('hidden');
     document.getElementById('btn-incremental').disabled = true;
     document.getElementById('btn-run-now').disabled = true;
-    document.getElementById('btn-stop').style.display = '';
+    _stopButton('ready', 'btn-stop');
     startSSEProgress();
   }catch(e){ log('収集開始失敗: '+e.message,'error') }
 }
@@ -371,7 +430,7 @@ async function startFullCollection(){
     document.getElementById('collect-progress').classList.remove('hidden');
     document.getElementById('btn-collect').disabled = true;
     document.getElementById('btn-run-now').disabled = true;
-    document.getElementById('btn-stop').style.display = '';
+    _stopButton('ready', 'btn-stop');
     startSSEProgress();
   }catch(e){ log('収集開始失敗: '+e.message,'error') }
 }
@@ -380,31 +439,13 @@ async function stopCollection(){
   try{
     await apiFetch('/api/collect/stop',{method:'POST'});
     log('停止リクエストを送信しました。処理中の書類完了後に停止します。','info');
-    document.getElementById('btn-stop').disabled = true;
-    document.getElementById('btn-stop').textContent = '停止中...';
+    _stopAsked('collection', 'btn-stop', 'btn-smart-stop');
   }catch(e){ log('停止失敗: '+e.message,'error') }
 }
 
-function _onCollectionComplete(){
-  document.getElementById('collect-progress').classList.add('hidden');
-  document.getElementById('btn-incremental').disabled = false;
-  document.getElementById('btn-collect').disabled = false;
-  document.getElementById('btn-run-now').disabled = false;
-  document.getElementById('btn-stop').style.display = 'none';
-  document.getElementById('btn-stop').disabled = false;
-  document.getElementById('btn-stop').innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/></svg> 停止';
-  document.getElementById('btn-smart').disabled        = false;
-  document.getElementById('btn-smart-stop').style.display = 'none';
-  log('収集ジョブ完了','success');
-  checkApi();
-  initWizardState();
-}
-
-let _pollCount = 0;
 function startSSEProgress(){
-  openProgressStream('collect', '/api/collect/stream', {
-    bar: 'progress-fill', label: 'progress-label', log, onDone: _onCollectionComplete,
-    onError: () => { _pollCount = 0; pollJobStatus(); },   // 受信できないときはポーリングにフォールバック
+  openProgressStream('collection', '/api/collect/stream', {
+    what: '収集ジョブ', status: '/api/collect/status', bar: 'progress-fill', label: 'progress-label', log, onEnd: _onCollectionEnd,
   });
 }
 
@@ -416,26 +457,6 @@ async function checkJobStatus(){
       log(`ジョブ#${j.id}: ${j.status} | ${j.companies}社 | ${j.records}件`, lvl);
     });
   }catch(e){ log('ステータス取得失敗: '+e.message,'error') }
-}
-
-async function pollJobStatus(){
-  if(++_pollCount > 120){
-    log('収集ジョブのポーリングがタイムアウトしました（10分経過）','error');
-    document.getElementById('collect-progress').classList.add('hidden');
-    _pollCount = 0;
-    return;
-  }
-  try{
-    const d = await apiFetch('/api/collect/status');
-    if(d.running){
-      document.getElementById('progress-label').textContent='収集中...（バックグラウンド実行）';
-      document.getElementById('progress-fill').style.width='50%';
-      setTimeout(pollJobStatus, 5000);
-    } else {
-      _pollCount = 0;
-      _onCollectionComplete();
-    }
-  }catch(e){ setTimeout(pollJobStatus, 10000) }
 }
 
 async function refreshSingle(){
@@ -598,7 +619,7 @@ async function startJQuantsCollection(force = false){
     document.getElementById('jq-progress').classList.remove('hidden');
     document.getElementById('btn-jq-start').disabled = true;
     document.getElementById('btn-jq-force').style.display = 'none';
-    document.getElementById('btn-jq-stop').style.display = '';
+    _stopButton('ready', 'btn-jq-stop');
     _startJQuantsSSE();
   }catch(e){
     const msg = e.message;
@@ -615,25 +636,22 @@ async function startJQuantsCollection(force = false){
 
 function _startJQuantsSSE(){
   openProgressStream('jquants', '/api/collect/jquants/stream', {
-    bar: 'jq-progress-fill', label: 'jq-progress-label', log: _jqLog, onDone: _onJQuantsComplete,
+    what: 'J-Quants収集', status: '/api/collect/jquants/status',
+    bar: 'jq-progress-fill', label: 'jq-progress-label', log: _jqLog,
+    onEnd: () => {
+      document.getElementById('jq-progress').classList.add('hidden');
+      document.getElementById('btn-jq-start').disabled = false;
+      _stopButton('hidden', 'btn-jq-stop');
+      loadHistoryCoverage();
+    },
   });
-}
-
-function _onJQuantsComplete(){
-  document.getElementById('jq-progress').classList.add('hidden');
-  document.getElementById('btn-jq-start').disabled = false;
-  document.getElementById('btn-jq-stop').style.display = 'none';
-  document.getElementById('btn-jq-stop').disabled = false;
-  _jqLog('J-Quants収集完了','success');
-  loadHistoryCoverage();
 }
 
 async function stopJQuantsCollection(){
   try{
     await apiFetch('/api/collect/jquants/stop',{method:'POST'});
     _jqLog('停止リクエストを送信しました','info');
-    document.getElementById('btn-jq-stop').disabled = true;
-    document.getElementById('btn-jq-stop').textContent = '停止中...';
+    _stopAsked('jquants', 'btn-jq-stop');
   }catch(e){ _jqLog('停止失敗: '+e.message,'error'); }
 }
 
@@ -674,7 +692,7 @@ async function startMacroCollection(){
     _macroLog(`マクロ収集を開始しました（${years}年分）`,'success');
     document.getElementById('macro-progress').classList.remove('hidden');
     document.getElementById('btn-macro-start').disabled = true;
-    document.getElementById('btn-macro-stop').style.display = '';
+    _stopButton('ready', 'btn-macro-stop');
     _startMacroSSE();
   }catch(e){
     _macroLog('収集開始失敗: '+e.message,'error');
@@ -683,24 +701,22 @@ async function startMacroCollection(){
 
 function _startMacroSSE(){
   openProgressStream('macro', '/api/collect/macro/stream', {
-    bar: 'macro-progress-fill', label: 'macro-progress-label', log: _macroLog, onDone: _onMacroComplete,
+    what: 'マクロ収集', status: '/api/collect/macro/status',
+    bar: 'macro-progress-fill', label: 'macro-progress-label', log: _macroLog,
+    onEnd: () => {
+      document.getElementById('macro-progress').classList.add('hidden');
+      document.getElementById('btn-macro-start').disabled = false;
+      _stopButton('hidden', 'btn-macro-stop');
+      loadMacroCoverage();
+    },
   });
-}
-
-function _onMacroComplete(){
-  document.getElementById('macro-progress').classList.add('hidden');
-  document.getElementById('btn-macro-start').disabled = false;
-  document.getElementById('btn-macro-stop').style.display = 'none';
-  document.getElementById('btn-macro-stop').disabled = false;
-  _macroLog('マクロ収集完了','success');
-  loadMacroCoverage();
 }
 
 async function stopMacroCollection(){
   try{
     await apiFetch('/api/collect/macro/stop',{method:'POST'});
     _macroLog('停止リクエストを送信しました','info');
-    document.getElementById('btn-macro-stop').disabled = true;
+    _stopAsked('macro', 'btn-macro-stop');
   }catch(e){ _macroLog('停止失敗: '+e.message,'error'); }
 }
 
@@ -722,7 +738,7 @@ async function startReparse(){
     await apiFetch('/api/collect/reparse/start', {method:'POST', body: JSON.stringify(body)});
     _reparseLog('再解析ジョブを開始しました', 'success');
     document.getElementById('btn-reparse-start').disabled = true;
-    document.getElementById('btn-reparse-stop').style.display = '';
+    _stopButton('ready', 'btn-reparse-stop');
     _startReparseSSE();
   }catch(e){
     _reparseLog('開始失敗: '+e.message, 'error');
@@ -730,20 +746,20 @@ async function startReparse(){
 }
 
 function _startReparseSSE(){
-  openProgressStream('reparse', '/api/collect/reparse/stream', { log: _reparseLog, onDone: _onReparseComplete });
-}
-
-function _onReparseComplete(){
-  document.getElementById('btn-reparse-start').disabled = false;
-  document.getElementById('btn-reparse-stop').style.display = 'none';
-  _reparseLog('再解析完了', 'success');
+  openProgressStream('reparse', '/api/collect/reparse/stream', {
+    what: '再解析', status: '/api/collect/reparse/status', log: _reparseLog,
+    onEnd: () => {
+      document.getElementById('btn-reparse-start').disabled = false;
+      _stopButton('hidden', 'btn-reparse-stop');
+    },
+  });
 }
 
 async function stopReparse(){
   try{
     await apiFetch('/api/collect/reparse/cancel', {method:'POST'});
     _reparseLog('停止リクエストを送信しました', 'info');
-    document.getElementById('btn-reparse-stop').disabled = true;
+    _stopAsked('reparse', 'btn-reparse-stop');
   }catch(e){ _reparseLog('停止失敗: '+e.message, 'error'); }
 }
 
@@ -1052,7 +1068,7 @@ async function startMarketUpdate(force = false) {
     document.getElementById('market-progress').classList.remove('hidden');
     document.getElementById('btn-market').disabled = true;
     document.getElementById('btn-market-force').style.display = 'none';
-    document.getElementById('btn-market-stop').style.display = '';
+    _stopButton('ready', 'btn-market-stop');
     startMarketSSE();
   } catch(e) {
     const msg = e.message;
@@ -1069,41 +1085,31 @@ async function stopMarketUpdate() {
   try {
     await apiFetch('/api/collect/market-stop', { method: 'POST' });
     mktLog('停止リクエストを送信しました', 'info');
-    document.getElementById('btn-market-stop').disabled = true;
-    document.getElementById('btn-market-stop').textContent = '停止中...';
+    _stopAsked('market', 'btn-market-stop');
   } catch(e) { mktLog('停止失敗: ' + e.message, 'error'); }
 }
 
 function startMarketSSE() {
   openProgressStream('market', '/api/collect/market-stream', {
-    bar: 'market-progress-fill', log: mktLog,
+    what: '市場データ更新', status: '/api/collect/market-data/status', bar: 'market-progress-fill', log: mktLog,
     onMessage: (d, pct) => {
       if (pct !== null) document.getElementById('market-progress-label').textContent = `更新中... ${d.progress}/${d.total}社 (${pct}%)`;
     },
-    onDone: _onMarketComplete,
-    onError: () => {
+    onEnd: () => {
+      document.getElementById('market-progress').classList.add('hidden');
       document.getElementById('btn-market').disabled = false;
-      document.getElementById('btn-market-stop').style.display = 'none';
-      checkMarketStatus();
+      _stopButton('hidden', 'btn-market-stop');
     },
   });
 }
 
-function _onMarketComplete() {
-  document.getElementById('market-progress').classList.add('hidden');
-  document.getElementById('btn-market').disabled = false;
-  const stopBtn = document.getElementById('btn-market-stop');
-  stopBtn.style.display = 'none';
-  stopBtn.disabled = false;
-  stopBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/></svg> 停止';
-  mktLog('市場データ更新完了', 'success');
-}
-
+const OUTCOME_LABEL = { done: '完了', error: '失敗', cancelled: '停止' };
 async function checkMarketStatus() {
   try {
     const d = await apiFetch('/api/collect/market-data/status');
-    mktLog(`ステータス: ${d.running ? '実行中' : '完了'} | ${d.progress}/${d.total}社`, 'info');
-    if (d.running) {
+    mktLog(`ステータス: ${d.running ? '実行中' : OUTCOME_LABEL[d.outcome] || 'サーバーの起動後はまだ実行していません'} | ${d.progress}/${d.total}社`, 'info');
+    const stream = _progressStreams.market;
+    if (d.running && (!stream || stream.closed)) {   // 受信中に開き直すと、ログが重複し、停止を求めた印も消える
       document.getElementById('market-progress').classList.remove('hidden');
       startMarketSSE();
     }

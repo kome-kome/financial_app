@@ -8,10 +8,11 @@ _history_status / _jquants_status / _macro_status / _reparse_status）と、各�
 - `jobs.start(...)`   : 単純種別の定型ライフサイクル（running ガード→状態リセット→
                         progress/cancel 注入→try/finally で running 解除）を一括提供
 - `jobs.request_cancel(name)` / `jobs.snapshot(name)` / `jobs.stream(name)`
+- `JobRun(state)`      : 実行 1 回ぶんの窓口。**終わり方（outcome）の規則はここだけ**（#1618）
 
 SSE 配信ジェネレータ（_sse_stream）と状態遷移は HTTP なしで単体テストできる
 （tests/test_collection_jobs.py）。full/smart 収集のように CollectionLog へ書き込む
-bespoke なジョブは、`jobs.state("collection")` を直接操作する body を自前で組む。
+bespoke なジョブは、`jobs.state("collection")` を `JobRun` で包んだ body を自前で組む（`api._run_bg_job`）。
 """
 import asyncio
 import json
@@ -36,6 +37,15 @@ ProgressFn = Callable[[int, int, str], None]
 CancelFn = Callable[[], bool]
 JobBody = Callable[[ProgressFn, CancelFn], Awaitable[object]]
 
+# 終わり方（`JobState.outcome`）。空文字は「実行中」か「このプロセスではまだ走っていない」。
+OUTCOME_DONE = "done"
+OUTCOME_ERROR = "error"
+OUTCOME_CANCELLED = "cancelled"
+
+
+class JobFailed(Exception):
+    """理由を画面のログに出して、失敗で終える。**文はそのまま画面へ出る**（ほかの例外の文は出さない）。"""
+
 
 @dataclass
 class JobState:
@@ -46,6 +56,8 @@ class JobState:
     log: list = field(default_factory=list)
     log_seq: int = 0            # 累積カウンタ（単調増加）。log 切り捨て後も SSE 差分計算を可能にする
     cancel_requested: bool = False
+    outcome: str = ""           # 終わり方（OUTCOME_*）。running だけでは、失敗も停止も成功と見分けられない（#1618）
+    run_no: int = 0             # 何回目の実行か。強制再開の後も裏で走る古い実行を見分ける（`JobRun`）
 
     def append_log(self, msg: str) -> None:
         self.log.append(msg)
@@ -60,6 +72,54 @@ class JobState:
         self.log = []
         self.log_seq = 0
         self.cancel_requested = False
+        self.outcome = ""
+        self.run_no += 1
+
+    def end(self, outcome: str) -> None:
+        self.outcome = outcome
+        self.cancel_requested = False
+        self.running = False
+
+    def force_stop(self) -> None:
+        """強制リセット。動いていた実行は失敗とし、番号を進めて、後から終わっても受け付けない。"""
+        self.cancel_requested = False
+        if self.running:
+            self.run_no += 1
+            self.end(OUTCOME_ERROR)
+
+
+class JobRun:
+    """実行 1 回ぶんの窓口（`reset_for_run` の後に作る）。
+
+    強制再開では、古い実行と新しい実行が同じ `JobState` を使い、古い方も裏で最後まで走る。番号が違う実行からの
+    進捗と終わりは捨てる。「停止を受け取った」の印も `JobState` でなくここに持つ——共有すると、古い実行が
+    受け取った停止で、新しい実行まで「停止した」になる。
+    """
+
+    def __init__(self, state: JobState) -> None:
+        self._state = state
+        self._no = state.run_no
+        self._saw_cancel = False
+
+    def progress(self, current: int, total: int, msg: str) -> None:
+        if self._state.run_no != self._no:
+            return
+        self._state.progress = current
+        self._state.total = total
+        self._state.append_log(msg)
+
+    def cancel(self) -> bool:
+        """停止を求められたか。True を返した実行だけが「停止した」で終わる（求めただけでは停止と呼ばない）。"""
+        self._saw_cancel = self._saw_cancel or self._state.cancel_requested
+        return self._state.cancel_requested
+
+    def finish(self, error: str | None = None) -> None:
+        """終わり方を決めて実行を閉じる。`error` は失敗の理由（画面のログの最後の行になる）。"""
+        if self._state.run_no != self._no:
+            return
+        if error:
+            self._state.append_log(error)
+        self._state.end(OUTCOME_ERROR if error else OUTCOME_CANCELLED if self._saw_cancel else OUTCOME_DONE)
 
 
 async def _sse_stream(state: JobState):
@@ -81,10 +141,13 @@ async def _sse_stream(state: JobState):
             "running": state.running,
             "progress": state.progress,
             "total": state.total,
+            "outcome": state.outcome,
             "new_logs": new_logs,
         }
         yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
-        if not state.running:
+        # いまの state でなく、**送った中身**で閉じる。送っている間に終わると、最後のログと終わり方を送らずに
+        # 閉じてしまい、画面からは接続切れに見える（#1618）
+        if not data["running"]:
             break
         await asyncio.sleep(1)
 
@@ -133,31 +196,28 @@ class CollectionJobs:
         """単純種別の定型ライフサイクルでジョブを開始する。
 
         running 中で force でなければ HTTPException(400)。body には registry が注入する
-        progress/cancel を渡し、未捕捉例外は error_message をログへ append して running を解除する。
+        progress/cancel を渡し、未捕捉例外は error_message をログへ append して失敗で終える（body が理由を
+        画面に出したいときは `JobFailed` を送出する）。
         body 側の db ライフサイクル・特殊例外処理（例: ValueError）は body 内で完結させる。
         """
         st = self.state(name)
         if st.running and not force:
             raise HTTPException(400, busy_message)
         st.reset_for_run()
-
-        def progress(current: int, total: int, msg: str) -> None:
-            st.progress = current
-            st.total = total
-            st.append_log(msg)
-
-        def cancel() -> bool:
-            return st.cancel_requested
+        run = JobRun(st)
 
         async def _runner() -> None:
+            error: str | None = error_message      # 最後まで進んだときだけ消す（途中で抜けたら失敗）
             try:
-                await body(progress, cancel)
+                await body(run.progress, run.cancel)
+                error = None
+            except JobFailed as e:
+                log.error("収集ジョブ '%s' 失敗: %s", name, e)
+                error = str(e)
             except Exception as e:
                 log.error("収集ジョブ '%s' エラー: %s", name, e, exc_info=True)
-                st.append_log(error_message)
             finally:
-                st.running = False
-                st.cancel_requested = False
+                run.finish(error)
 
         background_tasks.add_task(_runner)
 
@@ -174,6 +234,7 @@ class CollectionJobs:
             "running": st.running,
             "progress": st.progress,
             "total": st.total,
+            "outcome": st.outcome,
             "recent_logs": st.log[-recent:],
         }
 

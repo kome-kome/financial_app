@@ -88,7 +88,7 @@
 
 ## `collection_jobs.py`
 
-収集ジョブの実行時状態を集約する registry。job 名キーの `JobState`（running/progress/log/cancel）＋ start/cancel/snapshot/stream を提供。旧6本の並列 status dict を1箇所に畳む。SSE 配信ジェネレータ（`_sse_stream`）を内包。収集ジョブ専用ではなく job 名キーが衝突しなければ任意のバックグラウンドジョブに使える汎用 registry。heavy プラグインの進捗（#545）は `plugin:{name}` スロットへ相乗りし、`stream_awaiting_start` で配信する（**完了まで返らない POST と併走する**ため、開始前に開かれたストリームを猶予つきで待ち合わせる。素の `_sse_stream` は running=False で即切れる）
+収集ジョブの実行時状態を集約する registry。job 名キーの `JobState`（running/progress/log/cancel/outcome）＋ start/cancel/snapshot/stream を提供。旧6本の並列 status dict を1箇所に畳む。**終わり方（`outcome`）を決める規則は `JobRun`（実行 1 回ぶんの窓口）だけが持ち**、`CollectionJobs.start` と `api._run_bg_job` の 2 つの入口が共有する（#1618）。強制再開では新旧の実行が同じ `JobState` を使うので、番号（`run_no`）が違う実行の進捗と終わりは捨てる。`cancelled` になるのは、処理が停止を実際に受け取ったときだけ。SSE 配信ジェネレータ（`_sse_stream`）を内包。収集ジョブ専用ではなく job 名キーが衝突しなければ任意のバックグラウンドジョブに使える汎用 registry。heavy プラグインの進捗（#545）は `plugin:{name}` スロットへ相乗りし、`stream_awaiting_start` で配信する（**完了まで返らない POST と併走する**ため、開始前に開かれたストリームを猶予つきで待ち合わせる。素の `_sse_stream` は running=False で即切れる）
 
 種別: バックエンド ／ 依存先: fastapi
 
