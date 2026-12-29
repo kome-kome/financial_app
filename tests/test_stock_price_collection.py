@@ -33,7 +33,7 @@ from collector import (
     collect_stock_price_history_jquants,
 )
 from corporate_actions import load_jquants_adj_factor_events
-from database import FinancialRecord, JQuantsAdjFactorEvent
+from database import FinancialRecord, JQuantsAdjFactorEvent, aggregate_weeks
 
 
 # ── Yahoo backfill：backfill_historical_stock_prices_yahoo ───────────────────
@@ -131,7 +131,7 @@ class TestBackfillWeeklyHistoryYahoo:
         assert result.get("companies") == 0
 
     def test_extends_company_with_recent_only_weekly(self, db, make_company, make_weekly):
-        """週次が直近2年分しかない社は floor〜(最古日-1) で取得される。"""
+        """週次が直近2年分しかない社は floor〜最古日 で取得される（最古日を含む・#1624）。"""
         oldest = (date.today() - timedelta(days=365 * 2)).strftime("%Y-%m-%d")
         db.add(make_company(edinet_code="E00001", sec_code="1001"))
         db.add(make_weekly(edinet_code="E00001", trade_date=oldest, close_last=1000.0))
@@ -142,9 +142,8 @@ class TestBackfillWeeklyHistoryYahoo:
         ticker, d_from, d_to = fetch_calls[0]
         assert ticker == "1001.T"
         floor_d = date(date.today().year - 5, date.today().month, date.today().day)
-        expected_to = (date.fromisoformat(oldest) - timedelta(days=1)).strftime("%Y%m%d")
         assert d_from == floor_d.strftime("%Y%m%d")
-        assert d_to == expected_to
+        assert d_to == oldest.replace("-", "")
         assert result.get("companies") == 1
 
     def test_fetches_full_range_when_no_weekly(self, db, make_company):
@@ -157,6 +156,44 @@ class TestBackfillWeeklyHistoryYahoo:
         ticker, d_from, d_to = fetch_calls[0]
         assert ticker == "1001.T"
         assert d_to == date.today().strftime("%Y%m%d")
+
+    # つなぎ目の週。DB の最古の行は、週の最終営業日（金曜）の終値を持つ
+    SEAM = [("2024-05-23", 98.0), ("2024-05-24", 99.0),
+            ("2024-05-27", 100.0), ("2024-05-28", 101.0), ("2024-05-29", 102.0), ("2024-05-30", 103.0),
+            ("2024-05-31", 105.0)]
+
+    def _written(self, db, make_company, make_weekly, bars):
+        """`bars` を持つ Yahoo から遡ったとき、書かれる行を週へ集約して返す {週の月曜: (最終日, 終値, 日数)}。"""
+        db.add(make_company(edinet_code="E00001", sec_code="1001"))
+        db.add(make_weekly(edinet_code="E00001", trade_date="2024-05-31", close_last=105.0))
+        db.commit()
+
+        async def mock_fetch(session, ticker, d_from, d_to, **kw):
+            return [{"trade_date": d, "close": c, "volume": 1.0} for d, c in bars
+                    if d_from <= d.replace("-", "") <= d_to]
+
+        with (
+            patch("collector_prices.fetch_yahoo_history", new=mock_fetch),
+            patch("collector_prices.record_prices_batch", return_value=0) as rec,
+            patch("collector_prices.YAHOO_STOCK_RATE_SLEEP", 0),
+        ):
+            asyncio.run(backfill_weekly_history_yahoo(db, years_back=date.today().year - 2020))
+        rows = [r for call in rec.call_args_list for r in call.args[1]]
+        return {w["week_start"]: (w["trade_date"], w["close_last"], w["n_days"]) for w in aggregate_weeks(
+            (r["edinet_code"], r["trade_date"], r["close"], r["volume"]) for r in rows)}
+
+    def test_the_seam_week_keeps_its_last_day(self, db, make_company, make_weekly):
+        """週次は日次から丸ごと作り直す。つなぎ目の週を金曜抜きで取ると、金曜の行を木曜の値で上書きする（#1624）。"""
+        got = self._written(db, make_company, make_weekly, self.SEAM)
+        assert got == {"2024-05-20": ("2024-05-24", 99.0, 2), "2024-05-27": ("2024-05-31", 105.0, 5)}
+
+    def test_the_seam_week_is_left_alone_when_yahoo_lacks_its_last_day(self, db, make_company, make_weekly):
+        got = self._written(db, make_company, make_weekly, self.SEAM[:-1])
+        assert got == {"2024-05-20": ("2024-05-24", 99.0, 2)}
+
+    def test_a_scaled_answer_is_caught_on_the_seam_day_itself(self, db, make_company, make_weekly):
+        """同じ日を取っても、桁違いの検査は DB の値と比べる（Yahoo の値で隠れない・#765）。"""
+        assert self._written(db, make_company, make_weekly, [(d, c * 20_000_000) for d, c in self.SEAM]) == {}
 
     def test_scaled_history_against_oldest_week_is_not_written(
             self, db, make_company, make_weekly):
