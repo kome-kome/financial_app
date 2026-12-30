@@ -452,18 +452,16 @@ tr:hover td{background:var(--border-subtle)}
         <h2 class="section-title">J-Quants 株価履歴収集</h2>
         <div class="info-box" style="margin-bottom:14px">
           JPX 公式 API から1日単位で全銘柄を一括取得します。<br>
+          無料プランでは、直近約12週間の株価は配信されません。その間は、毎晩の自動更新が Yahoo から補います。<br>
           <span style="color:var(--text-muted)">※ 要設定: <code>JQUANTS_API_KEY</code> を .env に設定（J-Quants ダッシュボード → API Keys）</span>
         </div>
         <div class="form-group">
-          <label for="jq-days">取得日数</label>
+          <label for="jq-days">いつから取るか</label>
           <select id="jq-days">
-            <option value="7">7日（1週間）</option>
-            <option value="14" selected>14日（2週間）</option>
-            <option value="30">30日（1ヶ月）</option>
-            <option value="90">90日（3ヶ月）</option>
-            <option value="180">180日（半年）</option>
-            <option value="365">365日（1年）</option>
-            <option value="730">730日（2年・無料プラン最大）</option>
+            <option value="90" selected>90日前から（約1週間ぶん）</option>
+            <option value="180">180日前から（約3か月ぶん）</option>
+            <option value="365">365日前から（約9か月ぶん）</option>
+            <option value="730">730日前から（約1年9か月ぶん）</option>
           </select>
         </div>
         <div class="flex" style="margin-bottom:8px">
@@ -780,6 +778,6 @@ tr:hover td{background:var(--border-subtle)}
   </form>
 </dialog>
 <script src="/static/js/common.js?v=20261227a"></script>
-<script src="/static/js/collection.js?v=20261229a"></script>
+<script src="/static/js/collection.js?v=20261230a"></script>
 </body>
 </html>

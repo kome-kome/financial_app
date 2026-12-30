@@ -74,7 +74,8 @@ class SmartCollectRequest(BaseModel):
     force:      bool = False
 
 class JQuantsCollectRequest(BaseModel):
-    days_back: int  = Field(default=14, ge=1, le=730)
+    # 84 日前より新しい株価は無料プランでは届かない（#1628）。契約が変われば届くので、短い日数も受け付ける
+    days_back: int  = Field(default=90, ge=1, le=730)
     force:     bool = False
 
 class MacroCollectRequest(BaseModel):
@@ -425,6 +426,13 @@ async def start_jquants_collection(
                    else "J-Quants の契約の状態と API キーを確かめてください")
             raise JobFailed(f"[エラー] アクセスを断られ（403）、{got['forbidden'] + got['aborted_days']} 日分の株価を"
                             f"取得できませんでした。{why}")
+        # 1 件も保存できなかった回を「完了」と出さない（#1628）。画面で選べる日数なら、必ず配信済みの平日が入る。
+        if not got["cancelled"] and not got["upserted"]:
+            why = "・".join(f"{label} {got[key]} 日" for key, label in (
+                ("out_of_coverage", "配信の対象外（無料プランは直近約 12 週間を配信しない）"),
+                ("rate_limited", "通信の制限（429）"), ("forbidden", "アクセス拒否（403）")) if got[key])
+            raise JobFailed(f"[エラー] 平日 {got['days']} 日を調べて、株価を 1 件も保存できませんでした"
+                            + (f"。内訳: {why}" if why else ""))
 
     api.jobs.start("jquants", background_tasks, body,
                    busy_message="J-Quants収集ジョブが既に実行中です", force=req.force,

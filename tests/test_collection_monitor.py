@@ -12,8 +12,13 @@
 """
 from __future__ import annotations
 
+import inspect
 import re
 from pathlib import Path
+
+from collector_prices import collect_stock_price_history_jquants
+from collector_utils import JQUANTS_DISCLOSURE_DELAY_DAYS
+from routers.collect import JQuantsCollectRequest
 
 ROOT = Path(__file__).resolve().parent.parent
 TEMPLATES = ROOT / "templates"
@@ -133,3 +138,20 @@ class TestStaleRowsAreNotColorOnly:
         assert "${schedRowValue(r)}" in body
         helper = js[js.index("function schedRowValue("):js.index("function renderSchedule(")]
         assert "SCHED_ROW_WORD[r.status]" in helper
+
+
+class TestJQuantsDays:
+    """配信されない日数を選べると、1 件も取れないまま終わる（#1628）。"""
+
+    def test_every_choice_reaches_a_delivered_week(self):
+        html = _read(TEMPLATES / "collection.html")
+        select = re.search(r'<select id="jq-days">(.*?)</select>', html, flags=re.S).group(1)
+        days = [int(v) for v in re.findall(r'<option value="(\d+)"', select)]
+        # 無料プランは今日の 84 日前までしか配信しない。両端を含む 7 日ぶん届けば、必ず平日が入る
+        assert min(days) >= JQUANTS_DISCLOSURE_DELAY_DAYS + 6, days
+        assert [int(v) for v in re.findall(r'value="(\d+)" selected', select)] == [min(days)]
+        for d in days:
+            JQuantsCollectRequest(days_back=d)       # API の上限（730）を超える選択肢は、ここで ValidationError
+        assert JQuantsCollectRequest().days_back == min(days)
+        default = inspect.signature(collect_stock_price_history_jquants).parameters["days_back"].default
+        assert default == min(days)
