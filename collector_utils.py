@@ -141,7 +141,8 @@ JQUANTS_MASTER_ENDPOINT      = "https://api.jquants.com/v2/equities/master"
 JQUANTS_SUMMARY_ENDPOINT     = "https://api.jquants.com/v2/fins/summary"  # 会社予想・決算短信サマリー（Issue #322）
 JQUANTS_RATE_SLEEP           = 20.0  # リクエスト開始間隔の最低値（秒）。
 JQUANTS_BACKFILL_DAYS        = 730   # J-Quants 無料プランの最大取得可能期間（2年分）
-JQUANTS_DISCLOSURE_DELAY_DAYS = 84   # /fins/summary 無料プランの配信遅延（実測・12週固定。Issue #322 調査コメント参照）
+JQUANTS_DISCLOSURE_DELAY_DAYS = 84   # /fins/summary 無料プランの配信遅延（実測・12週固定。Issue #322 調査コメント参照）。
+                                     # 株価の配信も同じ日で切れるが、株価の収集は窓を API から学ぶので読まない（#462）
 
 YAHOO_STOCK_RATE_SLEEP = 0.5   # Yahoo Finance 銘柄別取得のリクエスト間隔（秒）
                                # 銘柄ごとに1リクエスト。3800社×0.5s ≈ 32分

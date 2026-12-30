@@ -273,7 +273,7 @@ def _update_issued_shares(db, sec_to_edinet: dict, issued_shares_map: dict) -> i
 
 async def collect_stock_price_history_jquants(
     db,
-    days_back: int = 14,
+    days_back: int = 90,
     date_from: Optional[date] = None,
     date_to: Optional[date] = None,
     on_progress: Optional[Callable] = None,

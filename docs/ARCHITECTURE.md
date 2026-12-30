@@ -530,7 +530,7 @@ sequenceDiagram
 3. BGT が `SELECT edinet_code, sec_code FROM companies WHERE sec_code IS NOT NULL` で企業一覧取得
 4. 日付ループ（J-Quants: 日付単位で全銘柄一括取得・`JQUANTS_RATE_SLEEP=20秒`）
 5. 単一チョークポイント `record_prices_batch`（database.py）で **①daily upsert → ②触れた週のみ daily から weekly を再集約 upsert（aggregate_weeks）→ ③daily を直近 `DAILY_WINDOW_DAYS` で trim**。株価を書く経路（J-Quants/Yahoo。stooq は #736 で撤去）はすべてここを通る。専用スケジューラ不要（収集に相乗り）
-6. `on_progress` → SSE で進捗配信 → 終わると `running=false` と `outcome`（§4-7）。403 で 1 日も取れなかった・途中で打ち切ったときは `error`
+6. `on_progress` → SSE で進捗配信 → 終わると `running=false` と `outcome`（§4-7）。403 で 1 日も取れなかった・途中で打ち切ったときと、1 件も保存できなかったとき（#1628）は `error`
 7. UI が `GET /api/collect/history/coverage` で収録状況を更新表示
 
 制約値・優先度ルールは [DEPLOYMENT.md「外部サービス制約」](DEPLOYMENT.md) 参照。

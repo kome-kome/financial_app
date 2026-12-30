@@ -615,7 +615,7 @@ async function startJQuantsCollection(force = false){
       method:'POST',
       body: JSON.stringify({days_back: days, force})
     });
-    _jqLog(`J-Quants収集を開始しました（${days}日分）`,'success');
+    _jqLog(`J-Quants収集を開始しました（${days}日前から）`,'success');
     document.getElementById('jq-progress').classList.remove('hidden');
     document.getElementById('btn-jq-start').disabled = true;
     document.getElementById('btn-jq-force').style.display = 'none';

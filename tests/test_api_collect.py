@@ -19,7 +19,9 @@ os.environ.setdefault("APP_SECRET_KEY", "test-secret-key")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import api
+import collector_prices
 import database
+from collector_utils import JQuantsOutOfCoverage
 from database import Base, CollectionLog
 from fastapi.routing import APIRoute
 from routers import collect as collect_router
@@ -423,7 +425,8 @@ class TestHowItEnded:
         assert client.get("/api/collect/reparse/status").json() == {
             "running": False, "progress": 0, "total": 0, "outcome": "", "recent_logs": []}
 
-    OK = {"aborted_days": 0, "all_forbidden": False, "forbidden": 0, "no_subscription": 0}
+    OK = {"cancelled": False, "upserted": 1, "days": 10, "out_of_coverage": 0, "rate_limited": 0,
+          "aborted_days": 0, "all_forbidden": False, "forbidden": 0, "no_subscription": 0}
 
     @pytest.mark.parametrize("result, outcome, word", [
         (OK, "done", None),
@@ -431,6 +434,9 @@ class TestHowItEnded:
         ({**OK, "forbidden": 10, "aborted_days": 3}, "error", "13 日分"),                     # 連続 403 の打ち切り
         ({**OK, "forbidden": 5, "all_forbidden": True}, "error", "5 日分"),                   # 7 日ぶん＝平日 5 日は打ち切りに届かない
         ({**OK, "forbidden": 10, "aborted_days": 3, "no_subscription": 10}, "error", "契約が有効ではありません"),
+        ({**OK, "out_of_coverage": 9}, "done", None),                                        # 1 日でも保存できれば完了
+        ({**OK, "upserted": 0, "rate_limited": 4, "forbidden": 1}, "error", "通信の制限（429） 4 日・アクセス拒否（403） 1 日"),
+        ({**OK, "upserted": 0}, "error", "平日 10 日を調べて、株価を 1 件も保存できませんでした"),
         (ValueError("環境変数 JQUANTS_API_KEY が未設定です"), "error", "[設定エラー]"),
     ])
     def test_jquants(self, db_session, monkeypatch, result, outcome, word):
@@ -444,3 +450,31 @@ class TestHowItEnded:
         got = client.get("/api/collect/jquants/status").json()
         assert (got["running"], got["outcome"]) == (False, outcome)
         assert got["recent_logs"] == [] if word is None else word in got["recent_logs"][-1]
+
+    def _run_real_jquants(self, db_session, monkeypatch, fetch):
+        """通信だけを差し替えて、本物の収集の関数を通す（上の表の戻り値は手書きなので、項目名のずれを拾えない）。"""
+        async def no_master(session, api_key):
+            return set(), None
+        monkeypatch.setenv("JQUANTS_API_KEY", "test-key")
+        monkeypatch.setattr(collector_prices, "_jquants_fetch_date", fetch)
+        monkeypatch.setattr(collector_prices, "_fetch_jquants_equity_master", no_master)
+        monkeypatch.setattr(collector_prices, "JQUANTS_RATE_SLEEP", 0)
+        monkeypatch.setattr(collect_router, "SessionLocal", lambda: db_session)
+        assert client.post("/api/collect/jquants/start", json={"days_back": 14}).status_code == 200
+        return client.get("/api/collect/jquants/status").json()
+
+    def test_jquants_with_nothing_delivered_is_an_error(self, db_session, monkeypatch):
+        """配信されない日だけを選ぶと 1 件も取れない。それを「完了」と出さない（#1628）。"""
+        async def not_yet(session, api_key, date_str):
+            raise JQuantsOutOfCoverage(date_str, "2000-01-01", "2000-01-02")
+        got = self._run_real_jquants(db_session, monkeypatch, not_yet)
+        assert got["outcome"] == "error"
+        assert "配信の対象外" in got["recent_logs"][-1]
+
+    def test_stopping_jquants_before_anything_is_saved_is_still_a_stop(self, db_session, monkeypatch):
+        async def stop_on_the_first_day(session, api_key, date_str):
+            api.jobs.request_cancel("jquants")
+            return []
+        got = self._run_real_jquants(db_session, monkeypatch, stop_on_the_first_day)
+        assert got["outcome"] == "cancelled"
+        assert "[停止]" in got["recent_logs"][-1]
