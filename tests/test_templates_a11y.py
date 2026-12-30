@@ -342,7 +342,7 @@ def test_baked_token_detector_catches_the_embedding_forms():
 
 
 def test_js_has_no_hex_color_values():
-    # 色の表（例: MRR_COEF_COLOR_TOKENS）やグラフの系列色もトークン名で持ち、cssVar() で描く直前に解決する。
+    # 色の表（例: COEF_COLOR_TOKENS）やグラフの系列色もトークン名で持ち、cssVar() で描く直前に解決する。
     # 直書きはダーク向けの値のままライトで塗られる（企業詳細のグラフ・#1266）。
     hits = [f"{_name(p)}:{text.count(chr(10), 0, m.start()) + 1} {m.group(0)}"
             for p in STATIC_JS
@@ -378,7 +378,7 @@ def test_rgb_literal_detector_catches_the_old_forms():
 # （cssVar の値）を持つので、`new Chart(` を含む関数は `new Chart(` より前で `_keepRepaint(`（common.js）に
 # 「最後の引数で描き直す手順」を登録し、`onThemeChange` が `_repaintCharts()` で呼び直す。登録を忘れたグラフは、
 # 切り替えても前のテーマの色のまま。値はグラフを描く関数の最低数（区切りの正規表現が外れていないかも見る）。
-CHART_PAGES = {"analysis.js": 5, "company.js": 15}
+CHART_PAGES = {"analysis.js": 3, "company.js": 15}
 _TOP_FUNCTION_RE = re.compile(r"^(?:async\s+)?function\s+(\w+)\s*\(", re.M)
 
 
