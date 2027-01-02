@@ -297,7 +297,7 @@ def _tiny_panel(seed=0, n_stock=12, n_sector=3, n_factor=2, n_obs=600):
 
 
 class TestSectorCentered:
-    """業種の層の置き方の旗（#1501・ADR-0002 決定 10〜17）。本番は旗を付け、付けない形は過去の記録と比べる格子が使う。"""
+    """業種の層の置き方の旗（#1501・ADR-0002 決定 10〜17）。本番も格子も旗を付けない（決定18）。付けた形は案を試すときに使う。"""
 
     @staticmethod
     def _free_rv_names(**kw):
@@ -317,7 +317,7 @@ class TestSectorCentered:
         assert det == set()
 
     def test_centered_puts_mu_sector_as_a_free_rv(self):
-        """centered（本番）では mu_sector が自由 RV で、raw は無い。Deterministic は増やさない（#541）。"""
+        """centered では mu_sector が自由 RV で、raw は無い。Deterministic は増やさない（#541）。"""
         free, det = self._free_rv_names(sector_centered=True)
         assert free == {"mu_universe", "sigma_sector", "mu_sector", "sigma_stock", "beta_raw",
                         "alpha", "sigma_obs"}
@@ -418,7 +418,7 @@ class TestRunInferenceEndToEnd:
         assert result.diagnostics["r_hat_max"] is not None
         # 完全一致で縛る（hyperparams はそのまま macro_beta_meta へ入る＝「どの設定の run か」の
         # 記録そのもの）。max_tree_depth は #540 で足した枠で、**既定は None＝サンプラー既定**。
-        # sector_centered は #1501 で足した枠（業種の層の置き方。本番は True）。
+        # sector_centered は #1501 で足した枠（業種の層の置き方。本番も False・ADR-0002 決定18）。
         assert result.hyperparams == {"draws": 50, "tune": 50, "target_accept": 0.9, "seed": 0,
                                       "chains": 2, "nuts_sampler": "pymc", "init": None,
                                       "max_tree_depth": None, "sector_centered": False}
@@ -500,7 +500,7 @@ class TestSectorCenteredWiring:
         assert len(saved) == 1
         return built, saved[0]
 
-    def test_the_production_arguments_build_the_centered_model(self, monkeypatch):
+    def test_the_production_arguments_build_the_non_centered_model(self, monkeypatch):
         """月次が実際に渡す引数をそのまま通す（日中枠の `beta` は同じ引数・`tests/test_run_daytime.py`）。"""
         from scripts import batch_common as bc
         from scripts import run_monthly_beta as rmb
@@ -509,14 +509,14 @@ class TestSectorCenteredWiring:
         script, *argv = bc.python_args(step)
         assert script == "macro_beta_inference.py"
         built, result = self._run_cli(monkeypatch, argv)
-        assert built["sector_centered"] is True
-        assert result.hyperparams["sector_centered"] is True      # `macro_beta_meta` へそのまま入る
-
-    def test_without_the_flag_it_stays_non_centered(self, monkeypatch):
-        """旗を外せば前の置き方へ戻る（戻し方・ADR-0002 決定15）。"""
-        built, result = self._run_cli(monkeypatch, [])
         assert built["sector_centered"] is False
-        assert result.hyperparams["sector_centered"] is False
+        assert result.hyperparams["sector_centered"] is False     # `macro_beta_meta` へそのまま入る
+
+    def test_the_flag_builds_the_centered_model(self, monkeypatch):
+        """旗を付ければ centered になる（案を試す・付け直すときの経路。ADR-0002 決定10・決定18）。"""
+        built, result = self._run_cli(monkeypatch, ["--sector-centered"])
+        assert built["sector_centered"] is True
+        assert result.hyperparams["sector_centered"] is True
 
 
 class TestMaxTreeDepthWiring:

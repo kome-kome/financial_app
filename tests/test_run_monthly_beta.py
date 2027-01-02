@@ -143,12 +143,13 @@ class TestInferenceArgs:
         argv = _argv("macro_beta")
         assert argv[argv.index("--max-tree-depth") + 1] == "8,10"
 
-    def test_puts_the_sector_layer_centered(self):
-        """業種の層は centered（#1501・ADR-0002 決定14）。外れても例外は出ず、前の置き方で完走する。
+    def test_keeps_the_sector_layer_non_centered(self):
+        """業種の層は non-centered（#1501・ADR-0002 決定18）。旗が紛れ込んでも例外は出ず、centered で完走する。
 
-        前の置き方へ戻すときはこの1本も一緒に直す（日中枠の `beta` との一致は `tests/test_run_daytime.py`）。
+        centered は最初の本番（2027-01-02）で隔離になり、元へ戻した。もう一度採るときはこの1本も一緒に直す
+        （日中枠の `beta` との一致は `tests/test_run_daytime.py`）。
         """
-        assert _argv("macro_beta").count("--sector-centered") == 1
+        assert "--sector-centered" not in _argv("macro_beta")
 
     def test_force_is_opt_in_only(self):
         """`--force` は人手で精査したときの経路。**タスクからは渡らない**（#609）。
