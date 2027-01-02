@@ -51,10 +51,13 @@ MD_PAST_DAYS = 3
 # 前回の実行を探す幅（日）。月次でも前回が入る長さ。
 LAST_RUN_LOOKBACK_DAYS = 40
 
-OUTCOME_JA = {"running": "実行中", "ok": "成功", "failed": "失敗", "timeout": "打ち切り",
-              "interrupted": "途中で消えた", "empty": "空振り", "gave_up": "見送り（門）"}
+OUTCOME_JA = {"running": "実行中", "ok": "成功", "failed": "失敗", "quarantined": "不採用",
+              "timeout": "打ち切り", "interrupted": "途中で消えた", "empty": "空振り", "gave_up": "見送り（門）"}
 STATE_JA = {"running": "実行中", "waiting": "待機中", "stale": "残骸（異常終了）", "idle": "停止中"}
 LEVEL_JA = {"fresh": "新しい", "warn": "注意", "alert": "古い", "unknown": "不明"}
+# 収束ゲートが見る変数の、予備知識なしで読める呼び名（`macro_beta_inference.gate_values` の鍵）。無い名前はそのまま出す。
+GATE_VAR_JA = {"alpha": "会社ごとの基準値 alpha", "beta": "会社ごとのマクロ指標への反応 beta",
+               "mu_universe": "マクロ指標への反応の全社平均 mu_universe"}
 
 
 def _iso(dt: Optional[datetime]) -> Optional[str]:
@@ -82,6 +85,26 @@ def log_dir() -> Path:
 def is_local(directory: Optional[Path] = None) -> bool:
     """ログの置き場所があるか（＝バッチが走る PC か）。Render には `.logs/` が無い（git 管理外）。"""
     return (directory or log_dir()).is_dir()
+
+
+def quarantine_reason(run: dict) -> Optional[str]:
+    """収束ゲートで不採用になった理由の文（画面と状態 md が同じ文を使う）。不採用の段が無ければ None。
+
+    `run` は `batch_history.Run.to_dict` の形。「失敗」としか出ないと、PC を使っていたせいで落ちたと読まれる（#1632）。
+    """
+    if run["outcome"] not in ("quarantined", "failed"):
+        return None
+    step = next((s for s in reversed(run["steps"]) if s.get("quarantine")), None)
+    if step is None:
+        return None
+    over, threshold = step["quarantine"]["over"], step["quarantine"]["threshold"]
+    values = ""
+    if over and threshold is not None:
+        name = max(over, key=over.get)
+        others = f"、ほか {len(over) - 1} つ" if len(over) > 1 else ""
+        values = f"（{GATE_VAR_JA.get(name, name)} が {over[name]:g}{others}・合格は {threshold:g} 以下）"
+    return (f"{step['name']} の計算は最後まで終わりましたが、答えが安定したかの検査（r_hat）に通らず、"
+            f"結果を採用しませんでした{values}。前に採用した結果を使い続けています。")
 
 
 def _footprints(db, now: datetime, get=None) -> tuple[dict, Optional[str]]:
@@ -191,6 +214,8 @@ def build_overview(db=None, now: Optional[datetime] = None, past_days: int = VIE
             live = max((i for i, r in enumerate(all_runs) if not r.gave_up), default=None) \
                 if is_running else None
             dicts = [r.to_dict(running=i == live) for i, r in enumerate(all_runs)]
+            for d in dicts:
+                d["reason"] = quarantine_reason(d)
             runs = [d for d, r in zip(dicts, all_runs) if (r.end or now) >= since]
             # 「前回」は最後に**終わった**実行（走っていればそれ）。始まった順だと、正常に終わった夜でも
             # 途中で見送った 2 本目が「前回」になる。途中で消えた実行は終わりが無いので始まりで比べる
@@ -293,6 +318,8 @@ def render_markdown(ov: dict) -> str:
             result = OUTCOME_JA.get(last["outcome"], last["outcome"])
             if last.get("trial"):
                 result += "（試し実行）"
+            if last["outcome"] == "quarantined" and last.get("reason"):
+                result += "：" + _md_cell(last["reason"])
         elif fp.get("last_run"):
             # run_batch を通らないもの（watchdog）はログの骨格が無い。足跡の時刻だけ出す
             span, result = f"{_jst(_parse(fp['last_run']))}（足跡）", "—"

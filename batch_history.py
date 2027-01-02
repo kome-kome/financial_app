@@ -15,6 +15,10 @@
 `tests/test_batch_history.py` が **`Runner` に本物の行を書かせてから読む**往復で縛る
 （推測で書いた検体は、本物を読めないことを検出できない）。
 
+**例外は1つだけ**: 収束ゲートに落ちて隔離された回（#609）の `persist を隔離` の行（`QUARANTINE_LINE`）。書くのは
+子（`macro_beta_inference.main`）で、骨格の行には exit=1 としか残らない。これを読まないと、計算を最後まで
+終えて不採用になった回が「途中で落ちた」と見分けられない（#1632）。**行が見つからなければ「失敗」のまま**に倒す。
+
 ## 守ること
 
 - **書かない・DB に触れない**（API と状態 md の両方から呼ぶ）。`scripts/` を import しない。
@@ -23,6 +27,7 @@
 """
 from __future__ import annotations
 
+import ast
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -39,6 +44,10 @@ _STEP_SKIP = re.compile(rf"^\[{_ISO}\] SKIP\s+(\S+?): ")
 _WAIT_START = re.compile(rf"^\[{_ISO}\] 待機開始（(.+?)）: ")
 _WAIT_GAVE_UP = re.compile(rf"^\[{_ISO}\] 見送り（(.+?)）: ")
 _FILE_DATE = re.compile(r"_(\d{8})\.log$")
+# 収束ゲートに落ちて隔離された段の行（子の `logging` が書く形のまま・#609）。`batch_common` も終わりの一覧の印に使う。
+# 文言は `tests/test_batch_history.py` が本物の `macro_beta_inference.main` に書かせて照合する。
+QUARANTINE_LINE = "ERROR:macro_beta_inference:persist を隔離"
+_QUARANTINE_DETAIL = re.compile(r"threshold（<=([\d.]+)）を超えた変数 (\{.*?\})")
 
 # `batch_common.TIMEOUT_EXIT`。ここで scripts を import しない（API から読むため）ので値を置き、
 # `tests/test_batch_history.py` が `batch_common` と一致することを照合する。
@@ -56,10 +65,18 @@ class StepRun:
     exit: Optional[int] = None
     minutes: Optional[float] = None
     skipped: bool = False
+    # 隔離の行から読んだ線と超えた変数（`_quarantine_detail`）。行が無ければ None。
+    quarantine: Optional[dict] = None
+
+    @property
+    def quarantined(self) -> bool:
+        """計算は終わったが収束ゲートで不採用になったか。成功と打ち切りは数えない。"""
+        return self.quarantine is not None and self.exit not in (None, 0, TIMEOUT_EXIT)
 
     def to_dict(self) -> dict:
         return {"name": self.name, "start": _iso(self.start), "end": _iso(self.end),
-                "exit": self.exit, "minutes": self.minutes, "skipped": self.skipped}
+                "exit": self.exit, "minutes": self.minutes, "skipped": self.skipped,
+                "quarantine": self.quarantine if self.quarantined else None}
 
 
 @dataclass
@@ -76,11 +93,13 @@ class Run:
     gave_up: bool = False
 
     def outcome(self, running: bool = False) -> str:
-        """`running` / `ok` / `failed` / `timeout` / `interrupted` / `empty` / `gave_up` のどれか。
+        """`running` / `ok` / `failed` / `quarantined` / `timeout` / `interrupted` / `empty` / `gave_up` のどれか。
 
         - `gave_up`: 門の前で待ちきれずに見送った（ADR-0090）
         - `interrupted`: 終了の行が無く、いま走ってもいない＝プロセスごと消えた（窓の打ち切り・電源断）
         - `empty`: 終わったがステップが1つも走らなかった（日中枠の見送りの日など）
+        - `quarantined`: 計算は終わったが収束ゲートで不採用（#609）。**失敗の一種**で、exit も足跡も起票も失敗の
+          まま——見せ方だけを分ける（#1632）。本当に落ちた段が1つでもあれば `failed`
         - `timeout`: 予算で打ち切られたステップがあり、それ以外の失敗は無い
 
         同じ名前の段が2回あれば**最後の結果**で決める——部品を止められた段は WSL2 で回し直すので（`Runner.run`・
@@ -90,14 +109,15 @@ class Run:
             return "gave_up"
         if self.end is None:
             return "running" if running else "interrupted"
-        codes = {s.name: s.exit for s in self.steps if s.exit is not None}.values()
-        if not codes:
+        last = {s.name: s for s in self.steps if s.exit is not None}.values()
+        if not last:
             return "empty"
-        if all(c == 0 for c in codes):
+        bad = [s for s in last if s.exit != 0]
+        if not bad:
             return "ok"
-        if all(c in (0, TIMEOUT_EXIT) for c in codes):
-            return "timeout"
-        return "failed"
+        if any(s.exit != TIMEOUT_EXIT and not s.quarantined for s in bad):
+            return "failed"
+        return "quarantined" if any(s.quarantined for s in bad) else "timeout"
 
     def to_dict(self, running: bool = False) -> dict:
         return {"log_prefix": self.log_prefix, "name": self.name,
@@ -117,6 +137,21 @@ def _ts(raw: str) -> datetime:
     return datetime.fromisoformat(raw.replace("Z", "+00:00"))
 
 
+def _quarantine_detail(line: str) -> dict:
+    """隔離の行から線（`threshold`）と超えた変数（`over`: 名前 → 値）を読む。読めない部分は None / 空。
+
+    値が `nan` / `inf` の行は `literal_eval` が弾くので空になる（そのまま API へ出すと JSON にできない）。
+    """
+    m = _QUARANTINE_DETAIL.search(line)
+    if not m:
+        return {"threshold": None, "over": {}}
+    try:
+        return {"threshold": float(m.group(1)),
+                "over": {str(k): float(v) for k, v in ast.literal_eval(m.group(2)).items()}}
+    except (ValueError, SyntaxError, TypeError, AttributeError):
+        return {"threshold": None, "over": {}}
+
+
 def parse_lines(lines: Iterable[str], log_prefix: str, file: str = "") -> list[Run]:
     """ログの行から実行の並びを作る。1ファイルに複数回の実行があっても実行ごとに分ける。
 
@@ -133,6 +168,8 @@ def parse_lines(lines: Iterable[str], log_prefix: str, file: str = "") -> list[R
     for raw in lines:
         line = raw.rstrip("\r\n")
         if not line.startswith("[20"):
+            if open_steps and line.startswith(QUARANTINE_LINE):      # 段は1つずつ走る＝最後に始まった段のもの
+                next(reversed(open_steps.values())).quarantine = _quarantine_detail(line)
             continue
         m = _WAIT_START.match(line)
         if m:

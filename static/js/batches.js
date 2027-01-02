@@ -23,13 +23,14 @@ const OUTCOME = {
   running: ['実行中', 'st-running'],
   ok: ['成功', 'st-ok'],
   failed: ['失敗', 'st-bad'],
+  quarantined: ['不採用', 'st-bad'],      // 計算は終わったが結果を採用しなかった。失敗の一種なので赤（#1632）
   timeout: ['打ち切り', 'st-warn'],
   interrupted: ['途中で消えた', 'st-warn'],
   empty: ['空振り', 'st-idle'],
   gave_up: ['見送り（門）', 'st-warn'],
 };
 // 見るログの名前を添える結果（#1544）
-const STOPPED = ['failed', 'timeout', 'interrupted', 'gave_up'];
+const STOPPED = ['failed', 'quarantined', 'timeout', 'interrupted', 'gave_up'];
 const STATE = {
   running: ['実行中', 'st-running'],
   waiting: ['待機中', 'st-wait'],
@@ -84,13 +85,15 @@ function runEnd(r, nowT) {
   return Math.max(ms(r.start) + 60e3, ...times);
 }
 
+// 途中で止まった段。不採用の段（s.quarantine）は最後まで計算したので並べない（理由は r.reason の文で出す）
 function failedSteps(r) {
-  return (r.steps || []).filter(s => !s.skipped && s.exit !== null && s.exit !== undefined && s.exit !== 0);
+  return (r.steps || []).filter(s => !s.skipped && !s.quarantine && s.exit !== null && s.exit !== undefined && s.exit !== 0);
 }
 
 function stepLine(s) {
   if (s.skipped) return `${s.name}: 見送り`;
   if (s.exit === null || s.exit === undefined) return `${s.name}: 実行中または記録なし`;
+  if (s.quarantine) return `${s.name}: 最後まで計算したが不採用（${fmtDur(s.minutes)}）`;
   return `${s.name}: exit ${s.exit}（${fmtDur(s.minutes)}）`;
 }
 
@@ -125,12 +128,13 @@ function nowCard(b, nowT, runbookUrl) {
     const dur = Number.isFinite(e) ? `（${fmtDur((e - s) / 6e4)}）` : '';
     lines.push(`<div class="now-line">前回 <span class="nowrap">${fmtSpan(s, e)}</span>${dur} `
       + `${tag(OUTCOME[prev.outcome] || OUTCOME.empty)}${prev.trial ? ' <span class="st st-idle">試し実行</span>' : ''}</div>`);
+    if (prev.reason) lines.push(`<div class="now-line">${esc(prev.reason)}</div>`);
     const bad = failedSteps(prev);
     if (bad.length) lines.push(`<div class="now-sub">止まったステップ: ${esc(bad.map(stepLine).join('・'))}</div>`);
     if (prev.file && (b.state === 'stale' || STOPPED.includes(prev.outcome))) {
       lines.push(`<div class="now-sub">見るログ: <code>.logs/${esc(prev.file)}</code></div>`);
     }
-    if (!cls && !prev.trial && prev.outcome === 'failed') cls = 'is-bad';
+    if (!cls && !prev.trial && ['failed', 'quarantined'].includes(prev.outcome)) cls = 'is-bad';
     if (!cls && !prev.trial && ['timeout', 'interrupted', 'gave_up'].includes(prev.outcome)) cls = 'is-warn';
   } else if (fp.last_run && b.state !== 'running') {
     // ログに実行の区切りを書かないもの（watchdog）と、ログの無い環境（Render の写し）
@@ -246,6 +250,7 @@ function drawTimeline() {
         `${b.label}${r.trial ? '（試し実行）' : ''}：${(OUTCOME[r.outcome] || OUTCOME.empty)[0]}`,
         `${fmtSpan(s, end)}${Number.isFinite(end) ? `（${fmtDur((end - s) / 6e4)}）` : ''}`,
         ...(r.steps || []).map(stepLine),
+        ...(r.reason ? [r.reason] : []),
       ].join('\n');
       const seps = (r.steps || []).slice(1).map(st => X(ms(st.start)))
         .filter(x => Number.isFinite(x) && x > xa + 1 && x < xb - 1)
