@@ -385,15 +385,14 @@ def build_hierarchical_model(returns: np.ndarray, macro: np.ndarray,
     sigma_stock）から一意に再構成できるので、posterior には載せず必要時に組み直す
     （`_reconstruct_beta_chunk`）。**確率構造は変わっていない**＝統計的な変更ではない。
 
-    `sector_centered=True`（#1501・ADR-0002 決定10〜17）は**業種の層だけ** centered にする::
+    `sector_centered=True`（#1501・ADR-0002 決定10〜20）は**業種の層だけ** centered にする::
 
         mu_sector[s, f]     ~ Normal(mu_universe[f], sigma_sector[f])            # 自由 RV（mu_sector_raw は無い）
 
     確率モデルは同じで、置き方（サンプラーが歩く座標）だけが変わる。本番は1業種あたり約113銘柄あり、データが
-    多い層では non-centered が事後分布を細長くしうる。**本番は True**（月次と日中枠の `beta` が CLI の
-    `--sector-centered` で渡す・2027-01 の月次から）。関数の既定 False は、過去の記録と比べる合成パネルの格子
-    （`scripts.grid_macro_beta`）が使う。銘柄の層は non-centered のまま（1回に変えるのは1つだけ）。組み直しは
-    `_reconstruct_mu_sector` が両方を扱う。
+    多い層では non-centered が事後分布を細長くしうる。**本番は False**——最初の本番（2027-01-02）が `alpha` の
+    r_hat の超過で隔離になり、元へ戻した（決定18）。CLI の `--sector-centered` は案を試すために残す。
+    銘柄の層は non-centered のまま（1回に変えるのは1つだけ）。組み直しは `_reconstruct_mu_sector` が両方を扱う。
     """
     import pymc as pm  # 遅延 import（本番ランタイムからの誤 import 事故を防ぐ）
 
@@ -1120,8 +1119,8 @@ def main() -> None:
                          "未指定はサンプラー既定（numpyro は 10）＝現行と同一。"
                          "**下げれば速いが ESS が落ちる**ので、根拠は ADR-0002 の格子実測に依る")
     ap.add_argument("--sector-centered", action="store_true",
-                    help="業種の層を centered で置く（#1501・ADR-0002 決定10〜17）。確率モデルは同じで、"
-                         "サンプラーが歩く座標だけが変わる。本番の月次と日中枠はこれを付けて回す")
+                    help="業種の層を centered で置く（#1501・ADR-0002 決定10〜20）。確率モデルは同じで、"
+                         "サンプラーが歩く座標だけが変わる。本番の月次と日中枠は付けない（決定18）")
     ap.add_argument("--r-hat-threshold", type=float, default=1.01,
                     help="persist を許可する r_hat の上限（既定 1.01＝ADR-0002 strict 基準）。"
                          "**比べるのは変数ごとの p99**（beta / alpha / mu_universe それぞれ）で、"

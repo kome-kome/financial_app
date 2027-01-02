@@ -83,8 +83,8 @@ def past_keep(today: date, jobs: Mapping[str, Job]) -> list[str]:
 # 合成パネルの格子（`scripts.grid_macro_beta`）の旗のうち、退役した `bench:rhat-scale`（#664）と `bench:wsl-parity`（#1323）が
 # 共有するもの。**書き分けない**——後者は、Windows で回した前者の記録（`.logs/bench_664_scale.jsonl`）と比べるための
 # 仕事なので、片方の設定だけ動くと「同じ条件」でなくなり、しかも例外は出ない。
-# **業種の層の置き方だけは本番の `beta` と違う**（#1501・ADR-0002 決定16）: 本番は 2027-01 から centered、ここは過去の
-# 記録と同じ non-centered のまま。格子の結果を今の本番の余裕として読まない。
+# **業種の層の置き方は non-centered のまま動かさない**（#1501・ADR-0002 決定16）: 過去の記録と比べる仕事なので、本番の
+# `beta` が置き方を変えても付いていかない。centered で回った本番は 2027-01-02 の 1 回だけで、元へ戻した（決定18）。
 # `--us-per-step` は合成 250銘柄・md 8,10 の実測（`.logs/bench_609_gate.jsonl`・draws 400 で 233.2秒 /
 # 1,226,400歩）。見積りは並べ替えと締切判定にだけ使い、実測で較正される。
 RHAT_GRID_ARGV: tuple[str, ...] = (
@@ -125,7 +125,7 @@ JOBS: dict[str, Job] = {
               "--draws", "800", "--tune", "800", "--target-accept", "0.95",
               "--chains", "2", "--r-hat-threshold", "1.05",
               "--nuts-sampler", "numpyro", "--init", "adapt_diag",
-              "--max-tree-depth", "8,10", "--sector-centered"),
+              "--max-tree-depth", "8,10"),
         why="M-1 の入力 macro_beta_loadings（PyMC/NUTS 階層マクロ・ベータ）。"
             "**引数は scripts/run_monthly_beta.py と同一**（片方だけ動かすと、"
             "同じ名前の別物を測ることになる）。`--force` は渡さない＝通常のゲート判定。",
