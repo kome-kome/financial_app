@@ -43,6 +43,7 @@ LOG_DIR = ROOT / ".logs"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 import batch_activity  # noqa: E402
+import batch_history  # noqa: E402
 import jax_import_guard  # noqa: E402
 from scripts import batch_gate  # noqa: E402
 
@@ -127,6 +128,8 @@ WSL_PASS_NAMES = ("PYTHONUNBUFFERED", "PYTHONIOENCODING", "TZ", "PYTENSOR_FLAGS"
 # 部品を止められて落ちた段を WSL2 で回し直した印（`Step.wsl_fallback`・#1602）。END 行の後の行と終わりの一覧に出す。
 # **文言を変えない**——「何日 WSL2 で回ったか」はこの文字列でログを数える（ADR-0080 の見直しの条件）。
 WSL_RERUN_MARK = "WSL2 で回し直した"
+# 計算は終わったが収束ゲートに落ちて隔離された段の印（#609・#1632）。終わりの一覧に出す。exit は子の値のまま＝失敗。
+QUARANTINE_MARK = "計算は終わったが収束の検査で不採用"
 # 足跡だけを WSL2 で書くときの上限（秒）。止まっている WSL2 を起こすところから数えて 9〜31 秒（GUI の実測・ADR-0080）。
 WSL_FOOTPRINT_TIMEOUT_SEC = 300.0
 FOOTPRINT_OK, FOOTPRINT_FAILED = "ok", "failed"
@@ -394,7 +397,7 @@ def _quiet(fn, default=None):
 
 
 def summary_line(name: str, code: int, mark: Optional[str]) -> str:
-    """終わりの一覧の 1 行。重なった段・WSL2 で回し直した段には印を付ける（`Runner.marks`）。"""
+    """終わりの一覧の 1 行。重なった段・WSL2 で回し直した段・不採用の段には印を付ける（`Runner.marks`）。"""
     mark = f"  [{mark}]" if mark else ""
     return f"  {'OK    ' if code == 0 else 'FAILED'} {name} (exit={code}){mark}"
 
@@ -531,10 +534,12 @@ class Runner:
         self.overlaps: dict[str, str] = {}
         # 部品を止められて WSL2 で回し直した段の名前 → 印（`run`・#1602）。これも終わりの一覧に載せる。
         self.reruns: dict[str, str] = {}
+        # 収束ゲートに落ちて隔離された段の名前 → 印（`run`・#1632）。重なりの印だけだと、それが原因に読める。
+        self.quarantines: dict[str, str] = {}
 
     def marks(self, step_name: str) -> Optional[str]:
         """終わりの一覧で段に付ける印（`summary_line`）。無ければ None。"""
-        found = [d[step_name] for d in (self.reruns, self.overlaps) if step_name in d]
+        found = [d[step_name] for d in (self.reruns, self.quarantines, self.overlaps) if step_name in d]
         return "・".join(found) or None
 
     def _beat(self, step_name: str) -> None:
@@ -585,6 +590,8 @@ class Runner:
         pos = self._position()
         started = datetime.now(timezone.utc)
         code = self._run_once(step)
+        if code not in (0, TIMEOUT_EXIT) and self._wrote_since(pos, batch_history.QUARANTINE_LINE):
+            self.quarantines[step.name] = QUARANTINE_MARK
         # 予算切れは「長く走った末の時間切れ」。途中で遮断の警告が出ていても、落ちた理由は遮断ではない。
         if (code in (0, TIMEOUT_EXIT) or not step.wsl_fallback or step.runner != RUNNER_NATIVE
                 or not self._blocked_since(pos)):
@@ -614,11 +621,14 @@ class Runner:
             return None
 
     def _blocked_since(self, pos: Optional[int]) -> bool:
-        """`pos` から後ろのログに遮断の文言があるか。1行ずつ読む（数百 MB になりうるのでまとめて載せない・#521）。"""
-        message = jax_import_guard.block_message()
-        if pos is None or not message:
+        """`pos` から後ろのログに、Windows に部品を止められた文言があるか。"""
+        return self._wrote_since(pos, jax_import_guard.block_message())
+
+    def _wrote_since(self, pos: Optional[int], text: Optional[str]) -> bool:
+        """`pos` から後ろのログに `text` があるか。1行ずつ読む（数百 MB になりうるのでまとめて載せない・#521）。"""
+        if pos is None or not text:
             return False
-        needle = message.encode("utf-8")        # 子は PYTHONIOENCODING=utf-8 で書く
+        needle = text.encode("utf-8")           # 子は PYTHONIOENCODING=utf-8 で書く
         try:
             with self.log.open("rb") as fh:
                 fh.seek(pos)

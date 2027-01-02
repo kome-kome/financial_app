@@ -1,6 +1,6 @@
 """全バッチの概観（`batch_status`）・状態 md・暦の図・`GET /api/batch/overview` のテスト。
 
-守るのは7点:
+守るのは8点:
   1. 概観は `WATCHED` の全バッチを同じ順で返し、ログ・マーカー・足跡・日中キューを1つにまとめる
   2. ログもマーカーも無い環境（Render の写し）でも落ちず、足跡だけで組み立てる（`local: False`）
   3. 状態 md が書けなくても**バッチは落ちない**（`run_batch` は警告1行で続ける）
@@ -8,6 +8,7 @@
   5. API は読むだけで、同じ概観を返す
   6. 止まったバッチのカードに、見るログの名前と復旧手順への入口が出る（#1544）
   7. 入口の行き先（DEPLOYMENT.md の先頭）に、失敗したときの手順がある
+  8. 計算は終わったが収束ゲートで不採用の回は、カードと md が「不採用」と理由を同じ文で出す（#1632）
 
 ログ・マーカーの置き場所は conftest の `batch_activity_sandbox` が tmp へ向けている。
 """
@@ -32,6 +33,7 @@ from scripts import batch_common as bc  # noqa: E402
 from scripts import batch_gate  # noqa: E402
 from routers.morning import RUNBOOK_URL  # noqa: E402
 from tests import page_js  # noqa: E402
+from tests.batch_log_samples import QUARANTINED_ONE, QUARANTINED_THREE  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 # conftest は各テストの前に `write_status_md` を止める。収集時（fixture より前）に本物を掴んでおく
@@ -309,14 +311,17 @@ FRESH = {"nightly_last_run": "2026-12-20T08:50:38+00:00", "nightly_last_success"
 
 def _night_card(directory, url=RUNBOOK_URL, footprints=FRESH) -> str:
     """サーバーが返す概観をそのまま画面の関数へ渡し、夜間バッチのカードを描かせる。"""
-    ov = batch_status.build_overview(now=NOW, directory=directory, get=_get(footprints),
-                                     queue_reader=lambda: QUEUE)
+    return _card(batch_status.build_overview(now=NOW, directory=directory, get=_get(footprints),
+                                             queue_reader=lambda: QUEUE), 0, url)
+
+
+def _card(ov, index, url=RUNBOOK_URL) -> str:
     return page_js.run("\n".join([
         page_js.source("common.js", "esc"),
         page_js.source("batches.js", "JST_MS", "DAY_MS", "WD", "OUTCOME", "STOPPED", "STATE", "LEVEL", "ms", "tag",
                        "jstParts", "fmtJst", "jstDay", "fmtSpan", "fmtDur", "failedSteps", "stepLine", "nowCard"),
         f"const ov = {json.dumps(ov)};",
-        f"console.log(JSON.stringify(nowCard(ov.batches[0], ms(ov.now), {json.dumps(url)})));",
+        f"console.log(JSON.stringify(nowCard(ov.batches[{index}], ms(ov.now), {json.dumps(url)})));",
     ]))
 
 
@@ -369,6 +374,59 @@ class TestTheCardSaysWhatToDoNext:
         self._log(tmp_path, 1)
         card = _night_card(tmp_path, url=url)
         assert "止まったステップ" in card and "<a " not in card
+
+
+class TestFinishedButNotAccepted:
+    """「失敗」としか出ないと、PC を使っていたせいで落ちたと読まれる（2027-01-02・#1632）。検体は実物のログ。"""
+    LABEL = "月次バッチ（マクロ・ベータ）"
+    ONE = ("macro_beta の計算は最後まで終わりましたが、答えが安定したかの検査（r_hat）に通らず、結果を採用しませんでした"
+           "（会社ごとの基準値 alpha が 1.0701・合格は 1.05 以下）。前に採用した結果を使い続けています。")
+
+    def _overview(self, directory, sample, now):
+        name, text = sample
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / name).write_text(text, encoding="utf-8")
+        ov = batch_status.build_overview(now=now, directory=directory, get=_get({}), queue_reader=lambda: QUEUE)
+        index = next(i for i, b in enumerate(ov["batches"]) if b["label"] == self.LABEL)
+        return ov, index
+
+    def _real(self, directory):
+        return self._overview(directory, QUARANTINED_ONE, datetime(2027, 1, 2, 0, 0, tzinfo=timezone.utc))
+
+    def test_the_status_markdown(self, tmp_path):
+        ov, _ = self._real(tmp_path)
+        md = batch_status.render_markdown(ov)
+        row = next(x for x in md.splitlines() if x.startswith(f"| {self.LABEL} |"))
+        assert f"| 不採用：{self.ONE} |" in row and "失敗" not in row
+        assert "  不採用 02日01時00分 :crit," in md          # ガントの帯は失敗と同じ扱い
+
+    def test_the_card(self, tmp_path):
+        card = _card(*self._real(tmp_path))
+        assert '<span class="st st-bad">不採用</span>' in card and self.ONE in card
+        assert "失敗" not in card and "止まったステップ" not in card and "exit 1" not in card
+        assert "is-bad" in card and f".logs/{QUARANTINED_ONE[0]}" in card and "復旧手順を見る" in card
+
+    def test_several_variables_name_the_worst_one(self, tmp_path):
+        ov, index = self._overview(tmp_path, QUARANTINED_THREE, datetime(2026, 9, 7, 3, 0, tzinfo=timezone.utc))
+        assert "（会社ごとの基準値 alpha が 1.1843、ほか 2 つ・合格は 1.05 以下）" in ov["batches"][index]["last"]["reason"]
+
+    def test_unknown_values_are_left_out_of_the_sentence(self):
+        run = {"outcome": "quarantined", "steps": [{"name": "x", "quarantine": {"threshold": None, "over": {}}}]}
+        assert "採用しませんでした。前に採用した" in batch_status.quarantine_reason(run)
+
+    def test_a_run_that_really_failed_has_no_such_reason(self, tmp_path):
+        _nightly_log(tmp_path)
+        ov = _overview(tmp_path)
+        failed = [r for r in ov["batches"][0]["runs"] if r["outcome"] == "failed"]
+        assert failed and all(r["reason"] is None for r in failed)
+        assert "不採用" not in batch_status.render_markdown(ov)
+
+    def test_every_outcome_has_the_same_word_and_a_colour_on_the_page(self):
+        """画面に無い種類は「空振り」と出て、帯は黒くなる。例外は出ない。"""
+        js = dict(re.findall(r"^  (\w+): \['([^']+)', 'st-\w+'\]", page_js.source("batches.js", "OUTCOME"), flags=re.M))
+        assert js == batch_status.OUTCOME_JA
+        css = (ROOT / "templates" / "batches.html").read_text(encoding="utf-8")
+        assert [k for k in js if not re.search(rf"\.tl-{k}[,{{]", css)] == []
 
 
 class TestRecoverySection:

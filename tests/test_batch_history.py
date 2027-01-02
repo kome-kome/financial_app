@@ -4,15 +4,22 @@
 画面とmdが黙って「実行なし」を出す（失敗として現れない）。だから**本物の `run_batch` に書かせてから読む**
 往復で書式を縛る。手書きの行は、書き手が書かない場合（途中で消えた・前置きの注記・壊れた行）だけに使う。
 """
+import json
+import logging
 import os
 import sys
 from datetime import datetime, timedelta, timezone
+
+from unittest.mock import MagicMock
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import batch_history as bh  # noqa: E402
 from scripts import batch_common as bc  # noqa: E402
 from scripts import batch_gate  # noqa: E402
+from tests.batch_log_samples import QUARANTINED_ONE, QUARANTINED_THREE  # noqa: E402
 
 SPEC = bc.BatchSpec(name="テストバッチ", log_prefix="nightly", key_run="k_run",
                     key_success="k_ok", job_label="test", issue_title="t {failed}",
@@ -147,6 +154,104 @@ class TestSecondAttemptGaveUp:
         """見送りの後で落ちたステップも 1 本目のもの（捨てると「途中で消えた」に化ける）。"""
         runs = self._run_with_a_second_attempt(tmp_path, monkeypatch, [0, 3], during=1)
         assert [r.outcome() for r in runs] == ["failed", "gave_up"]
+
+
+def _write_quarantine_line(monkeypatch, capsys, by_param) -> str:
+    """本物の `macro_beta_inference.main` を不合格の診断で通し、標準エラーへ出た行を返す（重い推論だけ代役）。"""
+    import database
+    import macro_beta_inference as mbi
+
+    result = mbi.InferenceResult(
+        run_id="mb_test", snapshot_date="2027-01-02", selected_factors=["f0"], loadings={}, alpha={}, mu_pred={},
+        factor_cov=[[1.0]],
+        diagnostics={"n_divergences": 0, "by_param": {k: {"n": 10, "r_hat_p99": v} for k, v in by_param.items()}})
+    saved = []
+    capsys.readouterr()
+    with monkeypatch.context() as m:
+        m.setattr(database, "SessionLocal", MagicMock)
+        m.setattr(mbi, "assert_persist_schema", lambda db: None)
+        m.setattr(mbi, "run_inference", lambda **kw: result)
+        m.setattr(mbi, "persist", lambda db, res, status=None: saved.append(status))
+        m.setattr(sys, "argv", ["macro_beta_inference.py", "--r-hat-threshold", "1.05"])
+        # 行頭の書式（`ERROR:macro_beta_inference:`）は main の basicConfig が決める。pytest の受け口を外して本物に書かせる
+        m.setattr(logging.root, "handlers", [])
+        m.setattr(logging.root, "level", logging.root.level)
+        with pytest.raises(SystemExit) as stop:
+            mbi.main()
+    assert stop.value.code == 1 and saved == [database.MACRO_BETA_STATUS_QUARANTINED]
+    return capsys.readouterr().err
+
+
+def _run_children(tmp_path, monkeypatch, children):
+    """本物の `run_batch` に、`(出す文字列, 終了コード)` の子を順に走らせる。(実行, ログ, 足跡と起票へ渡った結果, 戻り値)"""
+    todo, handed = iter(children), []
+
+    def popen(argv, **kw):
+        text, code = next(todo)
+        kw["stdout"].write(text + "\n")
+        kw["stdout"].flush()
+        return _FakeProc(code)
+
+    monkeypatch.setattr(bc.subprocess, "Popen", popen)
+    log = tmp_path / "nightly_20270102.log"
+    hooks = bc.Hooks(log_path=lambda: log, record_footprint=lambda results: handed.append(dict(results)),
+                     notify=lambda results, log: handed.append(dict(results)))
+    steps = [bc.Step(f"s{i + 1}", ("x",), why="t") for i in range(len(children))]
+    failed = bc.run_batch(SPEC, steps, hooks, argv=[])
+    return bh.read_file(log, "nightly")[0], log.read_text(encoding="utf-8"), handed, failed
+
+
+class TestFinishedButNotAccepted:
+    """計算は終わったが収束ゲートで不採用（#609）の回を、途中で落ちた回と見分ける（#1632）。"""
+    REAL_LINE = next(x for x in QUARANTINED_ONE[1].splitlines() if x.startswith("ERROR:"))
+
+    @pytest.mark.parametrize("sample, over", [
+        (QUARANTINED_ONE, {"alpha": 1.0701}),
+        (QUARANTINED_THREE, {"alpha": 1.1843, "mu_universe": 1.0837, "beta": 1.079}),
+    ], ids=["one", "three"])
+    def test_the_real_logs(self, sample, over):
+        runs = bh.parse_lines(sample[1].splitlines(), "monthly_beta", file=sample[0])
+        assert [r.outcome() for r in runs] == ["quarantined"]
+        smoke, beta = runs[0].to_dict()["steps"]
+        assert smoke["quarantine"] is None
+        assert beta["exit"] == 1 and beta["quarantine"] == {"threshold": 1.05, "over": over}
+
+    def test_without_the_line_the_same_log_is_a_failure(self):
+        lines = [x for x in QUARANTINED_ONE[1].splitlines() if x != self.REAL_LINE]
+        run = bh.parse_lines(lines, "monthly_beta")[0]
+        assert run.outcome() == "failed" and run.to_dict()["steps"][1]["quarantine"] is None
+
+    def test_round_trip_with_the_real_writers(self, tmp_path, monkeypatch, capsys):
+        """隔離の行も終わりの一覧も本物に書かせる。文言を変えると画面が黙って「失敗」へ戻る。"""
+        text = _write_quarantine_line(monkeypatch, capsys, {"alpha": 1.07012, "beta": 1.0601, "mu_universe": 1.01})
+        run, log, handed, failed = _run_children(tmp_path, monkeypatch, [(text, 1)])
+        assert run.outcome() == "quarantined"
+        assert run.steps[0].quarantine == {"threshold": 1.05, "over": {"alpha": 1.0701, "beta": 1.0601}}
+        assert f"  FAILED s1 (exit=1)  [{bc.QUARANTINE_MARK}" in log
+        # 見せ方だけを変える: 足跡・起票へ渡る結果と戻り値は、ただの失敗と同じ
+        assert handed == [{"s1": 1}, {"s1": 1}] and failed == 1
+
+    @pytest.mark.parametrize("children, outcome, marked", [
+        ([(REAL_LINE, 1), ("boom", 3)], "failed", ["s1"]),               # 本当に落ちた段があれば失敗
+        ([(REAL_LINE, 1), ("slow", bc.TIMEOUT_EXIT)], "quarantined", ["s1"]),
+        ([(REAL_LINE, bc.TIMEOUT_EXIT)], "timeout", []),
+        ([(REAL_LINE, 0), ("boom", 1)], "failed", []),                   # 前の段の行を、後の段のものにしない
+        ([("boom", 1)], "failed", []),
+    ])
+    def test_only_the_step_that_wrote_the_line_counts(self, tmp_path, monkeypatch, children, outcome, marked):
+        run, log, _, _ = _run_children(tmp_path, monkeypatch, children)
+        assert run.outcome() == outcome
+        assert [s.name for s in run.steps if s.quarantined] == marked
+        assert [x.split()[1] for x in log.splitlines() if bc.QUARANTINE_MARK in x] == marked
+
+    @pytest.mark.parametrize("over", ["{'alpha': nan}", "{'alpha': inf}", "{}", "{'alpha'", "なし"])
+    def test_unreadable_values_still_say_not_accepted(self, over):
+        """値が読めなくても「不採用」とは出す。`nan` をそのまま返すと API が JSON にできず画面ごと落ちる。"""
+        line = self.REAL_LINE.replace("{'alpha': 1.0701}", over)
+        assert line != self.REAL_LINE
+        run = bh.parse_lines([line if x == self.REAL_LINE else x for x in QUARANTINED_ONE[1].splitlines()], "m")[0]
+        assert run.outcome() == "quarantined" and run.steps[1].quarantine["over"] == {}
+        json.dumps(run.to_dict(), allow_nan=False)
 
 
 def test_timeout_exit_matches_the_writer():
